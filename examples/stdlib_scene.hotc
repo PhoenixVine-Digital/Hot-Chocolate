@@ -1,0 +1,51 @@
+// `use scene;` -- a scene read from a JSON file: entries with a prefab name and settings, spawned by the program's own code.
+// (`assets/scene_demo.json`; run this from the `examples` directory or give the full path.)
+use scene;
+
+fn describe(e: &SceneEntity) -> String {
+    if e.prefab == "orbiter" {
+        let label = scene_str(e, "name", "?");
+        let count = scene_int(e, "count", 1);
+        let radius = scene_num(e, "radius", 1.0f);
+        return "{label}: {count} orbiters at radius {radius}";
+    }
+    if e.prefab == "wall" {
+        let x = scene_num(e, "x", 0.0f);
+        let z = scene_num(e, "z", 0.0f);
+        let solid = scene_bool(e, "solid", false);
+        return "wall at ({x}, {z}) solid={solid}";
+    }
+    if e.prefab == "player" {
+        let x = scene_num(e, "x", 0.0f);
+        let z = scene_num(e, "missing", -1.0f);
+        return "player at x={x} (a setting left out falls back to its default: {z})";
+    }
+    return "unhandled prefab '{e.prefab}'";
+}
+
+fn main() {
+    match scene_load("assets/scene_demo.json") {
+        Ok { value } => {
+            print("scene {value.name} with {value.entities.length()} entries");        // scene arena with 4 entries
+            var i = 0;
+            while i < value.entities.length() {
+                print(describe(&value.entities.get(i)));
+                i = i + 1;
+            }
+            var known = vec_of("player");
+            known.push("orbiter");
+            known.push("wall");
+            let unknown = scene_unknown_prefabs(&value, &known);
+            print("unknown prefabs: {unknown.length()} {unknown.get(0)}");              // unknown prefabs: 1 wll
+        }
+        Err { error } => { print(error); }
+    }
+    match scene_load("assets/nope.json") {
+        Ok { value } => { print("unexpected"); }
+        Err { error } => { print("missing file reported"); }                              // missing file reported
+    }
+    match scene_parse("\{ \"entities\": [ \{ \"x\": 1 \} ] \}") {
+        Ok { value } => { print("unexpected"); }
+        Err { error } => { print(error); }                                                // scene entry 0 has no "prefab"
+    }
+}

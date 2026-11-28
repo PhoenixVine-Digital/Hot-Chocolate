@@ -1,0 +1,45 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'digital.phoenixvine.hc'
+version = '0.1.0'
+base.archivesName = 'hotchocolate-loader'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'NeoForged'
+        url = 'https://maven.neoforged.net/releases'
+    }
+}
+
+dependencies {
+    // everything here is provided by the game at run time (the loader jar is Fancy Mod Loader itself)
+    compileOnly('net.neoforged.fancymodloader:loader:4.0.43') { transitive = false }
+    compileOnly('net.neoforged:bus:8.0.2') { transitive = false }
+    compileOnly('net.neoforged:mergetool:2.0.3:api') { transitive = false } // net.neoforged.api.distmarker.Dist
+    compileOnly 'org.apache.logging.log4j:log4j-api:2.22.1'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(21)
+}
+
+jar {
+    manifest {
+        attributes(
+                // a language provider is a LIBRARY on FML's plugin layer; FML reads the loader version from Implementation-Version
+                'FMLModType': 'LIBRARY',
+                'Specification-Title': 'hotchocolate_loader',
+                'Specification-Vendor': 'Phoenixvine',
+                'Specification-Version': '1',
+                'Implementation-Title': 'Hot Chocolate language provider',
+                'Implementation-Version': project.version,
+                'Implementation-Vendor': 'Phoenixvine'
+        )
+    }
+}

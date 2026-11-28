@@ -1,0 +1,16 @@
+// `SelfhostCLI check` columns: each error is anchored on the expression it is about, not the whole statement.
+// Expected:
+//   columns.hotc:10:23: error: argument 1 to 'take_cols' expects [Int], got String
+//   columns.hotc:15:12: error: unknown variable 'ghost'
+fn take_cols(v: [Int]) -> Int { return v.length; }
+
+fn bad_arg() -> Int {
+    let n = [1, 2];
+    let r = take_cols(n);
+    let s = take_cols("text");
+    return r + s;
+}
+
+fn bad_name() -> Int {
+    return ghost + 1;
+}

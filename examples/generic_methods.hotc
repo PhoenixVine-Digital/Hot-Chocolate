@@ -1,0 +1,47 @@
+// Methods with their own type parameters: `fn map<U>(&self, ...)` inside an `impl`. The struct's type parameters and the method's
+// together make at most two. Under the hood the method becomes the function `Stack__map<T, U>(self: &Stack<T>, ...)` and
+// `s.map(f)` falls back to it when `Stack` has no method called `map`. Prints the lines the comments show.
+interface Fn1<A, R> {
+    fn call(&self, a: A) -> R;
+}
+
+struct Stack<T> { items: Vec<T> }
+
+impl Stack<T> {
+    fn size(&self) -> Int { return self.items.length(); }
+
+    // T is the struct's, U is the method's: U is worked out from what the lambda returns
+    fn map<U>(&self, f: &dyn Fn1<T, U>) -> Stack<U> {
+        var out = Vec<U> { data: [], len: 0 };
+        var i = 0;
+        while i < self.items.length() {
+            out.push(f.call(self.items.get(i)));
+            i = i + 1;
+        }
+        return Stack<U> { items: out };
+    }
+}
+
+struct Printer { prefix: String }
+
+impl Printer {
+    // a plain struct can have generic methods too
+    fn echo<T>(&self, value: T) -> T { return value; }
+    fn first<A, B>(&self, a: A, b: B) -> A { return a; }
+}
+
+fn main() {
+    var v = vec_of(1);
+    v.push(2);
+    v.push(3);
+    let s = Stack<Int> { items: v };
+    let doubled = s.map(|x| x * 2);
+    print(doubled.size());                 // 3
+    print(doubled.items.get(2));           // 6
+    let labels = s.map(|x| "n{x}");
+    print(labels.items.get(1));            // n2
+    let p = Printer { prefix: ">" };
+    print(p.echo(41) + 1);                 // 42
+    print(p.echo("hi"));                   // hi
+    print(p.first(7, "x"));                // 7
+}

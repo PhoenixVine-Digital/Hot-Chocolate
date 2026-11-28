@@ -1,0 +1,442 @@
+// synth: sounds made from numbers -- `use synth;` (it needs `audio`: it makes `MixSample`s, which the `Mixer` plays).
+//
+// A `Patch` describes an instrument: two oscillators (sine, triangle, saw, square or noise, the second one tunable against the first), optional FM, an amplitude
+// envelope (attack, decay, sustain, release), a filter (low-pass, high-pass or band-pass, with an envelope of its own), vibrato, a pitch sweep for drums, or a
+// plucked string (Karplus-Strong). `synth_render(&patch, note, seconds, velocity, rate)` makes one note of it as a sample at once -- a note is a few thousand
+// operations a millisecond, so a game renders the notes it needs when it starts (or the first time one is asked for) and plays them with the mixer like any other
+// sound, sample-accurately on the audio clock:
+//
+//     let bell = patch_bell();
+//     let sample = synth_render(&bell, 72, 0.6f, 0.9f, mixer.rate);      // note 72 (C5), held 0.6 seconds, velocity 0.9
+//     let id = mixer.add_sample(sample);
+//     mixer.play_at(id, mixer.position() + mixer.frames(0.5f), 0.8f, 0.0f);
+//
+// Notes are MIDI numbers (60 is middle C, 69 is A at 440 Hz). The same patch and note always make exactly the same samples (the noise comes from a fixed seed), so a
+// sound can be compared, cached and rendered on a worker thread. Presets: `patch_pluck`, `patch_bell`, `patch_pad`, `patch_bass`, `patch_lead`, `patch_organ`,
+// `patch_kick`, `patch_snare`, `patch_hat`.
+
+use vec;
+use audio;
+
+extern class JMathSyn = "java.lang.Math" {
+    static fn sin(x: Double) -> Double;
+    static fn pow(a: Double, b: Double) -> Double;
+    static fn exp(x: Double) -> Double;
+    static fn sqrt(x: Double) -> Double;
+}
+
+// The wave shapes of an oscillator.
+pub static WAVE_SINE: Int = 0;
+pub static WAVE_TRIANGLE: Int = 1;
+pub static WAVE_SAW: Int = 2;
+pub static WAVE_SQUARE: Int = 3;
+pub static WAVE_NOISE: Int = 4;
+
+// The filters.
+pub static FILTER_LOW: Int = 0;
+pub static FILTER_HIGH: Int = 1;
+pub static FILTER_BAND: Int = 2;
+
+@sendable struct Patch {
+    name: String,
+    // oscillator 1 and 2: the wave shape, how loud (0 to 1), and for the second one how many octaves up (negative: down) and how many cents (hundredths of a
+    // semitone) out of tune with the first
+    wave1: Int,
+    level1: Float,
+    wave2: Int,
+    level2: Float,
+    octave2: Int,
+    detune2: Float,
+    // how much of a square wave is high (0.5 is even)
+    pulse: Float,
+    // FM: the first oscillator (when it is a sine) is bent by a sine `fm_ratio` times its own pitch, `fm_index` strong at the start and fading with a time
+    // constant of `fm_decay` seconds (0: it does not fade). 0 for no FM
+    fm_ratio: Float,
+    fm_index: Float,
+    fm_decay: Float,
+    // the amplitude envelope: seconds to rise, seconds to fall to the sustain level, the sustain level (0 to 1), seconds to die away after the note is let go
+    attack: Float,
+    decay: Float,
+    sustain: Float,
+    release: Float,
+    // the filter: its kind (`FILTER_*`), where it cuts in Hz (0: no filter), how resonant it is (0 to 1), how many Hz the cut-off starts above `cutoff` and the time
+    // constant in seconds with which it falls back
+    filter: Int,
+    cutoff: Float,
+    resonance: Float,
+    filter_env: Float,
+    filter_decay: Float,
+    // vibrato: how fast (Hz), how deep (cents) and how long before it starts
+    vibrato_rate: Float,
+    vibrato_depth: Float,
+    vibrato_delay: Float,
+    // a pitch sweep for drums: the note starts `sweep` times its pitch above where it ends up and falls with a time constant of `sweep_time` seconds
+    sweep: Float,
+    sweep_time: Float,
+    // above 0 the note is a plucked string instead (the oscillators are ignored): how fast it loses its brightness and dies away (0.05 rings long, 1 is a thud)
+    pluck: Float,
+    gain: Float,
+}
+
+pub fn patch_default() -> Patch {
+    return Patch {
+        name: "default", wave1: 0, level1: 1.0f, wave2: 0, level2: 0.0f, octave2: 0, detune2: 0.0f, pulse: 0.5f,
+        fm_ratio: 0.0f, fm_index: 0.0f, fm_decay: 0.0f,
+        attack: 0.005f, decay: 0.1f, sustain: 0.8f, release: 0.15f,
+        filter: 0, cutoff: 0.0f, resonance: 0.0f, filter_env: 0.0f, filter_decay: 0.2f,
+        vibrato_rate: 0.0f, vibrato_depth: 0.0f, vibrato_delay: 0.0f, sweep: 0.0f, sweep_time: 0.05f, pluck: 0.0f, gain: 0.8f,
+    };
+}
+
+// A copy of a patch to change without touching the original (`var loud = patch_copy(&soft); loud.gain = 1.0f;`).
+pub fn patch_copy(p: &Patch) -> Patch {
+    return Patch {
+        name: p.name, wave1: p.wave1, level1: p.level1, wave2: p.wave2, level2: p.level2, octave2: p.octave2, detune2: p.detune2, pulse: p.pulse,
+        fm_ratio: p.fm_ratio, fm_index: p.fm_index, fm_decay: p.fm_decay, attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release,
+        filter: p.filter, cutoff: p.cutoff, resonance: p.resonance, filter_env: p.filter_env, filter_decay: p.filter_decay,
+        vibrato_rate: p.vibrato_rate, vibrato_depth: p.vibrato_depth, vibrato_delay: p.vibrato_delay, sweep: p.sweep, sweep_time: p.sweep_time,
+        pluck: p.pluck, gain: p.gain,
+    };
+}
+
+// A plucked string: bright, dying away.
+pub fn patch_pluck() -> Patch {
+    var p = patch_default();
+    p.name = "pluck";
+    p.pluck = 0.12f;
+    p.release = 0.2f;
+    p.gain = 0.9f;
+    return p;
+}
+
+// A bell: FM with a fast fading edge and a long ring.
+pub fn patch_bell() -> Patch {
+    var p = patch_default();
+    p.name = "bell";
+    p.fm_ratio = 3.5f;
+    p.fm_index = 3.0f;
+    p.fm_decay = 0.35f;
+    p.attack = 0.001f;
+    p.decay = 1.4f;
+    p.sustain = 0.0f;
+    p.release = 0.4f;
+    p.gain = 0.7f;
+    return p;
+}
+
+// A slow, wide pad: two detuned saws through a low-pass.
+pub fn patch_pad() -> Patch {
+    var p = patch_default();
+    p.name = "pad";
+    p.wave1 = 2;
+    p.level1 = 0.5f;
+    p.wave2 = 2;
+    p.level2 = 0.5f;
+    p.detune2 = 9.0f;
+    p.attack = 0.35f;
+    p.decay = 0.4f;
+    p.sustain = 0.8f;
+    p.release = 0.7f;
+    p.filter = 0;
+    p.cutoff = 1400.0f;
+    p.resonance = 0.1f;
+    p.vibrato_rate = 4.5f;
+    p.vibrato_depth = 6.0f;
+    p.vibrato_delay = 0.4f;
+    p.gain = 0.6f;
+    return p;
+}
+
+// A bass: a saw and a square an octave down, closing quickly.
+pub fn patch_bass() -> Patch {
+    var p = patch_default();
+    p.name = "bass";
+    p.wave1 = 2;
+    p.level1 = 0.6f;
+    p.wave2 = 3;
+    p.level2 = 0.4f;
+    p.octave2 = -1;
+    p.attack = 0.003f;
+    p.decay = 0.2f;
+    p.sustain = 0.5f;
+    p.release = 0.1f;
+    p.cutoff = 500.0f;
+    p.resonance = 0.35f;
+    p.filter_env = 1800.0f;
+    p.filter_decay = 0.12f;
+    p.gain = 0.8f;
+    return p;
+}
+
+// A lead: a square with a little vibrato.
+pub fn patch_lead() -> Patch {
+    var p = patch_default();
+    p.name = "lead";
+    p.wave1 = 3;
+    p.level1 = 0.5f;
+    p.pulse = 0.4f;
+    p.wave2 = 2;
+    p.level2 = 0.3f;
+    p.detune2 = 7.0f;
+    p.attack = 0.01f;
+    p.decay = 0.1f;
+    p.sustain = 0.7f;
+    p.release = 0.15f;
+    p.cutoff = 3500.0f;
+    p.resonance = 0.2f;
+    p.vibrato_rate = 5.5f;
+    p.vibrato_depth = 10.0f;
+    p.vibrato_delay = 0.15f;
+    p.gain = 0.6f;
+    return p;
+}
+
+// An organ: sines an octave and a fifth-ish apart, no envelope to speak of.
+pub fn patch_organ() -> Patch {
+    var p = patch_default();
+    p.name = "organ";
+    p.wave1 = 0;
+    p.level1 = 0.6f;
+    p.wave2 = 0;
+    p.level2 = 0.35f;
+    p.octave2 = 1;
+    p.attack = 0.008f;
+    p.decay = 0.05f;
+    p.sustain = 0.9f;
+    p.release = 0.08f;
+    p.gain = 0.7f;
+    return p;
+}
+
+// A kick drum: a sine that falls fast in pitch. (Play it at a low note: 36 is a good one.)
+pub fn patch_kick() -> Patch {
+    var p = patch_default();
+    p.name = "kick";
+    p.sweep = 4.0f;
+    p.sweep_time = 0.04f;
+    p.attack = 0.001f;
+    p.decay = 0.22f;
+    p.sustain = 0.0f;
+    p.release = 0.05f;
+    p.gain = 1.0f;
+    return p;
+}
+
+// A snare: noise with a short tone under it.
+pub fn patch_snare() -> Patch {
+    var p = patch_default();
+    p.name = "snare";
+    p.wave1 = 4;
+    p.level1 = 0.7f;
+    p.wave2 = 0;
+    p.level2 = 0.4f;
+    p.sweep = 0.6f;
+    p.sweep_time = 0.03f;
+    p.attack = 0.001f;
+    p.decay = 0.14f;
+    p.sustain = 0.0f;
+    p.release = 0.05f;
+    p.filter = 2;
+    p.cutoff = 2800.0f;
+    p.resonance = 0.2f;
+    p.gain = 0.9f;
+    return p;
+}
+
+// A hi-hat: high-passed noise, very short.
+pub fn patch_hat() -> Patch {
+    var p = patch_default();
+    p.name = "hat";
+    p.wave1 = 4;
+    p.level1 = 0.6f;
+    p.attack = 0.001f;
+    p.decay = 0.05f;
+    p.sustain = 0.0f;
+    p.release = 0.03f;
+    p.filter = 1;
+    p.cutoff = 7000.0f;
+    p.resonance = 0.1f;
+    p.gain = 0.7f;
+    return p;
+}
+
+// The pitch of a MIDI note in Hz (69 is 440).
+pub fn synth_note_hz(note: Int) -> Float {
+    return (440.0 * JMathSyn::pow(2.0, ((note - 69) as Double) / 12.0)) as Float;
+}
+
+// A band-limited step (PolyBLEP): smooths the jump of a saw or square so it does not alias.
+fn synth_blep(t: Float, dt: Float) -> Float {
+    if t < dt {
+        let x = t / dt;
+        return x + x - x * x - 1.0f;
+    }
+    if t > 1.0f - dt {
+        let x = (t - 1.0f) / dt;
+        return x * x + x + x + 1.0f;
+    }
+    return 0.0f;
+}
+
+// One sample of an oscillator at `phase` (0 to 1, going up by `dt` a sample).
+fn synth_wave(kind: Int, phase: Float, dt: Float, pulse: Float, noise: Float) -> Float {
+    if kind == 0 { return JMathSyn::sin((phase * 6.2831853f) as Double) as Float; }
+    if kind == 1 {
+        var d = phase - 0.5f;
+        if d < 0.0f { d = 0.0f - d; }
+        return 4.0f * d - 1.0f;
+    }
+    if kind == 2 { return 2.0f * phase - 1.0f - synth_blep(phase, dt); }
+    if kind == 3 {
+        var v = 0.0f - 1.0f;
+        if phase < pulse { v = 1.0f; }
+        var shifted = phase - pulse;
+        if shifted < 0.0f { shifted = shifted + 1.0f; }
+        return v + synth_blep(phase, dt) - synth_blep(shifted, dt);
+    }
+    return noise;
+}
+
+// The next noise number (-1 to 1) from a seed, and the next seed: a linear congruential generator, so the same note is always the same noise.
+fn synth_next_seed(seed: Int) -> Int {
+    return (seed * 1103515245 + 12345) & 2147483647;
+}
+
+fn synth_seed_value(seed: Int) -> Float {
+    return (((seed >> 8) & 65535) as Float) / 32768.0f - 1.0f;
+}
+
+// A plucked string: a burst of noise going round a delay line, a little weaker and duller each time round.
+fn synth_pluck(p: &Patch, note: Int, hold: Float, velocity: Float, rate: Int) -> MixSample {
+    let freq = synth_note_hz(note);
+    var n = ((rate as Float) / freq - 0.5f) as Int;
+    if n < 2 { n = 2; }
+    let total = ((hold + p.release) * (rate as Float)) as Int;
+    var line = [0.0f; n];
+    var seed = 7919 + note * 104729;
+    var i = 0;
+    while i < n {
+        seed = synth_next_seed(seed);
+        line[i] = synth_seed_value(seed);
+        i = i + 1;
+    }
+    // how much of what goes round is kept: less for a higher `pluck`, and for higher notes (which go round more often)
+    var keep = 1.0f - p.pluck * 0.022f * (freq / 220.0f);
+    if keep < 0.8f { keep = 0.8f; }
+    var out = [0.0f; total];
+    var pos = 0;
+    let release_frames = (p.release * (rate as Float)) as Int;
+    var s = 0;
+    while s < total {
+        let cur = line[pos];
+        var nxt_pos = pos + 1;
+        if nxt_pos >= n { nxt_pos = 0; }
+        line[pos] = (cur + line[nxt_pos]) * 0.5f * keep;
+        var v = cur * velocity * p.gain;
+        // the last `release` seconds fade out
+        let left = total - s;
+        if left < release_frames { v = v * ((left as Float) / (release_frames as Float)); }
+        out[s] = v;
+        pos = nxt_pos;
+        s = s + 1;
+    }
+    return MixSample { data: out, right: [0.0f; 0] };
+}
+
+// One note of `p` as a sample at `rate` frames a second: MIDI note number `note`, held for `hold` seconds and then let go (it rings on for the patch's
+// `release`), at `velocity` 0 to 1. The sample is `(hold + release) * rate` frames long. Mono.
+pub fn synth_render(p: &Patch, note: Int, hold: Float, velocity: Float, rate: Int) -> MixSample {
+    if p.pluck > 0.0f { return synth_pluck(p, note, hold, velocity, rate); }
+    let rate_f = rate as Float;
+    let total = ((hold + p.release) * rate_f) as Int;
+    var out = [0.0f; total];
+    let base = synth_note_hz(note);
+    let two_pi = 6.2831853f;
+    var ph1 = 0.0f;
+    var ph2 = 0.0f;
+    var phm = 0.0f;
+    var seed = 31337 + note * 7919;
+    // the second oscillator's pitch against the first
+    let ratio2 = (JMathSyn::pow(2.0, (p.octave2 as Double) + (p.detune2 as Double) / 1200.0)) as Float;
+    // the filter's state
+    var low = 0.0f;
+    var band = 0.0f;
+    var i = 0;
+    while i < total {
+        let t = (i as Float) / rate_f;
+        // the pitch: vibrato and sweep
+        var mult = 1.0f;
+        if p.vibrato_depth > 0.0f {
+            var fade = 1.0f;
+            if p.vibrato_delay > 0.0f && t < p.vibrato_delay { fade = t / p.vibrato_delay; }
+            let cents = p.vibrato_depth * fade * (JMathSyn::sin((two_pi * p.vibrato_rate * t) as Double) as Float);
+            mult = 1.0f + cents * 0.000578f;
+        }
+        if p.sweep > 0.0f { mult = mult * (1.0f + p.sweep * (JMathSyn::exp((0.0f - t / p.sweep_time) as Double) as Float)); }
+        let f = base * mult;
+        let dt1 = f / rate_f;
+        let dt2 = f * ratio2 / rate_f;
+        seed = synth_next_seed(seed);
+        let noise = synth_seed_value(seed);
+        var v1 = 0.0f;
+        if p.wave1 == 0 && p.fm_index > 0.0f {
+            // FM: a sine bent by a sine
+            var index = p.fm_index;
+            if p.fm_decay > 0.0f { index = index * (JMathSyn::exp((0.0f - t / p.fm_decay) as Double) as Float); }
+            let modulator = JMathSyn::sin((phm * two_pi) as Double) as Float;
+            v1 = JMathSyn::sin((ph1 * two_pi + index * modulator) as Double) as Float;
+            phm = phm + dt1 * p.fm_ratio;
+            if phm >= 1.0f { phm = phm - 1.0f; }
+        } else {
+            v1 = synth_wave(p.wave1, ph1, dt1, p.pulse, noise);
+        }
+        var sample = v1 * p.level1;
+        if p.level2 > 0.0f { sample = sample + synth_wave(p.wave2, ph2, dt2, p.pulse, noise) * p.level2; }
+        ph1 = ph1 + dt1;
+        if ph1 >= 1.0f { ph1 = ph1 - 1.0f; }
+        ph2 = ph2 + dt2;
+        if ph2 >= 1.0f { ph2 = ph2 - 1.0f; }
+        // the filter (a state variable filter: low, band and high-pass at once)
+        if p.cutoff > 0.0f {
+            var fc = p.cutoff;
+            if p.filter_env != 0.0f { fc = fc + p.filter_env * (JMathSyn::exp((0.0f - t / p.filter_decay) as Double) as Float); }
+            if fc < 20.0f { fc = 20.0f; }
+            if fc > rate_f * 0.28f { fc = rate_f * 0.28f; }
+            let ff = 2.0f * (JMathSyn::sin((3.14159265f * fc / rate_f) as Double) as Float);
+            let q = 1.0f - p.resonance * 0.92f;
+            low = low + ff * band;
+            let high = sample - low - q * band;
+            band = band + ff * high;
+            if p.filter == 0 { sample = low; } else if p.filter == 1 { sample = high; } else { sample = band; }
+        }
+        // the amplitude envelope: attack, decay to the sustain level while held, then release from wherever it had got to
+        var env = 0.0f;
+        var level_at = p.sustain;
+        if t < p.attack {
+            env = t / p.attack;
+        } else if t < p.attack + p.decay {
+            env = 1.0f - (1.0f - p.sustain) * ((t - p.attack) / p.decay);
+        } else {
+            env = p.sustain;
+        }
+        if t >= hold {
+            // the level it was at when the note was let go
+            var at_release = p.sustain;
+            if hold < p.attack {
+                at_release = hold / p.attack;
+            } else if hold < p.attack + p.decay {
+                at_release = 1.0f - (1.0f - p.sustain) * ((hold - p.attack) / p.decay);
+            }
+            var rel = 0.0f;
+            if p.release > 0.0f { rel = 1.0f - (t - hold) / p.release; }
+            if rel < 0.0f { rel = 0.0f; }
+            env = at_release * rel;
+        }
+        var v = sample * env * p.gain * velocity;
+        if v > 1.0f { v = 1.0f; }
+        if v < 0.0f - 1.0f { v = 0.0f - 1.0f; }
+        out[i] = v;
+        i = i + 1;
+    }
+    return MixSample { data: out, right: [0.0f; 0] };
+}

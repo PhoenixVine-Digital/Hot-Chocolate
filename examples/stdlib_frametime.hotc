@@ -1,0 +1,38 @@
+// `use frametime;` -- frame statistics and named section timers. Timings vary from machine to machine, so this prints yes/no checks
+// (every line should say true) and one real report.
+use frametime;
+
+extern class Pause = "java.lang.Thread" {
+    static fn sleep(ms: Long);
+}
+
+fn main() {
+    var stats = FrameStats::new(60);
+    var frame = 0;
+    while frame < 40 {
+        stats.begin_frame();
+        stats.begin("sim");
+        Pause::sleep(4L);
+        stats.end("sim");
+        stats.begin("draw");
+        Pause::sleep(6L);
+        stats.end("draw");
+        if frame == 25 {
+            Pause::sleep(60L);                                   // one slow frame: a hitch
+        }
+        stats.end_frame();
+        frame = frame + 1;
+    }
+    stats.begin_frame();                                         // closes the 40th period
+    print(stats.avg_ms() > 9.0f && stats.avg_ms() < 40.0f);                        // true
+    print(stats.min_ms() >= 9.0f && stats.min_ms() < 25.0f);                       // true
+    print(stats.max_ms() > 55.0f);                                                 // true
+    print(stats.percentile_ms(0.5f) < stats.percentile_ms(1.0f));                  // true
+    print(stats.hitch_count() == 1);                                               // true
+    print(stats.section_ms("sim") > 2.0f && stats.section_ms("sim") < 8.0f);       // true
+    print(stats.section_ms("draw") > stats.section_ms("sim"));                     // true
+    print(stats.work_ms() > 9.0f);                                                 // true
+    print(ft_fmt1(16.66f));                                                        // 16.7
+    print(ft_fmt1(0.04f));                                                         // 0.0
+    print(stats.report());
+}

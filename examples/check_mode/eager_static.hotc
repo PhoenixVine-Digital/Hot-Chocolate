@@ -1,0 +1,17 @@
+// `check` mode: a top-level `static` whose value calls into Minecraft runs when the class loads, which fails wherever the game is
+// not bootstrapped (plain unit tests). It is a warning ("static 'ITEM_REGISTRY' calls into Minecraft ...").
+extern class JObj = "java.lang.Object" {}
+extern class Registries = "net.minecraft.core.registries.BuiltInRegistries" {
+    static ITEM: JObj;
+}
+extern class Plain = "java.util.ArrayList" {
+    fn new() -> Self;
+}
+
+static ITEM_REGISTRY: JObj = Registries::ITEM;   // warning: needs the game
+static NAMES: Plain = Plain::new();              // fine: plain Java
+static LIMIT: Int = 3;                           // fine
+
+fn main() {
+    print(LIMIT);
+}

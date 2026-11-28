@@ -1,0 +1,448 @@
+// Collision tests and a broad-phase grid -- `use collision;`. See stdlib/README.md. Depends on `vec`.
+//
+// Shapes are plain structs of floats (`Aabb`: a box with its sides along the axes; `Sphere`), and every test is a function returning a yes/no, a
+// `Contact` (the push that separates two shapes) or a `RayHit`. Nothing allocates beyond the small result struct, so they are fine to call for
+// thousands of pairs a frame.
+//
+//     let player = aabb_from_center(px, 0.0f, pz, 0.5f, 0.5f, 0.5f);
+//     let wall   = aabb_from_center(4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+//     let c = aabb_contact(&player, &wall);
+//     if c.hit { px = px + c.nx * c.depth; pz = pz + c.nz * c.depth; }       // pushed out along the way of least overlap
+//
+// For many objects, test only the ones near each other: put every object's box in a `Grid` (rebuilt each frame with `clear` + `insert`), then ask
+// `query` for the ids whose cells a box touches and run the exact test on just those.
+//
+// A `Contact` says how to move shape `a` so it no longer touches `b`: add `(nx, ny, nz) * depth` to a's position. `hit` is false when they do not
+// touch, and then the other fields are 0. A `RayHit` has the distance `t` along the ray (in units of the direction vector's length) and the surface
+// normal where it hit.
+
+extern class __ColMath = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+    static fn floor(x: Double) -> Double;
+}
+
+// ---- boxes ----
+
+pub struct Aabb {
+    min_x: Float,
+    min_y: Float,
+    min_z: Float,
+    max_x: Float,
+    max_y: Float,
+    max_z: Float,
+}
+
+// The box centred on (cx, cy, cz) reaching `hx`, `hy`, `hz` to each side (half the size on each axis).
+pub fn aabb_from_center(cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float) -> Aabb {
+    return Aabb { min_x: cx - hx, min_y: cy - hy, min_z: cz - hz, max_x: cx + hx, max_y: cy + hy, max_z: cz + hz };
+}
+
+// True when the boxes share any volume (boxes that only touch at a face do not overlap).
+pub fn aabb_overlaps(a: &Aabb, b: &Aabb) -> Bool {
+    return a.min_x < b.max_x && a.max_x > b.min_x
+        && a.min_y < b.max_y && a.max_y > b.min_y
+        && a.min_z < b.max_z && a.max_z > b.min_z;
+}
+
+pub fn aabb_contains_point(a: &Aabb, x: Float, y: Float, z: Float) -> Bool {
+    return x >= a.min_x && x <= a.max_x && y >= a.min_y && y <= a.max_y && z >= a.min_z && z <= a.max_z;
+}
+
+// How `a` must move to stop overlapping `b`: along the one axis where they overlap least, away from `b`'s centre.
+pub struct Contact {
+    hit: Bool,
+    nx: Float,
+    ny: Float,
+    nz: Float,
+    depth: Float,
+}
+
+fn no_contact() -> Contact {
+    return Contact { hit: false, nx: 0.0f, ny: 0.0f, nz: 0.0f, depth: 0.0f };
+}
+
+pub fn aabb_contact(a: &Aabb, b: &Aabb) -> Contact {
+    if !aabb_overlaps(a, b) { return no_contact(); }
+    let ox = col_min(a.max_x - b.min_x, b.max_x - a.min_x);
+    let oy = col_min(a.max_y - b.min_y, b.max_y - a.min_y);
+    let oz = col_min(a.max_z - b.min_z, b.max_z - a.min_z);
+    let acx = (a.min_x + a.max_x) * 0.5f;
+    let acy = (a.min_y + a.max_y) * 0.5f;
+    let acz = (a.min_z + a.max_z) * 0.5f;
+    let bcx = (b.min_x + b.max_x) * 0.5f;
+    let bcy = (b.min_y + b.max_y) * 0.5f;
+    let bcz = (b.min_z + b.max_z) * 0.5f;
+    if ox <= oy && ox <= oz {
+        var dir = 1.0f;
+        if acx < bcx { dir = -1.0f; }
+        return Contact { hit: true, nx: dir, ny: 0.0f, nz: 0.0f, depth: ox };
+    }
+    if oy <= oz {
+        var dir = 1.0f;
+        if acy < bcy { dir = -1.0f; }
+        return Contact { hit: true, nx: 0.0f, ny: dir, nz: 0.0f, depth: oy };
+    }
+    var dir = 1.0f;
+    if acz < bcz { dir = -1.0f; }
+    return Contact { hit: true, nx: 0.0f, ny: 0.0f, nz: dir, depth: oz };
+}
+
+// ---- spheres ----
+
+pub struct Sphere {
+    x: Float,
+    y: Float,
+    z: Float,
+    r: Float,
+}
+
+pub fn sphere_overlaps(a: &Sphere, b: &Sphere) -> Bool {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let dz = a.z - b.z;
+    let reach = a.r + b.r;
+    return dx * dx + dy * dy + dz * dz < reach * reach;
+}
+
+pub fn sphere_contact(a: &Sphere, b: &Sphere) -> Contact {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let dz = a.z - b.z;
+    let reach = a.r + b.r;
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if dist_sq >= reach * reach { return no_contact(); }
+    let dist = __ColMath::sqrt(dist_sq as Double) as Float;
+    if dist < 0.00001f {
+        // exactly on top of each other: any way out will do
+        return Contact { hit: true, nx: 0.0f, ny: 1.0f, nz: 0.0f, depth: reach };
+    }
+    return Contact { hit: true, nx: dx / dist, ny: dy / dist, nz: dz / dist, depth: reach - dist };
+}
+
+fn clamp_to(v: Float, lo: Float, hi: Float) -> Float {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+pub fn sphere_aabb_overlaps(s: &Sphere, b: &Aabb) -> Bool {
+    let cx = clamp_to(s.x, b.min_x, b.max_x);
+    let cy = clamp_to(s.y, b.min_y, b.max_y);
+    let cz = clamp_to(s.z, b.min_z, b.max_z);
+    let dx = s.x - cx;
+    let dy = s.y - cy;
+    let dz = s.z - cz;
+    return dx * dx + dy * dy + dz * dz < s.r * s.r;
+}
+
+// How the sphere must move to leave the box. A centre inside the box is pushed out through the nearest face.
+pub fn sphere_aabb_contact(s: &Sphere, b: &Aabb) -> Contact {
+    let cx = clamp_to(s.x, b.min_x, b.max_x);
+    let cy = clamp_to(s.y, b.min_y, b.max_y);
+    let cz = clamp_to(s.z, b.min_z, b.max_z);
+    let dx = s.x - cx;
+    let dy = s.y - cy;
+    let dz = s.z - cz;
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if dist_sq >= s.r * s.r { return no_contact(); }
+    if dist_sq > 0.0f {
+        let dist = __ColMath::sqrt(dist_sq as Double) as Float;
+        return Contact { hit: true, nx: dx / dist, ny: dy / dist, nz: dz / dist, depth: s.r - dist };
+    }
+    // the centre is inside the box: leave through the closest face
+    let left = s.x - b.min_x;
+    let right = b.max_x - s.x;
+    let below = s.y - b.min_y;
+    let above = b.max_y - s.y;
+    let behind = s.z - b.min_z;
+    let front = b.max_z - s.z;
+    var best = left;
+    var nx = -1.0f; var ny = 0.0f; var nz = 0.0f;
+    if right < best { best = right; nx = 1.0f; ny = 0.0f; nz = 0.0f; }
+    if below < best { best = below; nx = 0.0f; ny = -1.0f; nz = 0.0f; }
+    if above < best { best = above; nx = 0.0f; ny = 1.0f; nz = 0.0f; }
+    if behind < best { best = behind; nx = 0.0f; ny = 0.0f; nz = -1.0f; }
+    if front < best { best = front; nx = 0.0f; ny = 0.0f; nz = 1.0f; }
+    return Contact { hit: true, nx: nx, ny: ny, nz: nz, depth: best + s.r };
+}
+
+// ---- rays ----
+
+pub struct RayHit {
+    hit: Bool,
+    t: Float,
+    nx: Float,
+    ny: Float,
+    nz: Float,
+}
+
+fn no_hit() -> RayHit {
+    return RayHit { hit: false, t: 0.0f, nx: 0.0f, ny: 0.0f, nz: 0.0f };
+}
+
+// The first place the ray from (ox, oy, oz) along (dx, dy, dz) enters the box within `max_t` (the point is origin + direction * t). A ray that
+// starts inside the box hits at t = 0 with a zero normal.
+pub fn ray_aabb(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, b: &Aabb, max_t: Float) -> RayHit {
+    var t_near = 0.0f - 1000000000.0f;
+    var t_far = 1000000000.0f;
+    var nx = 0.0f; var ny = 0.0f; var nz = 0.0f;
+    // one slab per axis: the ray is inside the box exactly while it is inside all three
+    if dx == 0.0f {
+        if ox < b.min_x || ox > b.max_x { return no_hit(); }
+    } else {
+        var t1 = (b.min_x - ox) / dx;
+        var t2 = (b.max_x - ox) / dx;
+        var face = -1.0f;
+        if t1 > t2 { let swap = t1; t1 = t2; t2 = swap; face = 1.0f; }
+        if t1 > t_near { t_near = t1; nx = face; ny = 0.0f; nz = 0.0f; }
+        if t2 < t_far { t_far = t2; }
+    }
+    if dy == 0.0f {
+        if oy < b.min_y || oy > b.max_y { return no_hit(); }
+    } else {
+        var t1 = (b.min_y - oy) / dy;
+        var t2 = (b.max_y - oy) / dy;
+        var face = -1.0f;
+        if t1 > t2 { let swap = t1; t1 = t2; t2 = swap; face = 1.0f; }
+        if t1 > t_near { t_near = t1; nx = 0.0f; ny = face; nz = 0.0f; }
+        if t2 < t_far { t_far = t2; }
+    }
+    if dz == 0.0f {
+        if oz < b.min_z || oz > b.max_z { return no_hit(); }
+    } else {
+        var t1 = (b.min_z - oz) / dz;
+        var t2 = (b.max_z - oz) / dz;
+        var face = -1.0f;
+        if t1 > t2 { let swap = t1; t1 = t2; t2 = swap; face = 1.0f; }
+        if t1 > t_near { t_near = t1; nx = 0.0f; ny = 0.0f; nz = face; }
+        if t2 < t_far { t_far = t2; }
+    }
+    if t_near > t_far || t_far < 0.0f { return no_hit(); }
+    if t_near < 0.0f { return RayHit { hit: true, t: 0.0f, nx: 0.0f, ny: 0.0f, nz: 0.0f }; }
+    if t_near > max_t { return no_hit(); }
+    return RayHit { hit: true, t: t_near, nx: nx, ny: ny, nz: nz };
+}
+
+pub fn ray_sphere(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, s: &Sphere, max_t: Float) -> RayHit {
+    let mx = ox - s.x;
+    let my = oy - s.y;
+    let mz = oz - s.z;
+    let a = dx * dx + dy * dy + dz * dz;
+    if a == 0.0f { return no_hit(); }
+    let b = mx * dx + my * dy + mz * dz;
+    let c = mx * mx + my * my + mz * mz - s.r * s.r;
+    if c > 0.0f && b > 0.0f { return no_hit(); }      // outside and pointing away
+    let disc = b * b - a * c;
+    if disc < 0.0f { return no_hit(); }
+    var t = (0.0f - b - (__ColMath::sqrt(disc as Double) as Float)) / a;
+    if t < 0.0f { t = 0.0f; }
+    if t > max_t { return no_hit(); }
+    let px = ox + dx * t - s.x;
+    let py = oy + dy * t - s.y;
+    let pz = oz + dz * t - s.z;
+    let len = __ColMath::sqrt((px * px + py * py + pz * pz) as Double) as Float;
+    if len < 0.00001f { return RayHit { hit: true, t: t, nx: 0.0f, ny: 0.0f, nz: 0.0f }; }
+    return RayHit { hit: true, t: t, nx: px / len, ny: py / len, nz: pz / len };
+}
+
+fn col_min(a: Float, b: Float) -> Float {
+    if a < b { return a; }
+    return b;
+}
+
+// ---- broad phase ----
+
+// A uniform grid over the ground plane (x and z; height is ignored), for finding the objects near a box without testing every pair. Cells are
+// squares of `cell` units starting at (origin_x, origin_z), `cols` wide and `rows` deep; anything outside is treated as if it were in the nearest
+// edge cell. Pick `cell` about the size of the typical object, or a little more.
+//
+// Each frame: `clear()`, `insert(id, &box)` for every object, then `query(&box, &mut out)` for whoever needs neighbours. `id`s are small
+// non-negative whole numbers you choose (an entity index works).
+pub struct Grid {
+    origin_x: Float,
+    origin_z: Float,
+    cell: Float,
+    cols: Int,
+    rows: Int,
+    heads: Vec<Int>,
+    next_entry: Vec<Int>,
+    entry_id: Vec<Int>,
+    seen: Vec<Int>,
+    boxes: Vec<Aabb>,
+    generation: Int,
+}
+
+impl Grid {
+    static fn new(origin_x: Float, origin_z: Float, cell: Float, cols: Int, rows: Int) -> Grid {
+        var heads = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < cols * rows {
+            heads.push(-1);
+            i = i + 1;
+        }
+        return Grid {
+            origin_x: origin_x, origin_z: origin_z, cell: cell, cols: cols, rows: rows,
+            heads: heads,
+            next_entry: Vec<Int> { data: [], len: 0 },
+            entry_id: Vec<Int> { data: [], len: 0 },
+            seen: Vec<Int> { data: [], len: 0 },
+            boxes: Vec<Aabb> { data: [], len: 0 },
+            generation: 0,
+        };
+    }
+
+    // Forgets every inserted box (keeps the memory).
+    fn clear(&mut self) {
+        var i = 0;
+        while i < self.heads.length() {
+            self.heads.set(i, -1);
+            i = i + 1;
+        }
+        self.next_entry.clear();
+        self.entry_id.clear();
+    }
+
+    fn cell_x(&self, x: Float) -> Int {
+        var c = __ColMath::floor(((x - self.origin_x) / self.cell) as Double) as Int;
+        if c < 0 { c = 0; }
+        if c >= self.cols { c = self.cols - 1; }
+        return c;
+    }
+
+    fn cell_z(&self, z: Float) -> Int {
+        var c = __ColMath::floor(((z - self.origin_z) / self.cell) as Double) as Int;
+        if c < 0 { c = 0; }
+        if c >= self.rows { c = self.rows - 1; }
+        return c;
+    }
+
+    // The box inserted for `id` (all zero for an id that was never inserted): so a neighbour found by `query` can be tested exactly.
+    fn box_of(&self, id: Int) -> Aabb {
+        if id < 0 || id >= self.boxes.length() {
+            return Aabb { min_x: 0.0f, min_y: 0.0f, min_z: 0.0f, max_x: 0.0f, max_y: 0.0f, max_z: 0.0f };
+        }
+        let b = self.boxes.get(id);
+        return Aabb { min_x: b.min_x, min_y: b.min_y, min_z: b.min_z, max_x: b.max_x, max_y: b.max_y, max_z: b.max_z };
+    }
+
+    // Registers `id` in every cell the box touches.
+    fn insert(&mut self, id: Int, shape: &Aabb) {
+        while self.boxes.length() <= id {
+            self.boxes.push(Aabb { min_x: 0.0f, min_y: 0.0f, min_z: 0.0f, max_x: 0.0f, max_y: 0.0f, max_z: 0.0f });
+        }
+        self.boxes.set(id, Aabb { min_x: shape.min_x, min_y: shape.min_y, min_z: shape.min_z, max_x: shape.max_x, max_y: shape.max_y, max_z: shape.max_z });
+        let x0 = self.cell_x(shape.min_x);
+        let x1 = self.cell_x(shape.max_x);
+        let z0 = self.cell_z(shape.min_z);
+        let z1 = self.cell_z(shape.max_z);
+        var cz = z0;
+        while cz <= z1 {
+            var cx = x0;
+            while cx <= x1 {
+                let slot = cz * self.cols + cx;
+                self.entry_id.push(id);
+                self.next_entry.push(self.heads.get(slot));
+                self.heads.set(slot, self.entry_id.length() - 1);
+                cx = cx + 1;
+            }
+            cz = cz + 1;
+        }
+    }
+
+    // Appends to `out` the id of every inserted box that shares a cell with `box`, each id once. These are candidates: run the exact test on them.
+    fn query(&mut self, shape: &Aabb, out: &mut Vec<Int>) {
+        self.generation = self.generation + 1;
+        let x0 = self.cell_x(shape.min_x);
+        let x1 = self.cell_x(shape.max_x);
+        let z0 = self.cell_z(shape.min_z);
+        let z1 = self.cell_z(shape.max_z);
+        var cz = z0;
+        while cz <= z1 {
+            var cx = x0;
+            while cx <= x1 {
+                var e = self.heads.get(cz * self.cols + cx);
+                while e >= 0 {
+                    let id = self.entry_id.get(e);
+                    while self.seen.length() <= id { self.seen.push(0); }
+                    if self.seen.get(id) != self.generation {
+                        self.seen.set(id, self.generation);
+                        out.push(id);
+                    }
+                    e = self.next_entry.get(e);
+                }
+                cx = cx + 1;
+            }
+            cz = cz + 1;
+        }
+    }
+}
+
+// ---- a walker ----
+//
+// A box that walks and falls among other boxes: the movement of a player in a scene, in a few lines. Each step it takes the sideways speed it is
+// given (it stops the moment the speed is 0), falls under `gravity`, jumps with `jump_speed` when asked and standing on something, and is
+// pushed back out of every box in `solids` axis by axis, so it slides along walls and stands on floors.
+//
+//     var me = walker_new(0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f);
+//     walker_step(&mut me, 1.0f / 60.0f, 3.0f, 0.0f, false, 18.0f, 8.0f, &solids);     // walking east at 3 units a second
+//
+// `grounded` is true after a step that ended standing on something.
+pub struct Walker {
+    x: Float,
+    y: Float,
+    z: Float,
+    vy: Float,
+    hx: Float,
+    hy: Float,
+    hz: Float,
+    grounded: Bool,
+}
+
+pub fn walker_new(x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float) -> Walker {
+    return Walker { x: x, y: y, z: z, vy: 0.0f, hx: hx, hy: hy, hz: hz, grounded: false };
+}
+
+pub fn walker_box(w: &Walker) -> Aabb {
+    return aabb_from_center(w.x, w.y, w.z, w.hx, w.hy, w.hz);
+}
+
+pub fn walker_step(w: &mut Walker, dt: Float, vx: Float, vz: Float, jump: Bool, gravity: Float, jump_speed: Float, solids: &Vec<Aabb>) {
+    if jump && w.grounded { w.vy = jump_speed; }
+    w.vy = w.vy - gravity * dt;
+    w.grounded = false;
+    w.x = w.x + vx * dt;
+    var i = 0;
+    while i < solids.length() {
+        let s = solids.get(i);
+        let b = walker_box(w);
+        if aabb_overlaps(&b, &s) {
+            if vx > 0.0f { w.x = s.min_x - w.hx; }
+            else if vx < 0.0f { w.x = s.max_x + w.hx; }
+        }
+        i = i + 1;
+    }
+    w.z = w.z + vz * dt;
+    i = 0;
+    while i < solids.length() {
+        let s = solids.get(i);
+        let b = walker_box(w);
+        if aabb_overlaps(&b, &s) {
+            if vz > 0.0f { w.z = s.min_z - w.hz; }
+            else if vz < 0.0f { w.z = s.max_z + w.hz; }
+        }
+        i = i + 1;
+    }
+    let fell = w.vy <= 0.0f;
+    w.y = w.y + w.vy * dt;
+    i = 0;
+    while i < solids.length() {
+        let s = solids.get(i);
+        let b = walker_box(w);
+        if aabb_overlaps(&b, &s) {
+            if fell { w.y = s.max_y + w.hy; w.grounded = true; }
+            else { w.y = s.min_y - w.hy; }
+            w.vy = 0.0f;
+        }
+        i = i + 1;
+    }
+}

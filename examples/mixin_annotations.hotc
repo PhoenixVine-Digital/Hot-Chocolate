@@ -1,0 +1,50 @@
+// Mixins (the pragmatic version) -- see IDEAS.md's own "Mixins" entry. Rather than HC's compiler
+// becoming its own ASM-based bytecode patcher (reimplementing SpongePowered Mixin's own runtime),
+// HC syntax compiles down to real, standard @Mixin/@Inject/@Shadow-annotated Java-shaped class
+// output that the existing, already-battle-tested Mixin framework processes at Forge's own
+// launch time -- same ergonomic win, zero new bytecode-patching engine.
+//
+// This needed three real extensions to the general `@"binary.Name"(...)` annotation system (all
+// genuinely useful beyond mixins, not mixin-specific machinery):
+//   1. A real Java CLASS LITERAL value (`class("binary.Name")`, for `@Mixin`'s own
+//      `Class<?>[] value` param).
+//   2. A NESTED annotation value (`@"..."(...)` as another annotation's own argument, for
+//      `@Inject`'s own `@At(...) at` param).
+//   3. Annotation support on `impl`-block METHODS, not just top-level `struct`s/`fn`s -- the real
+//      gap this example's own PREVIOUS version disclosed (a real `@Inject` target is an INSTANCE
+//      method of the SAME class `@Mixin` is on, which a top-level `fn` can never be).
+// No new mixin-specific syntax was needed at all once those three gaps closed -- ordinary
+// `extern class`/`@"binary.Name"(...)`/`impl` already cover the rest.
+//
+// A real, deeper bug found only once an actual Mixin transformer tried to load the result:
+// annotation RETENTION POLICY. This compiler used to emit every annotation as
+// `RuntimeVisibleAnnotations` unconditionally -- correct for something read via reflection at
+// real app runtime (Forge's own `@SubscribeEvent`), silently WRONG for `@Mixin` itself, which the
+// real `org.spongepowered.asm.mixin.Mixin` type declares `@Retention(RetentionPolicy.CLASS)`.
+// Real Mixin's own loader looks SPECIFICALLY in `RuntimeInvisibleAnnotations` for it -- a
+// byte-for-byte correct `@Mixin(...)` annotation sitting in the WRONG attribute still fails to
+// load at all. Fixed by reflecting the real annotation type's own `@Retention` value when a
+// `--classpath` is available (see `Codegen.hotc`'s own `annotation_needs_invisible_retention`).
+//
+// VERIFIED, not just javap-shape-checked this time: a real HC-authored mixin using this exact
+// shape (`Batter`'s own `HcServerMixin.hotc`) genuinely loads and fires inside a live Fabric
+// 1.21.1 dedicated server, confirmed via the actual server log.
+
+extern class CallbackInfo = "org.spongepowered.asm.mixin.injection.callback.CallbackInfo" {}
+
+// `@Mixin(value = PlayerEntity.class)` -- a real Class<?>[] array of ONE class literal.
+@"org.spongepowered.asm.mixin.Mixin"(value: [class("net.minecraft.entity.player.PlayerEntity")])
+struct PlayerMixin {}
+
+impl PlayerMixin {
+    // `@Inject(method = "tick", at = @At("HEAD"))` -- the nested @At annotation is itself a real,
+    // separate `AnnValue::AnnAnnotation`, not a special case. A real INSTANCE method (`&self`) on
+    // the SAME class `@Mixin` is on, matching what a real Mixin target actually needs.
+    @"org.spongepowered.asm.mixin.injection.Inject"(method: "tick", at: @"org.spongepowered.asm.mixin.injection.At"(value: "HEAD"))
+    fn onTick(&self, ci: CallbackInfo) {
+    }
+}
+
+fn main() {
+    print("done");
+}

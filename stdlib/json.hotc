@@ -1,0 +1,794 @@
+// JSON -- `use json;`. See stdlib/README.md. Depends on `vec`, `option` and `result`.
+//
+// A document is a `Json` value: parse text with `json_parse`, read it with `json_get` / `json_at` and the `json_as_*` readers, build
+// one with the `json_*` constructors, and write it back with `json_to_string` / `json_pretty`.
+//
+//     match json_parse("{\"name\": \"Ada\", \"tags\": [1, 2, 3]}") {
+//         Ok { value } => {
+//             let name = json_as_string(&json_get_or_null(&value, "name"), "?");     // Ada
+//         }
+//         Err { error } => { print(error); }
+//     }
+//
+// Numbers are `Double`s (`json_as_int` truncates). Object keys keep their order and a repeated key keeps its last value.
+// Everything is plain Hot Chocolate, so it behaves the same on every JVM.
+
+pub enum Json {
+    JsonNull {},
+    JsonBool { value: Bool },
+    JsonNumber { value: Double },
+    JsonString { value: String },
+    JsonArray { items: Vec<Json> },
+    JsonObject { keys: Vec<String>, values: Vec<Json> },
+}
+
+extern class __JsonDouble = "java.lang.Double" {
+    static fn parseDouble(s: String) -> Double;
+}
+extern class __JsonChar = "java.lang.Character" {
+    static fn toString(codePoint: Int) -> String;
+}
+extern class __JsonInteger = "java.lang.Integer" {
+    static fn parseInt(s: String, radix: Int) -> Int;
+}
+extern class __JsonMath = "java.lang.Math" {
+    static fn floor(x: Double) -> Double;
+}
+extern class __JsonException = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+// --- constructors ---
+
+pub fn json_null() -> Json {
+    return JsonNull {};
+}
+
+pub fn json_bool(b: Bool) -> Json {
+    return JsonBool { value: b };
+}
+
+pub fn json_num(d: Double) -> Json {
+    return JsonNumber { value: d };
+}
+
+pub fn json_int(n: Int) -> Json {
+    return JsonNumber { value: n as Double };
+}
+
+pub fn json_str(s: String) -> Json {
+    return JsonString { value: s };
+}
+
+pub fn json_array() -> Json {
+    return JsonArray { items: Vec<Json> { data: [], len: 0 } };
+}
+
+pub fn json_object() -> Json {
+    return JsonObject { keys: Vec<String> { data: [], len: 0 }, values: Vec<Json> { data: [], len: 0 } };
+}
+
+// Appends `v` to the array `arr` (ignored when `arr` is not an array).
+pub fn json_push(arr: &Json, v: Json) {
+    match arr {
+        JsonArray { items } => { items.push(v); }
+        _ => {}
+    }
+}
+
+// Sets `key` on the object `obj`, replacing an existing value (ignored when `obj` is not an object).
+pub fn json_set(obj: &Json, key: String, v: Json) {
+    match obj {
+        JsonObject { keys, values } => {
+            var i = 0;
+            while i < keys.length() {
+                if keys.get(i) == key {
+                    values.set(i, v);
+                    return;
+                }
+                i = i + 1;
+            }
+            keys.push(key);
+            values.push(v);
+        }
+        _ => {}
+    }
+}
+
+// --- reading ---
+
+// The value of `key` in an object, or `None` (also `None` when `j` is not an object).
+pub fn json_get(j: &Json, key: String) -> Option<Json> {
+    match j {
+        JsonObject { keys, values } => {
+            var i = 0;
+            while i < keys.length() {
+                if keys.get(i) == key { return Some { value: values.get(i) }; }
+                i = i + 1;
+            }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+// Like `json_get`, but a missing key gives `null`, so lookups chain: `json_get_or_null(&json_get_or_null(&doc, "a"), "b")`.
+pub fn json_get_or_null(j: &Json, key: String) -> Json {
+    match json_get(j, key) {
+        Some { value } => { return value; }
+        None => { return JsonNull {}; }
+    }
+}
+
+// The element at `index` of an array, or `None`.
+pub fn json_at(j: &Json, index: Int) -> Option<Json> {
+    match j {
+        JsonArray { items } => {
+            if index >= 0 && index < items.length() { return Some { value: items.get(index) }; }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+// Number of elements of an array, entries of an object, or characters of a string; 0 for anything else.
+pub fn json_len(j: &Json) -> Int {
+    match j {
+        JsonArray { items } => { return items.length(); }
+        JsonObject { keys, values } => { return keys.length(); }
+        JsonString { value } => { return value.length(); }
+        _ => { return 0; }
+    }
+}
+
+// The keys of an object, in document order (empty for anything else).
+pub fn json_keys(j: &Json) -> Vec<String> {
+    match j {
+        JsonObject { keys, values } => {
+            var out = Vec<String> { data: [], len: 0 };
+            var i = 0;
+            while i < keys.length() {
+                out.push(keys.get(i));
+                i = i + 1;
+            }
+            return out;
+        }
+        _ => { return Vec<String> { data: [], len: 0 }; }
+    }
+}
+
+// True when the object `j` has `key` (false for anything that is not an object).
+pub fn json_has(j: &Json, key: String) -> Bool {
+    match json_get(j, key) {
+        Some { value } => { return true; }
+        None => { return false; }
+    }
+}
+
+// Removes `key` from the object `obj` (nothing happens when it is absent or `obj` is not an object). The other entries keep their order.
+pub fn json_remove(obj: &Json, key: String) {
+    match obj {
+        JsonObject { keys, values } => {
+            var newKeys = Vec<String> { data: [], len: 0 };
+            var newValues = Vec<Json> { data: [], len: 0 };
+            var i = 0;
+            while i < keys.length() {
+                if keys.get(i) != key {
+                    newKeys.push(keys.get(i));
+                    newValues.push(values.get(i));
+                }
+                i = i + 1;
+            }
+            keys.clear();
+            values.clear();
+            var j = 0;
+            while j < newKeys.length() {
+                keys.push(newKeys.get(j));
+                values.push(newValues.get(j));
+                j = j + 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+// One step of `json_path`: the array element at a whole-number `part`, or the object member named `part`; `null` when absent.
+fn json_path_step(j: &Json, part: String) -> Json {
+    var is_index = part.length() > 0;
+    var k = 0;
+    while k < part.length() {
+        let c = part.codePointAt(k);
+        if c < 48 || c > 57 { is_index = false; }
+        k = k + 1;
+    }
+    if is_index {
+        match json_at(j, __JsonInteger::parseInt(part, 10)) {
+            Some { value } => { return value; }
+            None => { return JsonNull {}; }
+        }
+    }
+    return json_get_or_null(j, part);
+}
+
+// Follows a dotted path through objects and arrays: `json_path(&doc, "servers.0.host")`. A part that is a whole number indexes an array,
+// anything else is an object key. A missing step gives `null`.
+pub fn json_path(j: &Json, path: String) -> Json {
+    let dot = path.indexOf(".");
+    if dot < 0 { return json_path_step(j, path); }
+    let next = json_path_step(j, path.substring(0, dot));
+    return json_path(&next, path.substring(dot + 1, path.length()));
+}
+
+// Copies every entry of the object `from` into the object `into` (a key already in `into` takes `from` value).
+pub fn json_merge(into: &Json, from: &Json) {
+    match from {
+        JsonObject { keys, values } => {
+            var i = 0;
+            while i < keys.length() {
+                json_set(into, keys.get(i), values.get(i));
+                i = i + 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn json_is_null(j: &Json) -> Bool {
+    match j {
+        JsonNull {} => { return true; }
+        _ => { return false; }
+    }
+}
+
+// The string, or `default_value` when `j` is not a string.
+pub fn json_as_string(j: &Json, default_value: String) -> String {
+    match j {
+        JsonString { value } => { return value; }
+        _ => { return default_value; }
+    }
+}
+
+pub fn json_as_double(j: &Json, default_value: Double) -> Double {
+    match j {
+        JsonNumber { value } => { return value; }
+        _ => { return default_value; }
+    }
+}
+
+// The number truncated toward zero, or `default_value` when `j` is not a number.
+pub fn json_as_int(j: &Json, default_value: Int) -> Int {
+    match j {
+        JsonNumber { value } => { return value as Int; }
+        _ => { return default_value; }
+    }
+}
+
+pub fn json_as_bool(j: &Json, default_value: Bool) -> Bool {
+    match j {
+        JsonBool { value } => { return value; }
+        _ => { return default_value; }
+    }
+}
+
+// --- writing ---
+
+fn json_hex4(n: Int) -> String {
+    let digits = "0123456789abcdef";
+    var out = "";
+    var shift = 12;
+    while shift >= 0 {
+        let d = (n >> shift) & 15;
+        out = out + digits.substring(d, d + 1);
+        shift = shift - 4;
+    }
+    return out;
+}
+
+// `s` as a quoted JSON string with the required escapes.
+pub fn json_quote(s: String) -> String {
+    var out = "\"";
+    var i = 0;
+    while i < s.length() {
+        let c = s.codePointAt(i);
+        if c == 34 {
+            out = out + "\\\"";
+        } else if c == 92 {
+            out = out + "\\\\";
+        } else if c == 10 {
+            out = out + "\\n";
+        } else if c == 13 {
+            out = out + "\\r";
+        } else if c == 9 {
+            out = out + "\\t";
+        } else if c == 8 {
+            out = out + "\\b";
+        } else if c == 12 {
+            out = out + "\\f";
+        } else if c < 32 {
+            out = out + "\\u" + json_hex4(c);
+        } else {
+            out = out + s.substring(i, i + 1);
+        }
+        i = i + 1;
+    }
+    return out + "\"";
+}
+
+fn json_number_text(d: Double) -> String {
+    if d == __JsonMath::floor(d) && d < 1000000000000000.0 && d > -1000000000000000.0 {
+        return "{d as Long}";
+    }
+    return "{d}";
+}
+
+// Compact JSON text.
+pub fn json_to_string(j: &Json) -> String {
+    match j {
+        JsonNull {} => { return "null"; }
+        JsonBool { value } => {
+            if value { return "true"; }
+            return "false";
+        }
+        JsonNumber { value } => { return json_number_text(value); }
+        JsonString { value } => { return json_quote(value); }
+        JsonArray { items } => {
+            var out = "[";
+            var i = 0;
+            while i < items.length() {
+                if i > 0 { out = out + ","; }
+                let item = items.get(i);
+                out = out + json_to_string(&item);
+                i = i + 1;
+            }
+            return out + "]";
+        }
+        JsonObject { keys, values } => {
+            var out = "\{";
+            var i = 0;
+            while i < keys.length() {
+                if i > 0 { out = out + ","; }
+                let v = values.get(i);
+                out = out + json_quote(keys.get(i)) + ":" + json_to_string(&v);
+                i = i + 1;
+            }
+            return out + "\}";
+        }
+    }
+}
+
+fn json_spaces(n: Int) -> String {
+    var out = "";
+    var i = 0;
+    while i < n {
+        out = out + " ";
+        i = i + 1;
+    }
+    return out;
+}
+
+fn json_pretty_at(j: &Json, indent: Int, level: Int) -> String {
+    match j {
+        JsonArray { items } => {
+            if items.length() == 0 { return "[]"; }
+            let inner = json_spaces(indent * (level + 1));
+            var out = "[" + "\n";
+            var i = 0;
+            while i < items.length() {
+                let item = items.get(i);
+                out = out + inner + json_pretty_at(&item, indent, level + 1);
+                if i < items.length() - 1 { out = out + ","; }
+                out = out + "\n";
+                i = i + 1;
+            }
+            return out + json_spaces(indent * level) + "]";
+        }
+        JsonObject { keys, values } => {
+            if keys.length() == 0 { return "\{\}"; }
+            let inner = json_spaces(indent * (level + 1));
+            var out = "\{" + "\n";
+            var i = 0;
+            while i < keys.length() {
+                let v = values.get(i);
+                out = out + inner + json_quote(keys.get(i)) + ": " + json_pretty_at(&v, indent, level + 1);
+                if i < keys.length() - 1 { out = out + ","; }
+                out = out + "\n";
+                i = i + 1;
+            }
+            return out + json_spaces(indent * level) + "\}";
+        }
+        _ => { return json_to_string(j); }
+    }
+}
+
+// Indented JSON text, `indent` spaces per level (`json_pretty(&doc, 2)`).
+pub fn json_pretty(j: &Json, indent: Int) -> String {
+    return json_pretty_at(j, indent, 0);
+}
+
+// JSON text on one line with spaces inside: `{ "a": 1, "b": [1, 2] }`.
+pub fn json_spaced(j: &Json) -> String {
+    match j {
+        JsonArray { items } => {
+            if items.length() == 0 { return "[]"; }
+            var out = "[";
+            var i = 0;
+            while i < items.length() {
+                if i > 0 { out = out + ", "; }
+                let item = items.get(i);
+                out = out + json_spaced(&item);
+                i = i + 1;
+            }
+            return out + "]";
+        }
+        JsonObject { keys, values } => {
+            if keys.length() == 0 { return "\{\}"; }
+            var out = "\{ ";
+            var i = 0;
+            while i < keys.length() {
+                if i > 0 { out = out + ", "; }
+                let v = values.get(i);
+                out = out + json_quote(keys.get(i)) + ": " + json_spaced(&v);
+                i = i + 1;
+            }
+            return out + " \}";
+        }
+        _ => { return json_to_string(j); }
+    }
+}
+
+fn json_compact_at(j: &Json, indent: Int, level: Int, width: Int) -> String {
+    let flat = json_spaced(j);
+    if indent * level + flat.length() <= width { return flat; }
+    match j {
+        JsonArray { items } => {
+            let inner = json_spaces(indent * (level + 1));
+            var out = "[" + "\n";
+            var i = 0;
+            while i < items.length() {
+                let item = items.get(i);
+                out = out + inner + json_compact_at(&item, indent, level + 1, width);
+                if i < items.length() - 1 { out = out + ","; }
+                out = out + "\n";
+                i = i + 1;
+            }
+            return out + json_spaces(indent * level) + "]";
+        }
+        JsonObject { keys, values } => {
+            let inner = json_spaces(indent * (level + 1));
+            var out = "\{" + "\n";
+            var i = 0;
+            while i < keys.length() {
+                let v = values.get(i);
+                out = out + inner + json_quote(keys.get(i)) + ": " + json_compact_at(&v, indent, level + 1, width);
+                if i < keys.length() - 1 { out = out + ","; }
+                out = out + "\n";
+                i = i + 1;
+            }
+            return out + json_spaces(indent * level) + "\}";
+        }
+        _ => { return flat; }
+    }
+}
+
+// Indented JSON text in which every list and object that fits on a line of `width` characters (counting the indent) is kept on one line, so that a table of short entries stays
+// a table: `json_pretty_compact(&doc, 2, 110)`.
+pub fn json_pretty_compact(j: &Json, indent: Int, width: Int) -> String {
+    return json_compact_at(j, indent, 0, width);
+}
+
+// ---- changing lists and objects in place ----
+
+// Replaces item `i` of a list (nothing happens for a number outside the list or a value that is not a list).
+pub fn json_set_at(arr: &Json, i: Int, v: Json) {
+    match arr {
+        JsonArray { items } => { if i >= 0 && i < items.length() { items.set(i, v); } }
+        _ => {}
+    }
+}
+
+// Puts a value into a list so that it becomes item `i` (the end for a number past it).
+pub fn json_insert_at(arr: &Json, i: Int, v: Json) {
+    match arr {
+        JsonArray { items } => {
+            var at = i;
+            if at < 0 { at = 0; }
+            if at > items.length() { at = items.length(); }
+            items.insert(at, v);
+        }
+        _ => {}
+    }
+}
+
+pub fn json_remove_at(arr: &Json, i: Int) {
+    match arr {
+        JsonArray { items } => { if i >= 0 && i < items.length() { let gone = items.remove(i); } }
+        _ => {}
+    }
+}
+
+// Moves item `i` of a list `delta` places (-1 up, 1 down); false when it would leave the list.
+pub fn json_move_item(arr: &Json, i: Int, delta: Int) -> Bool {
+    match arr {
+        JsonArray { items } => {
+            let to = i + delta;
+            if i < 0 || i >= items.length() || to < 0 || to >= items.length() { return false; }
+            items.swap(i, to);
+            return true;
+        }
+        _ => { return false; }
+    }
+}
+
+// The same for a key of an object: it trades places with its neighbour.
+pub fn json_move_key(obj: &Json, key: String, delta: Int) -> Bool {
+    match obj {
+        JsonObject { keys, values } => {
+            var i = 0;
+            var at = -1;
+            while i < keys.length() {
+                if keys.get(i) == key { at = i; }
+                i = i + 1;
+            }
+            let to = at + delta;
+            if at < 0 || to < 0 || to >= keys.length() { return false; }
+            keys.swap(at, to);
+            values.swap(at, to);
+            return true;
+        }
+        _ => { return false; }
+    }
+}
+
+// Gives a key of an object another name, in the same place. False when there is no such key or the new name is already taken.
+pub fn json_rename_key(obj: &Json, old: String, new_name: String) -> Bool {
+    match obj {
+        JsonObject { keys, values } => {
+            var i = 0;
+            var at = -1;
+            while i < keys.length() {
+                if keys.get(i) == new_name { return false; }
+                if keys.get(i) == old { at = i; }
+                i = i + 1;
+            }
+            if at < 0 || new_name.length() == 0 { return false; }
+            keys.set(at, new_name);
+            return true;
+        }
+        _ => { return false; }
+    }
+}
+
+// A copy that shares nothing with the original.
+pub fn json_copy(j: &Json) -> Json {
+    match json_parse(json_to_string(j)) {
+        Ok { value } => { return value; }
+        Err { error } => { return JsonNull {}; }
+    }
+}
+
+// --- parsing ---
+
+pub struct JsonParser {
+    src: String,
+    pos: Int,
+    error: String,
+}
+
+fn json_is_digit(c: Int) -> Bool {
+    return c >= 48 && c <= 57;
+}
+
+impl JsonParser {
+    fn fail(&mut self, message: String) {
+        if self.error == "" {
+            self.error = message + " at position {self.pos}";
+        }
+    }
+
+    fn peek(&self) -> Int {
+        if self.pos >= self.src.length() { return -1; }
+        return self.src.codePointAt(self.pos);
+    }
+
+    fn skip_space(&mut self) {
+        var going = true;
+        while going {
+            let c = self.peek();
+            if c == 32 || c == 9 || c == 10 || c == 13 {
+                self.pos = self.pos + 1;
+            } else {
+                going = false;
+            }
+        }
+    }
+
+    fn parse_value(&mut self) -> Json {
+        self.skip_space();
+        let c = self.peek();
+        if c == -1 {
+            self.fail("unexpected end of input");
+            return JsonNull {};
+        }
+        if c == 123 { return self.parse_object(); }
+        if c == 91 { return self.parse_array(); }
+        if c == 34 { return JsonString { value: self.parse_string() }; }
+        if c == 45 || json_is_digit(c) { return self.parse_number(); }
+        if self.consume_word("true") { return JsonBool { value: true }; }
+        if self.consume_word("false") { return JsonBool { value: false }; }
+        if self.consume_word("null") { return JsonNull {}; }
+        self.fail("unexpected character");
+        return JsonNull {};
+    }
+
+    fn consume_word(&mut self, word: String) -> Bool {
+        if self.pos + word.length() <= self.src.length() && self.src.substring(self.pos, self.pos + word.length()) == word {
+            self.pos = self.pos + word.length();
+            return true;
+        }
+        return false;
+    }
+
+    fn parse_number(&mut self) -> Json {
+        let start = self.pos;
+        if self.peek() == 45 { self.pos = self.pos + 1; }
+        if !json_is_digit(self.peek()) {
+            self.fail("invalid number");
+            return JsonNull {};
+        }
+        while json_is_digit(self.peek()) { self.pos = self.pos + 1; }
+        if self.peek() == 46 {
+            self.pos = self.pos + 1;
+            if !json_is_digit(self.peek()) {
+                self.fail("invalid number");
+                return JsonNull {};
+            }
+            while json_is_digit(self.peek()) { self.pos = self.pos + 1; }
+        }
+        if self.peek() == 101 || self.peek() == 69 {
+            self.pos = self.pos + 1;
+            if self.peek() == 43 || self.peek() == 45 { self.pos = self.pos + 1; }
+            if !json_is_digit(self.peek()) {
+                self.fail("invalid number");
+                return JsonNull {};
+            }
+            while json_is_digit(self.peek()) { self.pos = self.pos + 1; }
+        }
+        return JsonNumber { value: __JsonDouble::parseDouble(self.src.substring(start, self.pos)) };
+    }
+
+    // At the opening quote; leaves the position after the closing quote.
+    fn parse_string(&mut self) -> String {
+        self.pos = self.pos + 1;
+        var out = "";
+        var going = true;
+        while going {
+            let c = self.peek();
+            if c == -1 {
+                self.fail("unterminated string");
+                return out;
+            }
+            if c == 34 {
+                self.pos = self.pos + 1;
+                going = false;
+            } else if c == 92 {
+                self.pos = self.pos + 1;
+                let e = self.peek();
+                self.pos = self.pos + 1;
+                if e == 110 { out = out + "\n"; }
+                else if e == 116 { out = out + "\t"; }
+                else if e == 114 { out = out + "\r"; }
+                else if e == 98 { out = out + __JsonChar::toString(8); }
+                else if e == 102 { out = out + __JsonChar::toString(12); }
+                else if e == 34 { out = out + "\""; }
+                else if e == 92 { out = out + "\\"; }
+                else if e == 47 { out = out + "/"; }
+                else if e == 117 {
+                    if self.pos + 4 <= self.src.length() {
+                        try {
+                            let code = __JsonInteger::parseInt(self.src.substring(self.pos, self.pos + 4), 16);
+                            out = out + __JsonChar::toString(code);
+                            self.pos = self.pos + 4;
+                        } catch (ex: __JsonException) {
+                            self.fail("invalid unicode escape");
+                            return out;
+                        }
+                    } else {
+                        self.fail("invalid unicode escape");
+                        return out;
+                    }
+                } else {
+                    self.fail("invalid escape");
+                    return out;
+                }
+            } else if c < 32 {
+                self.fail("control character in string");
+                return out;
+            } else {
+                out = out + self.src.substring(self.pos, self.pos + 1);
+                self.pos = self.pos + 1;
+            }
+        }
+        return out;
+    }
+
+    fn parse_array(&mut self) -> Json {
+        self.pos = self.pos + 1;
+        let arr = json_array();
+        self.skip_space();
+        if self.peek() == 93 {
+            self.pos = self.pos + 1;
+            return arr;
+        }
+        var going = true;
+        while going {
+            let v = self.parse_value();
+            if self.error != "" { return arr; }
+            json_push(&arr, v);
+            self.skip_space();
+            let c = self.peek();
+            if c == 44 {
+                self.pos = self.pos + 1;
+            } else if c == 93 {
+                self.pos = self.pos + 1;
+                going = false;
+            } else {
+                self.fail("expected ',' or ']'");
+                return arr;
+            }
+        }
+        return arr;
+    }
+
+    fn parse_object(&mut self) -> Json {
+        self.pos = self.pos + 1;
+        let obj = json_object();
+        self.skip_space();
+        if self.peek() == 125 {
+            self.pos = self.pos + 1;
+            return obj;
+        }
+        var going = true;
+        while going {
+            self.skip_space();
+            if self.peek() != 34 {
+                self.fail("expected a string key");
+                return obj;
+            }
+            let key = self.parse_string();
+            if self.error != "" { return obj; }
+            self.skip_space();
+            if self.peek() != 58 {
+                self.fail("expected ':'");
+                return obj;
+            }
+            self.pos = self.pos + 1;
+            let v = self.parse_value();
+            if self.error != "" { return obj; }
+            json_set(&obj, key, v);
+            self.skip_space();
+            let c = self.peek();
+            if c == 44 {
+                self.pos = self.pos + 1;
+            } else if c == 125 {
+                self.pos = self.pos + 1;
+                going = false;
+            } else {
+                self.fail("expected ',' or '}'");
+                return obj;
+            }
+        }
+        return obj;
+    }
+}
+
+// Parses `text` as one JSON document. `Err` carries a message with the position of the first problem.
+pub fn json_parse(text: String) -> Result<Json, String> {
+    var parser = JsonParser { src: text, pos: 0, error: "" };
+    let value = parser.parse_value();
+    if parser.error == "" {
+        parser.skip_space();
+        if parser.pos < text.length() { parser.fail("unexpected trailing text"); }
+    }
+    if parser.error != "" { return Result<Json, String>::Err { error: parser.error }; }
+    return Result<Json, String>::Ok { value: value };
+}

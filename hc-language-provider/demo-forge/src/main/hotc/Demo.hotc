@@ -1,0 +1,28 @@
+// A mod written only in Hot Chocolate: no Java entry class. `modLoader = "hotchocolate"` in mods.toml makes the Hot Chocolate
+// language provider call these functions.
+
+extern class Logger = "org.slf4j.Logger" interface {
+    fn info(&self, message: String);
+}
+
+extern class LogUtils = "com.mojang.logging.LogUtils" {
+    static fn getLogger() -> Logger;
+}
+
+extern class ModContainer = "net.minecraftforge.fml.ModContainer" {
+    fn getModId(&self) -> String;
+}
+
+extern class IEventBus = "net.minecraftforge.eventbus.api.IEventBus" interface {}
+
+pub fn mod_construct(bus: IEventBus, container: ModContainer) {
+    LogUtils::getLogger().info("[hc loader demo] mod_construct for " + container.getModId());
+}
+
+pub fn server_construct() {
+    LogUtils::getLogger().info("[hc loader demo] server_construct");
+}
+
+pub fn client_construct(bus: IEventBus) {
+    LogUtils::getLogger().info("[hc loader demo] client_construct");
+}

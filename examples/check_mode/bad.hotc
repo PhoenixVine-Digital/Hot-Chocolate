@@ -1,0 +1,17 @@
+// Demo for `SelfhostCLI check examples/check_mode` (type-check only, structured diagnostics, no class files).
+// Expected output (one `path:line:col: error: message` per problem; exit status 1). Type errors point at the EXACT
+// expression (the parser records every expression's source span, ast/Spans.hotc); lexer/parse errors at the exact token:
+//   bad.hotc:11:18: error: use of moved value 'nums'
+//   bad.hotc:16:12: error: unknown variable 'missing_name'
+fn take(v: [Int]) -> Int { return v.length; }
+
+fn moved_twice() -> Int {
+    let nums = [1, 2, 3];
+    let a = take(nums);
+    let b = take(nums);
+    return a + b;
+}
+
+fn unknown_name() -> Int {
+    return missing_name + 1;
+}

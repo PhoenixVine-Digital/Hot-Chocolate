@@ -1,0 +1,37 @@
+// `use strings;` plus the new `Vec`, `Option` and `Result` helpers. Prints the same lines the comments show.
+use strings;
+use option;
+
+fn main() {
+    print("{str_starts_with("hotchocolate", "hot")} {str_ends_with("hotchocolate", "late")} {str_starts_with("ab", "abc")}");   // true true false
+    print("{str_index_of_from("a-b-c", "-", 2)} {str_last_index_of("a-b-c", "-")} {str_index_of_from("abc", "z", 0)}");    // 3 3 -1
+
+    let parts = str_split("a,,b,", ",");
+    print("{parts.length()} [{parts.get(0)}] [{parts.get(1)}] [{parts.get(2)}] [{parts.get(3)}]");                              // 4 [a] [] [b] []
+    print(str_join(&parts, "|"));                                                                                              // a||b|
+    print(str_replace("one two one", "one", "1"));                                                                             // 1 two 1
+    print(str_repeat("ab", 3));                                                                                                // ababab
+    print("[{str_pad_left("7", 3, "0")}] [{str_pad_right("ab", 5, ".")}]");                                                     // [007] [ab...]
+
+    var words = str_split("pear,apple,fig", ",");
+    let sorted = str_sort(words);
+    print(str_join(&sorted, " "));                                                                                             // apple fig pear
+
+    var nums = vec_of(10);
+    nums.push(20);
+    nums.push(30);
+    print("{nums.index_of(20)} {nums.index_of(99)}");                                                                          // 1 -1
+    nums.reverse();
+    print("{nums.get(0)} {nums.get(1)} {nums.get(2)}");                                                                        // 30 20 10
+    nums.swap(0, 2);
+    print("{nums.get(0)} {nums.get(2)}");                                                                                      // 10 30
+    var more = vec_of(1);
+    more.push(2);
+    nums.append_all(&more);
+    print("{nums.length()}");                                                                                                  // 5
+    nums.truncate(2);
+    print("{nums.length()}");                                                                                                  // 2
+
+    let present: Option<Int> = Some { value: 5 };
+    print("{present.expect("missing")}");                                                                                      // 5
+}

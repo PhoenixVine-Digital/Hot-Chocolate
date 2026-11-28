@@ -1,0 +1,75 @@
+// `use fs;` bytes and streaming lines. Works in a scratch directory it creates and removes.
+use fs;
+
+fn main() {
+    let dir = "hc_fs_streams_dir";
+    print(fs_create_dirs(dir));                                 // true
+
+    // bytes: values 0..255, including ones above 127
+    let bin = path_join(dir, "data.bin");
+    let bytes = vec_of(1);
+    bytes.push(200);
+    bytes.push(255);
+    bytes.push(256 + 7);                                        // taken modulo 256 -> 7
+    match fs_write_bytes(bin, &bytes) {
+        Ok { value } => { print("wrote bytes"); }               // wrote bytes
+        Err { error } => { print(error); }
+    }
+    print(fs_file_size(bin));                                   // 4
+    match fs_append_bytes(bin, &bytes) {
+        Ok { value } => { print(fs_file_size(bin)); }           // 8
+        Err { error } => { print(error); }
+    }
+    match fs_read_bytes(bin) {
+        Ok { value } => { print("{value.length()} {value.get(1)} {value.get(3)} {value.get(7)}"); }   // 8 200 7 7
+        Err { error } => { print(error); }
+    }
+    match fs_read_bytes(path_join(dir, "missing.bin")) {
+        Ok { value } => { print("read?!"); }
+        Err { error } => { print("missing"); }                  // missing
+    }
+
+    // streaming lines out, then in
+    let log = path_join(dir, "log.txt");
+    match fs_create_lines(log) {
+        Ok { value: out } => {
+            out.write("alpha");
+            out.write("beta");
+            out.close();
+        }
+        Err { error } => { print(error); }
+    }
+    match fs_append_lines(log) {
+        Ok { value: out } => {
+            out.write("gamma");
+            out.close();
+        }
+        Err { error } => { print(error); }
+    }
+    match fs_open_lines(log) {
+        Ok { value: reader } => {
+            var count = 0;
+            var done = false;
+            while !done {
+                match reader.next() {
+                    Some { value: line } => {
+                        count = count + 1;
+                        print("{count}: {line}");
+                    }
+                    None => { done = true; }
+                }
+            }
+            reader.close();
+        }
+        Err { error } => { print(error); }
+    }
+    // 1: alpha
+    // 2: beta
+    // 3: gamma
+    match fs_open_lines(path_join(dir, "missing.txt")) {
+        Ok { value: reader } => { print("opened?!"); }
+        Err { error } => { print("cannot open"); }             // cannot open
+    }
+
+    print(fs_delete_all(dir));                                  // true
+}

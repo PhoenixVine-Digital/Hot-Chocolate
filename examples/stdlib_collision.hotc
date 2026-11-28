@@ -1,0 +1,82 @@
+// `use collision;` -- box and sphere overlap tests, contacts (how to separate two shapes), ray casts and the broad-phase grid.
+// Every line should print true.
+use collision;
+use vec;
+
+fn near(a: Float, b: Float) -> Bool {
+    var d = a - b;
+    if d < 0.0f { d = 0.0f - d; }
+    return d < 0.001f;
+}
+
+fn main() {
+    // --- boxes ---
+    let a = aabb_from_center(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);          // -1..1 on every axis
+    let b = aabb_from_center(1.5f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);          // 0.5..2.5 in x: overlaps a by 0.5
+    let far = aabb_from_center(5.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    let touching = aabb_from_center(2.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);   // shares a face only
+    print(aabb_overlaps(&a, &b));                                           // true
+    print(!aabb_overlaps(&a, &far));                                        // true
+    print(!aabb_overlaps(&a, &touching));                                   // true
+    print(aabb_contains_point(&a, 0.5f, -0.5f, 0.0f) && !aabb_contains_point(&a, 1.5f, 0.0f, 0.0f));   // true
+
+    let c = aabb_contact(&a, &b);                                           // move a left by 0.5 to leave b
+    print(c.hit && near(c.nx, -1.0f) && near(c.ny, 0.0f) && near(c.depth, 0.5f));   // true
+    let c2 = aabb_contact(&b, &a);                                          // and b right by 0.5 to leave a
+    print(c2.hit && near(c2.nx, 1.0f) && near(c2.depth, 0.5f));             // true
+    print(!aabb_contact(&a, &far).hit);                                     // true
+    let above = aabb_from_center(0.0f, 1.8f, 0.0f, 1.0f, 1.0f, 1.0f);      // overlaps a by 0.2 in y: the least overlap, so it pushes in y
+    let c3 = aabb_contact(&above, &a);
+    print(c3.hit && near(c3.ny, 1.0f) && near(c3.depth, 0.2f));             // true
+
+    // --- spheres ---
+    let s1 = Sphere { x: 0.0f, y: 0.0f, z: 0.0f, r: 1.0f };
+    let s2 = Sphere { x: 1.5f, y: 0.0f, z: 0.0f, r: 1.0f };
+    let s3 = Sphere { x: 3.0f, y: 0.0f, z: 0.0f, r: 0.5f };
+    print(sphere_overlaps(&s1, &s2) && !sphere_overlaps(&s1, &s3));         // true
+    let sc = sphere_contact(&s1, &s2);                                      // 0.5 deep, s1 moves toward -x
+    print(sc.hit && near(sc.nx, -1.0f) && near(sc.depth, 0.5f));            // true
+    print(sphere_aabb_overlaps(&s2, &a) && !sphere_aabb_overlaps(&s3, &a)); // true
+    let sac = sphere_aabb_contact(&s2, &a);                                 // the sphere's edge reaches 0.5 into the box: it moves +x
+    print(sac.hit && near(sac.nx, 1.0f) && near(sac.depth, 0.5f));          // true
+    let inside = Sphere { x: 0.8f, y: 0.0f, z: 0.0f, r: 0.1f };             // centre inside the box, near the +x face
+    let ic = sphere_aabb_contact(&inside, &a);
+    print(ic.hit && near(ic.nx, 1.0f) && near(ic.depth, 0.3f));             // true: out through the nearest face
+
+    // --- rays ---
+    let h = ray_aabb(-5.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, &a, 100.0f);      // from the left, along +x
+    print(h.hit && near(h.t, 4.0f) && near(h.nx, -1.0f));                   // true
+    print(!ray_aabb(-5.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0.0f, &a, 100.0f).hit); // true: passes above the box
+    print(!ray_aabb(-5.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, &a, 2.0f).hit);   // true: too short to reach it
+    print(!ray_aabb(-5.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, &a, 100.0f).hit);   // true: pointing away
+    let inside_ray = ray_aabb(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, &a, 100.0f);
+    print(inside_ray.hit && near(inside_ray.t, 0.0f));                      // true
+    let hs = ray_sphere(-5.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, &s1, 100.0f);
+    print(hs.hit && near(hs.t, 4.0f) && near(hs.nx, -1.0f));                // true
+    print(!ray_sphere(-5.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0.0f, &s1, 100.0f).hit);   // true
+
+    // --- the grid: only boxes that share a cell come back ---
+    var grid = Grid::new(-10.0f, -10.0f, 2.0f, 10, 10);                     // covers -10..10 in x and z, 2-unit cells
+    grid.insert(0, &a);                                                     // around the origin
+    grid.insert(1, &b);
+    grid.insert(2, &far);                                                   // x = 4..6
+    var near_ids = Vec<Int> { data: [], len: 0 };
+    grid.query(&a, &mut near_ids);                                          // a touches cells that hold 0 and 1, not 2
+    var saw0 = false; var saw1 = false; var saw2 = false;
+    var i = 0;
+    while i < near_ids.length() {
+        if near_ids.get(i) == 0 { saw0 = true; }
+        if near_ids.get(i) == 1 { saw1 = true; }
+        if near_ids.get(i) == 2 { saw2 = true; }
+        i = i + 1;
+    }
+    print(saw0 && saw1 && !saw2);                                           // true
+    print(near_ids.length() == 2);                                          // true: each id once, even though a box covers several cells
+    let stored = grid.box_of(1);                                            // the box inserted for id 1 comes back, for an exact test
+    print(near(stored.min_x, 0.5f) && near(stored.max_x, 2.5f));            // true
+    print(aabb_contact(&a, &stored).hit);                                   // true
+    grid.clear();
+    var after_clear = Vec<Int> { data: [], len: 0 };
+    grid.query(&a, &mut after_clear);
+    print(after_clear.length() == 0);                                       // true
+}

@@ -1,0 +1,293 @@
+module hc.intellij.front;
+
+// --- The editor's syntax-tree parser, in Hot Chocolate ---
+//
+// This is the tree the IDE's navigation features (structure view, references, rename, find usages, folding,
+// breadcrumbs ...) are built on. It used to be a ~1,800 line Kotlin parser inside the plugin. It now lives in
+// the compiler's own source tree, written in the compiler's own language, driven by the compiler's own lexer
+// (`IdeLexer.hotc`), so it is built, versioned and tested together with the grammar it mirrors -- and the
+// plugin has no grammar of its own left in Kotlin.
+//
+// What it is NOT: it is not the compiler's AST parser. That one desugars while it parses (macros, derive,
+// defer ...) and records almost no source positions, so it cannot yield a faithful syntax tree. This is a
+// second, tree-building parser for the same grammar (same precedence chain, same declaration and statement
+// forms), kept honest by a differential test (`HcPsiParserParityTest`) that parses every example program with
+// both this and the previous Kotlin parser and compares the trees node for node.
+//
+// The tree shapes are exactly the ones the plugin's PSI consumers expect: identifiers, keywords and
+// punctuation are leaf tokens inside their enclosing composite node; operators are all OPERATOR tokens told
+// apart by text. `PsiBuilder.error()` marks anything the grammar can't make sense of -- the plugin hides those
+// markers (the compiler reports the real errors), they only keep the tree total.
+
+extern class PbElemType = "com.intellij.psi.tree.IElementType" {}
+
+extern class PbMarker = "com.intellij.lang.PsiBuilder$Marker" interface {
+    fn done(&self, t: PbElemType);
+    fn drop(&self);
+    fn rollbackTo(&self);
+    fn precede(&self) -> PbMarker;
+}
+
+extern class PbAstNode = "com.intellij.lang.ASTNode" interface {}
+
+extern class PbBuilder = "com.intellij.lang.PsiBuilder" interface {
+    fn getTokenType(&self) -> PbElemType?;
+    fn getTokenText(&self) -> String?;
+    fn advanceLexer(&self);
+    fn mark(&self) -> PbMarker;
+    fn eof(&self) -> Bool;
+    fn error(&self, msg: String);
+    fn lookAhead(&self, steps: Int) -> PbElemType?;
+    fn getCurrentOffset(&self) -> Int;
+    fn getTreeBuilt(&self) -> PbAstNode;
+}
+
+extern interface PbPsiParser = "com.intellij.lang.PsiParser" {
+    fn parse(&self, root: PbElemType, b: PbBuilder) -> PbAstNode;
+}
+
+// The plugin's token and element types (public static fields via @JvmField on the Kotlin objects).
+extern class Tk = "hc.intellij.HCTokenTypes" {
+    static IDENT: PbElemType;
+    static INT: PbElemType;
+    static LONG: PbElemType;
+    static CHAR: PbElemType;
+    static FLOAT: PbElemType;
+    static DOUBLE: PbElemType;
+    static STRING: PbElemType;
+    static ISTRING_BEGIN: PbElemType;
+    static ISTRING_PART: PbElemType;
+    static ISTRING_END: PbElemType;
+    static DOC_COMMENT: PbElemType;
+    static KEYWORD: PbElemType;
+    static LPAREN: PbElemType;
+    static RPAREN: PbElemType;
+    static LBRACE: PbElemType;
+    static RBRACE: PbElemType;
+    static LBRACKET: PbElemType;
+    static RBRACKET: PbElemType;
+    static COMMA: PbElemType;
+    static COLON: PbElemType;
+    static COLONCOLON: PbElemType;
+    static ARROW: PbElemType;
+    static FATARROW: PbElemType;
+    static SEMI: PbElemType;
+    static DOT: PbElemType;
+    static DOTDOT: PbElemType;
+    static DOTDOTEQ: PbElemType;
+    static OPERATOR: PbElemType;
+    static AT: PbElemType;
+    static TRUE: PbElemType;
+    static FALSE: PbElemType;
+    static NULL_KW: PbElemType;
+}
+
+extern class El = "hc.intellij.HCElementTypes" {
+    static MODULE_DECL: PbElemType;
+    static STRUCT_DECL: PbElemType;
+    static FN_DECL: PbElemType;
+    static IMPL_DECL: PbElemType;
+    static ENUM_DECL: PbElemType;
+    static ENUM_VARIANT: PbElemType;
+    static EXTERN_CLASS_DECL: PbElemType;
+    static EXTERN_METHOD_DECL: PbElemType;
+    static EXTERN_FIELD_DECL: PbElemType;
+    static INTERFACE_DECL: PbElemType;
+    static INTERFACE_METHOD_SIG: PbElemType;
+    static EXTEND_DECL: PbElemType;
+    static STATIC_DECL: PbElemType;
+    static ANNOTATION: PbElemType;
+    static USE_DECL: PbElemType;
+    static COMPONENT_DECL: PbElemType;
+    static RESOURCE_DECL: PbElemType;
+    static SYSTEM_DECL: PbElemType;
+    static UNIT_DECL: PbElemType;
+    static TYPESTATE_DECL: PbElemType;
+    static STATE_DECL: PbElemType;
+    static EVENT_DECL: PbElemType;
+    static HANDLE_DECL: PbElemType;
+    static STATE_MACHINE_DECL: PbElemType;
+    static STATE_MACHINE_STATE: PbElemType;
+    static STATE_TRANSITION: PbElemType;
+    static CONST_FN_DECL: PbElemType;
+    static CONST_DECL: PbElemType;
+    static MACRO_DECL: PbElemType;
+    static MACRO_INVOCATION: PbElemType;
+    static TYPE_PARAM_LIST: PbElemType;
+    static PARAM_LIST: PbElemType;
+    static PARAM: PbElemType;
+    static FIELD_DECL: PbElemType;
+    static TYPE_REF: PbElemType;
+    static BLOCK: PbElemType;
+    static LET_STMT: PbElemType;
+    static IF_STMT: PbElemType;
+    static IF_LET_STMT: PbElemType;
+    static DEV_IF_STMT: PbElemType;
+    static WHILE_STMT: PbElemType;
+    static FOR_STMT: PbElemType;
+    static MATCH_STMT: PbElemType;
+    static MATCH_ARM: PbElemType;
+    static VARIANT_PATTERN: PbElemType;
+    static RETURN_STMT: PbElemType;
+    static BREAK_STMT: PbElemType;
+    static CONTINUE_STMT: PbElemType;
+    static TRY_STMT: PbElemType;
+    static CATCH_CLAUSE: PbElemType;
+    static FINALLY_CLAUSE: PbElemType;
+    static DEFER_STMT: PbElemType;
+    static USING_STMT: PbElemType;
+    static THROW_STMT: PbElemType;
+    static EXPR_STMT: PbElemType;
+    static PARALLEL_STMT: PbElemType;
+    static SEQUENCE_STMT: PbElemType;
+    static BINARY_EXPR: PbElemType;
+    static UNARY_EXPR: PbElemType;
+    static BORROW_EXPR: PbElemType;
+    static CAST_EXPR: PbElemType;
+    static INSTANCE_OF_EXPR: PbElemType;
+    static CALL_EXPR: PbElemType;
+    static STATIC_CALL_EXPR: PbElemType;
+    static FIELD_ACCESS_EXPR: PbElemType;
+    static METHOD_CALL_EXPR: PbElemType;
+    static INDEX_EXPR: PbElemType;
+    static SLICE_EXPR: PbElemType;
+    static ASSIGN_EXPR: PbElemType;
+    static STRUCT_LIT_EXPR: PbElemType;
+    static TRY_OP_EXPR: PbElemType;
+    static SAFE_CALL_EXPR: PbElemType;
+    static SAFE_FIELD_ACCESS_EXPR: PbElemType;
+    static ELVIS_EXPR: PbElemType;
+    static FIELD_INIT: PbElemType;
+    static ARRAY_LIT_EXPR: PbElemType;
+    static COMPREHENSION_EXPR: PbElemType;
+    static IF_EXPR: PbElemType;
+    static MATCH_EXPR: PbElemType;
+    static PAREN_EXPR: PbElemType;
+    static REF_EXPR: PbElemType;
+    static LITERAL_EXPR: PbElemType;
+    static STRING_INTERP_EXPR: PbElemType;
+    static CLASS_LIT_EXPR: PbElemType;
+    static ANN_CLASS_VALUE: PbElemType;
+    static ANN_ENUM_VALUE: PbElemType;
+    static ARG_LIST: PbElemType;
+    static LAMBDA_EXPR: PbElemType;
+}
+
+// ---- token predicates (the builder reports a null token type / text at end of input) ----
+
+// Is the current token of type `t`?
+fn pp_at(b: &PbBuilder, t: PbElemType) -> Bool {
+    let cur = b.getTokenType();
+    if cur == null { return false; }
+    return cur == t;
+}
+
+// Is the token `steps` ahead (whitespace skipped) of type `t`?
+fn pp_la(b: &PbBuilder, steps: Int, t: PbElemType) -> Bool {
+    let ahead = b.lookAhead(steps);
+    if ahead == null { return false; }
+    return ahead == t;
+}
+
+fn pp_text(b: &PbBuilder) -> String {
+    let t = b.getTokenText();
+    var out = "";
+    if t != null { out = t; }
+    return out;
+}
+
+fn pp_at_kw(b: &PbBuilder, text: String) -> Bool {
+    return pp_at(b, Tk::KEYWORD) && pp_text(b) == text;
+}
+
+fn pp_at_ident(b: &PbBuilder, text: String) -> Bool {
+    return pp_at(b, Tk::IDENT) && pp_text(b) == text;
+}
+
+fn pp_at_op(b: &PbBuilder, text: String) -> Bool {
+    return pp_at(b, Tk::OPERATOR) && pp_text(b) == text;
+}
+
+// `lookAhead` only reports a token TYPE; to test the TEXT `steps` ahead, step there, look, and roll back.
+fn pp_la_is_kw(b: &PbBuilder, steps: Int, text: String) -> Bool {
+    if !pp_la(b, steps, Tk::KEYWORD) { return false; }
+    let m = b.mark();
+    var i = 0;
+    while i < steps {
+        b.advanceLexer();
+        i = i + 1;
+    }
+    let matches = pp_at_kw(b, text);
+    m.rollbackTo();
+    return matches;
+}
+
+fn pp_la_is_op(b: &PbBuilder, steps: Int, text: String) -> Bool {
+    if !pp_la(b, steps, Tk::OPERATOR) { return false; }
+    let m = b.mark();
+    var i = 0;
+    while i < steps {
+        b.advanceLexer();
+        i = i + 1;
+    }
+    let matches = pp_at_op(b, text);
+    m.rollbackTo();
+    return matches;
+}
+
+// The literal token kinds (`LITERAL_TOKENS`).
+fn pp_at_literal(b: &PbBuilder) -> Bool {
+    return pp_at(b, Tk::INT) || pp_at(b, Tk::LONG) || pp_at(b, Tk::FLOAT) || pp_at(b, Tk::DOUBLE)
+        || pp_at(b, Tk::CHAR) || pp_at(b, Tk::STRING) || pp_at(b, Tk::TRUE) || pp_at(b, Tk::FALSE) || pp_at(b, Tk::NULL_KW);
+}
+
+fn pp_expect(b: &PbBuilder, t: PbElemType, what: String) -> Bool {
+    if pp_at(b, t) {
+        b.advanceLexer();
+        return true;
+    }
+    b.error("expected {what}");
+    return false;
+}
+
+fn pp_expect_kw(b: &PbBuilder, text: String) {
+    if pp_at_kw(b, text) {
+        b.advanceLexer();
+    } else {
+        b.error("expected '{text}'");
+    }
+}
+
+fn pp_expect_op(b: &PbBuilder, text: String) {
+    if pp_at_op(b, text) {
+        b.advanceLexer();
+    } else {
+        b.error("expected '{text}'");
+    }
+}
+
+// Zero-progress guard used by every "loop until the closer" in the grammar.
+fn pp_stuck(b: &PbBuilder, before: Int, msg: String) {
+    if b.getCurrentOffset() == before {
+        b.error(msg);
+        b.advanceLexer();
+    }
+}
+
+pub struct HcPsiParser {}
+
+impl PbPsiParser for HcPsiParser {
+    fn parse(&self, root: PbElemType, b: PbBuilder) -> PbAstNode {
+        let root_marker = b.mark();
+        while !b.eof() {
+            let before = b.getCurrentOffset();
+            pp_top_level_item(&b);
+            if b.getCurrentOffset() == before && !b.eof() {
+                b.error("unexpected token");
+                b.advanceLexer();
+            }
+        }
+        root_marker.done(root);
+        return b.getTreeBuilt();
+    }
+}

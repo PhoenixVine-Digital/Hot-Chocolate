@@ -1,0 +1,107 @@
+// devtools: what the engine keeps for its developer overlay, console and profiler -- `use devtools;` comes with `use engine;`. See `engine.hotc` (`Engine::dev_draw`,
+// `run_command`) and stdlib/README.md.
+//
+//   F3        shows or hides the overlay: frame times (with a graph of the last 120 frames), where the time goes (the sections a game times with
+//             `eng.stats.begin("name")` / `end("name")`), what is being drawn, and any lines the game adds with `eng.dev_line("pieces {n}")`
+//   ` (key under Esc)   opens or closes the console: type a command and press Enter. The engine knows `help`, `overlay`, `vsync`, `fullscreen`, `msaa`, `cull`,
+//             `fx`, `sun`, `ambient`, `volume`, `mute`, `stats`, `clear` and `quit`; anything else is kept for the game, which reads it with `eng.console_command()`
+//             (a line like `give stone 20`, or "" when there is none) and answers with `eng.console_print("...")`
+//   ENGINE_PROFILE=file.csv   writes one line a frame (the frame's period and work time, then each timed section) when the program ends, for graphs and for
+//             finding hitches
+//
+// While the console is open `eng.key_down`, `eng.key_pressed` and the actions of `eng.actions` read as nothing, so typing a command does not also move the player.
+
+use vec;
+use strings;
+
+extern class JSystemDev = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+// The value of an environment variable, or "" when it is not set.
+fn devtools_env(name: String) -> String {
+    let v = JSystemDev::getenv(name);
+    if v == null { return ""; }
+    return v;
+}
+
+pub struct DevState {
+    overlay: Bool,
+    console_open: Bool,
+    // the console's lines so far (what was typed and what was answered), newest last
+    log: Vec<String>,
+    // commands the engine did not know, waiting for the game
+    pending: Vec<String>,
+    // the lines the game added this frame
+    lines: Vec<String>,
+    // lines typed before, newest last
+    history: Vec<String>,
+    // the profiler's lines (`ENGINE_PROFILE`), the file they are written to, and the section names seen so far (the columns)
+    profile_path: String,
+    profile_rows: Vec<String>,
+    profile_columns: Vec<String>,
+    // the file `ENGINE_DEV_SIGNAL` names (empty for none), looked at every few frames: see `Engine::read_dev_signal`
+    signal_path: String,
+    // when a timed `record` command stops (milliseconds on the clock; 0 for none)
+    record_until_ms: Long,
+}
+
+impl DevState {
+    // `profile_path` is where the profile goes (empty for none).
+    static fn new(profile_path: String) -> DevState {
+        return DevState {
+            overlay: false, console_open: false, log: Vec<String> { data: [], len: 0 }, pending: Vec<String> { data: [], len: 0 },
+            lines: Vec<String> { data: [], len: 0 }, history: Vec<String> { data: [], len: 0 },
+            profile_path: profile_path, profile_rows: Vec<String> { data: [], len: 0 }, profile_columns: Vec<String> { data: [], len: 0 },
+            signal_path: devtools_env("ENGINE_DEV_SIGNAL"), record_until_ms: 0L,
+        };
+    }
+
+    // Adds a line to the console's scrollback (the last 200 are kept).
+    fn print(&mut self, text: String) {
+        self.log.push(text);
+        while self.log.length() > 200 { self.log.remove(0); }
+    }
+}
+
+// The words of a command line, split at spaces (several spaces count as one).
+pub fn dev_words(line: String) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    let parts = str_split(line, " ");
+    var i = 0;
+    while i < parts.length() {
+        if parts.get(i).length() > 0 { out.push(parts.get(i)); }
+        i = i + 1;
+    }
+    return out;
+}
+
+// A number from a command word, or `fallback` when it is not one.
+pub fn dev_number(word: String, fallback: Float) -> Float {
+    let p = str_parse_double(word);
+    if p.is_some() { return p.unwrap() as Float; }
+    return fallback;
+}
+
+// "on", "true", "1", "yes" are true and "off", "false", "0", "no" are false; anything else is `fallback`.
+pub fn dev_flag(word: String, fallback: Bool) -> Bool {
+    if word == "on" || word == "true" || word == "1" || word == "yes" { return true; }
+    if word == "off" || word == "false" || word == "0" || word == "no" { return false; }
+    return fallback;
+}
+
+// How a frame's time is drawn on the graph: 0 within a 60 frames a second frame, 1 within a 30, 2 slower.
+pub fn dev_frame_class(ms: Float) -> Int {
+    if ms <= 16.8f { return 0; }
+    if ms <= 33.5f { return 1; }
+    return 2;
+}
+
+// A number with one decimal ("18.3"), for the overlay.
+pub fn dev_ms(x: Float) -> String {
+    var v = x;
+    var sign = "";
+    if v < 0.0f { v = 0.0f - v; sign = "-"; }
+    let t = (v * 10.0f + 0.5f) as Int;
+    return "{sign}{t / 10}.{t % 10}";
+}

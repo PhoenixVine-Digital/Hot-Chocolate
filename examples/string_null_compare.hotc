@@ -1,0 +1,14 @@
+// `==` / `!=` against null on a String that came from Java: `System.getenv` returns null when the variable is not set, and comparing that value
+// to null used to throw a NullPointerException (it compiled to `value.equals(null)`).
+extern class Env = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+fn main() {
+    let missing = Env::getenv("HC_SURELY_NOT_SET_12345");
+    if missing != null { print("set"); } else { print("not set"); }          // not set
+    if missing == null { print("is null"); }                                // is null
+    if Env::getenv("HC_SURELY_NOT_SET_12345") == null { print("still null"); }   // still null
+    let name = "fig";
+    if name != null && name == "fig" { print("fig"); }                      // fig
+}

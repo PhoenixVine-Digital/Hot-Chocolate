@@ -1,0 +1,63 @@
+// Real, disclosed bugs found porting `hotc-mc`'s own UI library (a recursive `UiNode` widget
+// tree, `hotc-mc/ui_layout.hc`) to a real Forge mod compiled under Ganache's own `driverPackage`
+// (`hc-gradle-plugin`'s `--package <name>` flag -- gives the synthesized driver class a real Java
+// package so Forge's module-based classloader can reach it; see `Driver.hotc`'s own `--package`
+// header). Two SEPARATE real compiler bugs, both the SAME root cause (a local struct/enum
+// descriptor-resolution table missing the `default_package` fallback `build_program_info`'s own
+// `module_names`/`module_values` already has), both silent at compile time, both only a real
+// `NoSuchFieldError`/`NoClassDefFoundError` at class-link/mod-construction time:
+//
+//   1. `gen_struct`/`gen_enum`'s own per-call-site `field_module_names`/`enum_module_names` tables
+//      (rebuilt locally "to avoid a full `build_program_info` call") only ever learned a type's
+//      real package from an explicit `module X;` declaration -- never from `default_package`. A
+//      field naming a plain, module-less local struct/enum (here: a SELF-referential one, `Node`'s
+//      own `Branch$children: [Node]`) got an unqualified "LNode;" descriptor instead of the real
+//      "Lpkg/qual/test/Node;" every other access site (correctly falling back to `default_package`
+//      via `CodeGen.resolve_descriptor`/`.qualify`) expected. The exact same gap existed for a
+//      top-level `pub static` naming a local enum/struct type (`compile_program`'s own
+//      `static_module_names` table, same missing fallback).
+//   2. `class("LocalStructName")` (`Expr.ClassLit`, needed for `SimpleChannel::registerMessage`'s
+//      real `Class<MSG>` argument) took its string literal argument completely at face value --
+//      correct for a real, already-dotted extern binary name (`class("java.util.ArrayList")`), but
+//      wrong for a bare LOCAL struct name compiled under `default_package`: the real class lives
+//      fully qualified, so the literal, unqualified `LDC` named a class that doesn't exist.
+//
+// Both fixed in `Codegen.hotc` (`gen_struct`, `gen_enum`, `compile_program`'s static-field loop,
+// and `ClassLit`'s own codegen arm) by routing through the same `default_package`-aware
+// qualification every other reference already uses. This file is the permanent, Forge-free
+// regression test -- run with `--package pkg.qual.test` (see this project's own README for the
+// general `./gradlew run --args="..."` invocation shape).
+
+enum Node {
+    Leaf { value: Int },
+    Branch { children: [Node] },
+}
+
+static root: Node = Branch { children: [Leaf { value: 1 }, Leaf { value: 2 }] };
+
+struct Marker {
+    tag: Int,
+}
+
+fn sum(n: Node) -> Int {
+    match n {
+        Leaf { value } => { return value; }
+        Branch { children } => {
+            var total = 0;
+            var i = 0;
+            while i < children.length {
+                total = total + sum(children[i]);
+                i = i + 1;
+            }
+            return total;
+        }
+    }
+}
+
+pub fn main(args: [String]) {
+    print(sum(root));
+    let cls = class("Marker") as JObjectPkgTest;
+    print(cls != null);
+}
+
+extern class JObjectPkgTest = "java.lang.Object" {}

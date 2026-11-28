@@ -1,0 +1,734 @@
+module hc.intellij.front;
+
+// Declarations: the top-level dispatch and every item form (struct, enum, impl, interface, extern, ECS ...).
+// See PsiParserCore.hotc for what this parser is and how it is checked.
+
+// Consumes zero or more `@name(...)` / `@"binary.Name"(...)` leading markers (not individually validated).
+fn pp_leading_annotations(b: &PbBuilder) {
+    while pp_at(b, Tk::AT) {
+        pp_one_annotation(b);
+    }
+}
+
+// One `@name(...)`; a NESTED annotation value (`@Inject(at: @At("HEAD"))`) recurses into this from `primary`.
+fn pp_one_annotation(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer(); // @
+    if pp_at(b, Tk::STRING) || pp_at(b, Tk::IDENT) || pp_at(b, Tk::KEYWORD) {
+        b.advanceLexer();
+    } else {
+        b.error("expected an annotation/directive name after '@'");
+    }
+    if pp_at(b, Tk::LPAREN) {
+        b.advanceLexer();
+        var going = true;
+        while going && !pp_at(b, Tk::RPAREN) && !b.eof() {
+            pp_expression(b);
+            if pp_at(b, Tk::COLON) {
+                b.advanceLexer();
+                pp_expression(b);
+            }
+            if !pp_at(b, Tk::RPAREN) {
+                if !pp_at(b, Tk::COMMA) {
+                    going = false;
+                } else {
+                    b.advanceLexer();
+                }
+            }
+        }
+        pp_expect(b, Tk::RPAREN, "')'");
+    }
+    m.done(El::ANNOTATION);
+}
+
+fn pp_top_level_item(b: &PbBuilder) {
+    pp_leading_annotations(b);
+    if pp_at_kw(b, "pub") { b.advanceLexer(); }
+    if pp_at_kw(b, "open") { b.advanceLexer(); }
+    // `priv struct` / `priv enum` / `priv interface` -- a bare visibility modifier, no node of its own.
+    if pp_at_kw(b, "priv") { b.advanceLexer(); }
+    if pp_at_kw(b, "use") { pp_use_decl(b); return; }
+    if pp_at_kw(b, "module") { pp_module_decl(b); return; }
+    if pp_at_kw(b, "struct") { pp_struct_decl(b); return; }
+    if pp_at_kw(b, "arena") { pp_arena_struct_decl(b); return; }
+    if pp_at_kw(b, "component") { pp_component_decl(b); return; }
+    if pp_at_kw(b, "resource") { pp_resource_decl(b); return; }
+    if pp_at_kw(b, "system") { pp_system_decl(b); return; }
+    if pp_at_kw(b, "unit") { pp_unit_decl(b); return; }
+    if pp_at_kw(b, "typestate") { pp_typestate_decl(b); return; }
+    // Top-level `state Name { ... }` is a state MACHINE, a different grammar from `typestate`'s nested
+    // `state S { fields }` blocks (those are only reached from inside `pp_typestate_decl`).
+    if pp_at_kw(b, "state") { pp_state_machine_decl(b); return; }
+    if pp_at_kw(b, "event") { pp_event_decl(b); return; }
+    if pp_at_kw(b, "handle") { pp_handle_decl(b); return; }
+    if pp_at_kw(b, "const") { pp_const_decl(b); return; }
+    if pp_at_kw(b, "macro") { pp_macro_decl(b); return; }
+    // `name!(args);` -- an ITEM macro invocation.
+    if pp_at(b, Tk::IDENT) && pp_la_is_op(b, 1, "!") && pp_la(b, 2, Tk::LPAREN) {
+        pp_macro_invocation(b);
+        pp_expect(b, Tk::SEMI, "';'");
+        return;
+    }
+    if pp_at_kw(b, "fn") { pp_fn_decl(b); return; }
+    if pp_at_kw(b, "static") { pp_static_decl(b); return; }
+    if pp_at_kw(b, "impl") { pp_impl_decl(b); return; }
+    if pp_at_kw(b, "interface") || pp_at_kw(b, "sealed") { pp_interface_decl(b); return; }
+    if pp_at_kw(b, "enum") { pp_enum_decl(b); return; }
+    if pp_at_kw(b, "extend") { pp_extend_decl(b); return; }
+    if pp_at_kw(b, "extern") { pp_extern_decl(b); return; }
+    if pp_at_kw(b, "override") {
+        b.advanceLexer();
+        pp_fn_decl(b);
+        return;
+    }
+    if pp_at(b, Tk::DOC_COMMENT) {
+        b.advanceLexer();
+        return;
+    }
+    // anything else: the caller's zero-progress guard turns it into one error token
+}
+
+fn pp_use_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "use");
+    pp_expect(b, Tk::IDENT, "a stdlib topic name");
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::USE_DECL);
+}
+
+fn pp_component_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "component");
+    pp_expect(b, Tk::IDENT, "a component name");
+    pp_field_list(b);
+    m.done(El::COMPONENT_DECL);
+}
+
+fn pp_resource_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "resource");
+    pp_expect(b, Tk::IDENT, "a resource name");
+    pp_field_list(b);
+    m.done(El::RESOURCE_DECL);
+}
+
+// `system Name { fn run(a: &mut A, b: &B) { ... } }`
+fn pp_system_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "system");
+    pp_expect(b, Tk::IDENT, "a system name");
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    pp_expect_kw(b, "fn");
+    pp_expect(b, Tk::IDENT, "'run'");
+    pp_param_list(b);
+    pp_block(b);
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::SYSTEM_DECL);
+}
+
+fn pp_unit_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "unit");
+    pp_expect(b, Tk::IDENT, "a unit name");
+    pp_expect(b, Tk::LPAREN, "'('");
+    pp_expect(b, Tk::IDENT, "a base type name");
+    pp_expect(b, Tk::RPAREN, "')'");
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::UNIT_DECL);
+}
+
+// `typestate Name { state S1 { fields } state S2 { fields } impl S1 { ... } }`
+fn pp_typestate_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "typestate");
+    pp_expect(b, Tk::IDENT, "a typestate name");
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        if pp_at_kw(b, "state") {
+            let sm = b.mark();
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "a state name");
+            pp_field_list(b);
+            sm.done(El::STATE_DECL);
+        } else {
+            if pp_at_kw(b, "impl") {
+                pp_impl_decl(b);
+            } else {
+                b.error("expected 'state' or 'impl'");
+            }
+        }
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::TYPESTATE_DECL);
+}
+
+// `event Name(field: Type, ...);`
+fn pp_event_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "event");
+    pp_expect(b, Tk::IDENT, "an event name");
+    pp_param_list(b);
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::EVENT_DECL);
+}
+
+// `handle Name(bind1, bind2) { body }`
+fn pp_handle_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "handle");
+    pp_expect(b, Tk::IDENT, "an event name");
+    pp_expect(b, Tk::LPAREN, "'('");
+    if !pp_at(b, Tk::RPAREN) {
+        pp_expect(b, Tk::IDENT, "a binding name");
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "a binding name");
+        }
+    }
+    pp_expect(b, Tk::RPAREN, "')'");
+    pp_block(b);
+    m.done(El::HANDLE_DECL);
+}
+
+// Top-level `state Name { State1 { Event1 -> Target1; ... } ... }` -- a state machine.
+fn pp_state_machine_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "state");
+    pp_expect(b, Tk::IDENT, "a state machine name");
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        let sm = b.mark();
+        pp_expect(b, Tk::IDENT, "a state name");
+        pp_expect(b, Tk::LBRACE, "'\{'");
+        while !pp_at(b, Tk::RBRACE) && !b.eof() {
+            let inner_before = b.getCurrentOffset();
+            let tm = b.mark();
+            pp_expect(b, Tk::IDENT, "an event name");
+            pp_expect(b, Tk::ARROW, "'->'");
+            pp_expect(b, Tk::IDENT, "a target state name");
+            pp_expect(b, Tk::SEMI, "';'");
+            tm.done(El::STATE_TRANSITION);
+            pp_stuck(b, inner_before, "unexpected token");
+        }
+        pp_expect(b, Tk::RBRACE, "'\}'");
+        sm.done(El::STATE_MACHINE_STATE);
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::STATE_MACHINE_DECL);
+}
+
+// `const fn name(...) -> Ret { ... }` / `const NAME: Type = expr;`
+fn pp_const_decl(b: &PbBuilder) {
+    if pp_la_is_kw(b, 1, "fn") {
+        let m = b.mark();
+        pp_expect_kw(b, "const");
+        pp_expect_kw(b, "fn");
+        pp_expect(b, Tk::IDENT, "a function name");
+        pp_type_param_list(b);
+        pp_param_list(b);
+        if pp_at(b, Tk::ARROW) {
+            b.advanceLexer();
+            pp_type_ref(b);
+        }
+        pp_block(b);
+        m.done(El::CONST_FN_DECL);
+    } else {
+        let m = b.mark();
+        pp_expect_kw(b, "const");
+        pp_expect(b, Tk::IDENT, "a const name");
+        pp_expect(b, Tk::COLON, "':'");
+        pp_type_ref(b);
+        pp_expect_op(b, "=");
+        pp_expression(b);
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::CONST_DECL);
+    }
+}
+
+// `macro name(p1, p2, ...) { <body> }` -- an `fn` body is an item macro, a body with a top-level `;` is a
+// statement list, anything else a single expression.
+fn pp_macro_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "macro");
+    pp_expect(b, Tk::IDENT, "a macro name");
+    pp_expect(b, Tk::LPAREN, "'('");
+    if !pp_at(b, Tk::RPAREN) {
+        pp_expect(b, Tk::IDENT, "a macro parameter name");
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "a macro parameter name");
+        }
+    }
+    pp_expect(b, Tk::RPAREN, "')'");
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    if pp_at(b, Tk::RBRACE) {
+        // empty body
+    } else {
+        if pp_at_kw(b, "fn") {
+            pp_fn_decl(b);
+        } else {
+            if pp_looks_like_stmt_macro_body(b) {
+                while !pp_at(b, Tk::RBRACE) && !b.eof() {
+                    let before = b.getCurrentOffset();
+                    pp_statement(b);
+                    pp_stuck(b, before, "unexpected token");
+                }
+            } else {
+                pp_expression(b);
+            }
+        }
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::MACRO_DECL);
+}
+
+// Non-consuming: from the first body token, is there a top-level `;` before the macro's closing `}`?
+fn pp_looks_like_stmt_macro_body(b: &PbBuilder) -> Bool {
+    let m = b.mark();
+    var depth = 0;
+    var result = false;
+    var scanning = true;
+    while scanning && !b.eof() {
+        if pp_at(b, Tk::LBRACE) || pp_at(b, Tk::LPAREN) || pp_at(b, Tk::LBRACKET) {
+            depth = depth + 1;
+        } else {
+            if pp_at(b, Tk::RBRACE) || pp_at(b, Tk::RPAREN) || pp_at(b, Tk::RBRACKET) {
+                if depth == 0 {
+                    m.rollbackTo();
+                    return false; // the macro's own closing '}'
+                }
+                depth = depth - 1;
+            } else {
+                if pp_at(b, Tk::SEMI) && depth == 0 {
+                    result = true;
+                }
+            }
+        }
+        b.advanceLexer();
+        if result { scanning = false; }
+    }
+    m.rollbackTo();
+    return result;
+}
+
+fn pp_macro_invocation(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer(); // name
+    pp_expect_op(b, "!");
+    pp_arg_list(b);
+    m.done(El::MACRO_INVOCATION);
+}
+
+fn pp_module_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "module");
+    pp_expect(b, Tk::IDENT, "a module path");
+    while pp_at(b, Tk::DOT) {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "an identifier");
+    }
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::MODULE_DECL);
+}
+
+// `<T: A + B, U>`
+// `<Int, String>` after an impl's first name: type ARGUMENTS (`impl Fn1<Vec<Int>, String> for S`) or, for a plain `impl Box<T>`,
+// a parameter name -- both parse as types. Shaped like a type parameter list so existing consumers see the same node.
+fn pp_type_arg_list(b: &PbBuilder) {
+    if !pp_at_op(b, "<") { return; }
+    let m = b.mark();
+    b.advanceLexer(); // <
+    var going = true;
+    while going && pp_text(b) != ">" && !b.eof() {
+        pp_type_ref(b);
+        if pp_text(b) != ">" {
+            if !pp_at(b, Tk::COMMA) {
+                going = false;
+            } else {
+                b.advanceLexer();
+            }
+        }
+    }
+    if pp_text(b) == ">" { b.advanceLexer(); } else { b.error("expected '>'"); }
+    m.done(El::TYPE_PARAM_LIST);
+}
+
+fn pp_type_param_list(b: &PbBuilder) {
+    if !pp_at_op(b, "<") { return; }
+    let m = b.mark();
+    b.advanceLexer(); // <
+    var going = true;
+    while going && pp_text(b) != ">" && !b.eof() {
+        pp_expect(b, Tk::IDENT, "a type parameter name");
+        if pp_at(b, Tk::COLON) {
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "a bound");
+            while pp_at_op(b, "+") {
+                b.advanceLexer();
+                pp_expect(b, Tk::IDENT, "a bound");
+            }
+        }
+        if pp_text(b) != ">" {
+            if !pp_at(b, Tk::COMMA) {
+                going = false;
+            } else {
+                b.advanceLexer();
+            }
+        }
+    }
+    if pp_text(b) == ">" { b.advanceLexer(); } else { b.error("expected '>'"); }
+    m.done(El::TYPE_PARAM_LIST);
+}
+
+// `{ field: Type, ... }`
+fn pp_field_list(b: &PbBuilder) {
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        let fm = b.mark();
+        pp_expect(b, Tk::IDENT, "a field name");
+        pp_expect(b, Tk::COLON, "':'");
+        pp_type_ref(b);
+        fm.done(El::FIELD_DECL);
+        if !pp_at(b, Tk::RBRACE) {
+            if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { b.error("expected ',' or '\}'"); }
+        }
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+}
+
+fn pp_struct_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "struct");
+    pp_expect(b, Tk::IDENT, "a struct name");
+    pp_type_param_list(b);
+    if pp_at_kw(b, "extends") {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a superclass name");
+    }
+    pp_field_list(b);
+    m.done(El::STRUCT_DECL);
+}
+
+fn pp_arena_struct_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "arena");
+    pp_expect_kw(b, "struct");
+    pp_expect(b, Tk::IDENT, "a struct name");
+    pp_field_list(b);
+    m.done(El::STRUCT_DECL);
+}
+
+fn pp_static_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "static");
+    pp_expect(b, Tk::IDENT, "a static name");
+    pp_expect(b, Tk::COLON, "':'");
+    pp_type_ref(b);
+    pp_expect_op(b, "=");
+    pp_expression(b);
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::STATIC_DECL);
+}
+
+// `(a: Int, &self, &mut self, ...)`
+fn pp_param_list(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect(b, Tk::LPAREN, "'('");
+    while !pp_at(b, Tk::RPAREN) && !b.eof() {
+        let before = b.getCurrentOffset();
+        let pm = b.mark();
+        if pp_at_op(b, "&") {
+            b.advanceLexer();
+            if pp_at_kw(b, "mut") { b.advanceLexer(); }
+            if pp_at_ident(b, "self") { b.advanceLexer(); } else { b.error("expected 'self'"); }
+        } else {
+            if pp_at_ident(b, "self") {
+                b.advanceLexer();
+            } else {
+                pp_expect(b, Tk::IDENT, "a parameter name");
+                pp_expect(b, Tk::COLON, "':'");
+                pp_type_ref(b);
+            }
+        }
+        pm.done(El::PARAM);
+        if !pp_at(b, Tk::RPAREN) {
+            if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { b.error("expected ',' or ')'"); }
+        }
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RPAREN, "')'");
+    m.done(El::PARAM_LIST);
+}
+
+// `&mut Name<Args>?`, `[T]`, `dyn Name`, `Int<0..=100>`
+fn pp_type_ref(b: &PbBuilder) {
+    let m = b.mark();
+    if pp_at_op(b, "&") {
+        b.advanceLexer();
+        if pp_at_kw(b, "mut") { b.advanceLexer(); }
+    }
+    if pp_at_kw(b, "dyn") { b.advanceLexer(); }
+    if pp_at(b, Tk::LBRACKET) {
+        b.advanceLexer();
+        pp_type_ref(b);
+        pp_expect(b, Tk::RBRACKET, "']'");
+    } else {
+        let base_name = pp_text(b);
+        pp_expect(b, Tk::IDENT, "a type name");
+        if base_name == "Int" && pp_at_op(b, "<") && pp_looks_like_int_range(b) {
+            b.advanceLexer(); // '<'
+            if pp_at_op(b, "-") { b.advanceLexer(); }
+            pp_expect(b, Tk::INT, "a range bound");
+            if pp_at(b, Tk::DOTDOT) || pp_at(b, Tk::DOTDOTEQ) { b.advanceLexer(); } else { b.error("expected '..' or '..='"); }
+            if pp_at_op(b, "-") { b.advanceLexer(); }
+            pp_expect(b, Tk::INT, "a range bound");
+            if pp_at_op(b, ">") { b.advanceLexer(); } else { b.error("expected '>'"); }
+        } else {
+            if pp_at_op(b, "<") {
+                b.advanceLexer();
+                var going = true;
+                while going && pp_text(b) != ">" && !b.eof() {
+                    pp_type_ref(b);
+                    if pp_text(b) != ">" {
+                        if !pp_at(b, Tk::COMMA) {
+                            going = false;
+                        } else {
+                            b.advanceLexer();
+                        }
+                    }
+                }
+                if pp_text(b) == ">" { b.advanceLexer(); } else { b.error("expected '>'"); }
+            }
+        }
+    }
+    if pp_at_op(b, "?") { b.advanceLexer(); }
+    m.done(El::TYPE_REF);
+}
+
+// At `<`: is this `<-5..=5>` (a ranged-Int type) rather than a generic argument list?
+fn pp_looks_like_int_range(b: &PbBuilder) -> Bool {
+    let m = b.mark();
+    var ok = true;
+    b.advanceLexer(); // '<'
+    if pp_at_op(b, "-") { b.advanceLexer(); }
+    if pp_at(b, Tk::INT) { b.advanceLexer(); } else { ok = false; }
+    if ok && (pp_at(b, Tk::DOTDOT) || pp_at(b, Tk::DOTDOTEQ)) { b.advanceLexer(); } else { ok = false; }
+    if ok {
+        if pp_at_op(b, "-") { b.advanceLexer(); }
+        if pp_at(b, Tk::INT) { b.advanceLexer(); } else { ok = false; }
+    }
+    if ok && !pp_at_op(b, ">") { ok = false; }
+    m.rollbackTo();
+    return ok;
+}
+
+fn pp_fn_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "fn");
+    pp_member_name(b, "a function name");
+    pp_type_param_list(b);
+    pp_param_list(b);
+    if pp_at(b, Tk::ARROW) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    pp_block(b);
+    m.done(El::FN_DECL);
+}
+
+fn pp_impl_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "impl");
+    pp_type_param_list(b);
+    pp_expect(b, Tk::IDENT, "a struct/interface name");
+    pp_type_arg_list(b);
+    if pp_at_kw(b, "for") {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a struct name");
+        pp_type_param_list(b);
+    }
+    if pp_at_kw(b, "by") {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a delegate field name");
+    }
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        pp_leading_annotations(b);
+        if pp_at_kw(b, "override") { b.advanceLexer(); }
+        if pp_at_kw(b, "static") { b.advanceLexer(); }
+        if pp_at_kw(b, "fn") { pp_fn_decl(b); }
+        pp_stuck(b, before, "expected a method");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::IMPL_DECL);
+}
+
+fn pp_extend_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "extend");
+    pp_expect(b, Tk::IDENT, "a target type name");
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        if pp_at_kw(b, "fn") { pp_fn_decl(b); }
+        pp_stuck(b, before, "expected a method");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::EXTEND_DECL);
+}
+
+fn pp_enum_decl(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "enum");
+    pp_expect(b, Tk::IDENT, "an enum name");
+    pp_type_param_list(b);
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        let vm = b.mark();
+        pp_expect(b, Tk::IDENT, "a variant name");
+        if pp_at(b, Tk::LBRACE) { pp_field_list(b); }
+        vm.done(El::ENUM_VARIANT);
+        if !pp_at(b, Tk::RBRACE) {
+            if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { b.error("expected ',' or '\}'"); }
+        }
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::ENUM_DECL);
+}
+
+// `fn name(params) -> Ret;` (required) or `fn name(params) -> Ret { body }` (default implementation)
+fn pp_interface_method_sig(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "fn");
+    pp_expect(b, Tk::IDENT, "a method name");
+    pp_param_list(b);
+    if pp_at(b, Tk::ARROW) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    if pp_at(b, Tk::LBRACE) { pp_block(b); } else { pp_expect(b, Tk::SEMI, "';'"); }
+    m.done(El::INTERFACE_METHOD_SIG);
+}
+
+fn pp_interface_body(b: &PbBuilder) {
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        pp_interface_method_sig(b);
+        pp_stuck(b, before, "expected a method signature");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+}
+
+fn pp_interface_decl(b: &PbBuilder) {
+    let m = b.mark();
+    if pp_at_kw(b, "sealed") { b.advanceLexer(); }
+    pp_expect_kw(b, "interface");
+    pp_expect(b, Tk::IDENT, "an interface name");
+    pp_type_param_list(b);
+    if pp_at(b, Tk::COLON) {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "an extended interface name");
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "an extended interface name");
+        }
+    }
+    pp_interface_body(b);
+    m.done(El::INTERFACE_DECL);
+}
+
+// `extern interface X = "a.B" { fn m(...); }` or `extern class X = "a.B" [interface] { members }`
+fn pp_extern_decl(b: &PbBuilder) {
+    if pp_la_is_kw(b, 1, "interface") {
+        let m = b.mark();
+        pp_expect_kw(b, "extern");
+        pp_expect_kw(b, "interface");
+        pp_expect(b, Tk::IDENT, "an interface name");
+        pp_expect_op(b, "=");
+        pp_expect(b, Tk::STRING, "a binary interface name");
+        pp_interface_body(b);
+        m.done(El::INTERFACE_DECL);
+        return;
+    }
+    let m = b.mark();
+    pp_expect_kw(b, "extern");
+    pp_expect_kw(b, "class");
+    pp_expect(b, Tk::IDENT, "an alias name");
+    pp_expect_op(b, "=");
+    pp_expect(b, Tk::STRING, "a binary class name");
+    if pp_at_kw(b, "interface") { b.advanceLexer(); }
+    if pp_at(b, Tk::LBRACE) {
+        b.advanceLexer();
+        while !pp_at(b, Tk::RBRACE) && !b.eof() {
+            let before = b.getCurrentOffset();
+            pp_extern_member(b);
+            pp_stuck(b, before, "expected a method/constructor");
+        }
+        pp_expect(b, Tk::RBRACE, "'\}'");
+    } else {
+        if pp_at_ident(b, "use") {
+            b.advanceLexer();
+            pp_expect(b, Tk::LBRACE, "'\{'");
+            var going = true;
+            while going && !pp_at(b, Tk::RBRACE) && !b.eof() {
+                pp_expect(b, Tk::IDENT, "a member name");
+                if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { going = false; }
+            }
+            pp_expect(b, Tk::RBRACE, "'\}'");
+            pp_expect(b, Tk::SEMI, "';'");
+        } else {
+            pp_expect(b, Tk::SEMI, "';'");
+        }
+    }
+    m.done(El::EXTERN_CLASS_DECL);
+}
+
+// A member name after `fn` / `.` / `::` -- an identifier, or a keyword (`use`, `open`, `is`, ... are real Java method names).
+fn pp_member_name(b: &PbBuilder, what: String) {
+    // an identifier or ANY keyword (the compiler reads every word as a name in these positions)
+    if pp_at(b, Tk::IDENT) || pp_at(b, Tk::KEYWORD) {
+        b.advanceLexer();
+    } else {
+        b.error("expected {what}");
+    }
+}
+
+fn pp_extern_member(b: &PbBuilder) {
+    var is_field = false;
+    if pp_at_kw(b, "static") {
+        is_field = !pp_la_is_kw(b, 1, "fn");
+    } else {
+        is_field = !pp_at_kw(b, "fn");
+    }
+    if is_field {
+        let fm = b.mark();
+        if pp_at_kw(b, "static") { b.advanceLexer(); }
+        pp_expect(b, Tk::IDENT, "a field name");
+        pp_expect(b, Tk::COLON, "':'");
+        pp_type_ref(b);
+        pp_expect(b, Tk::SEMI, "';'");
+        fm.done(El::EXTERN_FIELD_DECL);
+        return;
+    }
+    let m = b.mark();
+    if pp_at_kw(b, "static") { b.advanceLexer(); }
+    pp_expect_kw(b, "fn");
+    pp_member_name(b, "a method name");
+    pp_param_list(b);
+    if pp_at(b, Tk::ARROW) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::EXTERN_METHOD_DECL);
+}

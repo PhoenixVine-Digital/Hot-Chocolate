@@ -1,0 +1,71 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev.legacyforge' version '2.0.91'
+    id 'hc'
+}
+
+group = 'digital.phoenixvine.hcdemo'
+version = '0.1.0'
+base.archivesName = 'hc_loader_demo_forge'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+    maven { url = 'https://maven.parchmentmc.org' }
+}
+
+legacyForge {
+    version = '1.20.1-47.4.0'
+
+    runs {
+        configureEach {
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+        server {
+            server()
+            gameDirectory = file('run/server')
+            programArguments.addAll('--nogui')
+        }
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+    }
+
+    mods {
+        hc_loader_demo {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+hotChocolate {
+    compilerHome = file("$rootDir/../../build/install/hotchocolate")
+    sourceDirs file('src/main/hotc')
+    driverPackage = 'digital.phoenixvine.hcdemo.hc'
+    loaderEntry = true
+}
+
+// A language provider must be a jar in the mods folder, so put the built one there before a run.
+def providerJar = file('../provider-forge/build/libs/hotchocolate-loader-forge-0.1.0.jar')
+['server', 'client'].each { side ->
+    tasks.register("installLoader${side.capitalize()}", Copy) {
+        from providerJar
+        into "run/${side}/mods"
+    }
+}
+tasks.matching { it.name == 'runServer' }.configureEach { dependsOn 'installLoaderServer' }
+tasks.matching { it.name == 'runClient' }.configureEach { dependsOn 'installLoaderClient' }
+
+tasks.named('processResources', ProcessResources).configure {
+    filesMatching('META-INF/mods.toml') {
+        expand(project: project)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(17)
+}

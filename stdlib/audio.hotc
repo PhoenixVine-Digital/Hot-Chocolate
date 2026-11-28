@@ -1,0 +1,1377 @@
+// Audio -- minimal playback via `javax.sound.sampled` (pure JDK, no LWJGL/native library
+// dependency needed at all -- unlike `window`/`graphics`, this topic works in any consuming
+// project with zero extra Gradle wiring). Opt-in via `use audio;`. Depends on `vec` (for the mixer's voice list).
+//
+// **Real, disclosed scope**: `javax.sound.sampled` only natively decodes WAV/AIFF/AU -- no
+// MP3/OGG without a third-party decoder this stdlib doesn't bundle. Fire-and-forget playback,
+// looping and a volume setting (no pan, no streaming) -- the real, narrower thing a caller usually
+// wants first ("play this sound effect now", "loop this music quietly"), not a full audio engine. Checked exceptions the real JDK API
+// declares (`UnsupportedAudioFileException`, `IOException`, `LineUnavailableException`) aren't
+// specially handled here -- same "not tracked at the type level in this subset" stance every
+// other checked-exception-throwing extern in this codebase already takes (`ImageIO::read` in
+// `graphics.hotc`, real JDK file I/O elsewhere); an unsupported/missing file surfaces as a real,
+// uncaught runtime exception, not a silent failure.
+//
+// ```
+// use audio;
+//
+// fn main() {
+//     let jump_sfx = Sound::load("assets/jump.wav");
+//     jump_sfx.play();
+// }
+// ```
+
+extern class JFileAudio = "java.io.File" {
+    fn new(pathname: String) -> Self;
+}
+
+// Opaque -- `AudioSystem::getAudioInputStream`'s own return value is only ever handed straight
+// to `Clip::open`, never read directly (same "declared shape, trusted, nothing more" scope
+// `JGLCapabilitiesWin` in `window.hotc` already uses for its own opaque LWJGL return value).
+extern class JAudioInputStream = "javax.sound.sampled.AudioInputStream" {
+    fn getFormat(&self) -> JAudioFormatAudio;
+    fn readAllBytes(&self) -> [Byte];
+}
+
+extern class JAudioFormatAudio = "javax.sound.sampled.AudioFormat" {
+    fn new(sampleRate: Float, sampleSizeInBits: Int, channels: Int, signed: Bool, bigEndian: Bool) -> Self;
+    fn getSampleRate(&self) -> Float;
+    fn getChannels(&self) -> Int;
+}
+
+// The sound card's output, written to a few milliseconds at a time (see `Mixer`).
+extern class JSourceLineAudio = "javax.sound.sampled.SourceDataLine" interface {
+    fn open(&self, format: JAudioFormatAudio, bufferSize: Int) -> Unit;
+    fn start(&self) -> Unit;
+    fn stop(&self) -> Unit;
+    fn close(&self) -> Unit;
+    fn write(&self, data: [Byte], offset: Int, length: Int) -> Int;
+    fn available(&self) -> Int;
+    fn getLongFramePosition(&self) -> Long;
+}
+
+extern class JAudioSystem = "javax.sound.sampled.AudioSystem" {
+    static fn getAudioInputStream(file: JFileAudio) -> JAudioInputStream;
+    static fn getClip() -> JClipAudio;
+    static fn getAudioInputStream(format: JAudioFormatAudio, stream: JAudioInputStream) -> JAudioInputStream;
+    static fn getSourceDataLine(format: JAudioFormatAudio) -> JSourceLineAudio;
+    static fn isConversionSupported(target: JAudioFormatAudio, source: JAudioFormatAudio) -> Bool;
+}
+
+// A real JDK INTERFACE (`javax.sound.sampled.Clip`), not a class -- needs the trailing
+// `interface` marker for `Sound::play`'s own calls to emit real `INVOKEINTERFACE`, not
+// `INVOKEVIRTUAL` (see `window.hotc`'s own `JCharSequenceWin` for the same real distinction on a
+// different type). Every method below is a genuine INSTANCE method (`clip.open(...)`, not
+// `JClipAudio::open(...)`) -- the `&self` first param isn't optional decoration, it's what makes
+// `is_static` come out `false` at all (`Parser.hotc`'s own `extern_method`: no receiver at all
+// is implicitly static, even without the `static` keyword) -- same real trap `JFloatBufferGfx`
+// in `graphics.hotc` already hit for the identical reason.
+extern class JClipAudio = "javax.sound.sampled.Clip" interface {
+    fn open(&self, stream: JAudioInputStream) -> Unit;
+    fn start(&self) -> Unit;
+    fn stop(&self) -> Unit;
+    fn close(&self) -> Unit;
+    fn setFramePosition(&self, frames: Int) -> Unit;
+    fn loop(&self, count: Int) -> Unit;
+    fn getControl(&self, kind: JControlTypeAudio) -> JControlAudio;
+}
+
+// The gain ("volume") control a Clip exposes, found through `getControl(MASTER_GAIN)`.
+extern class JControlTypeAudio = "javax.sound.sampled.Control$Type" {}
+extern class JFloatControlTypeAudio = "javax.sound.sampled.FloatControl$Type" {
+    static MASTER_GAIN: JFloatControlTypeAudio;
+}
+extern class JControlAudio = "javax.sound.sampled.Control" {}
+extern class JFloatControlAudio = "javax.sound.sampled.FloatControl" {
+    fn setValue(&self, value: Float) -> Unit;
+    fn getMinimum(&self) -> Float;
+    fn getMaximum(&self) -> Float;
+}
+// Ogg Vorbis files are decoded by LWJGL's stb_vorbis (the game needs the `lwjgl-stb` dependency and its natives to read .ogg; WAV needs nothing extra).
+extern class JFileInAudio = "java.io.FileInputStream" {
+    fn new(path: String) -> Self;
+    fn readAllBytes(&self) -> [Byte];
+    fn close(&self) -> Unit;
+}
+
+extern class JByteBufAudio = "java.nio.ByteBuffer" {
+    fn put(&self, data: [Byte]) -> JByteBufAudio;
+    fn flip(&self) -> JByteBufAudio;
+}
+
+extern class JIntBufAudio = "java.nio.IntBuffer" {
+    fn get(&self, index: Int) -> Int;
+}
+
+extern class JFloatBufAudio = "java.nio.FloatBuffer" {
+    fn get(&self, index: Int) -> Float;
+}
+
+extern class JVorbisInfoAudio = "org.lwjgl.stb.STBVorbisInfo" {
+    static fn create() -> JVorbisInfoAudio;
+    fn channels(&self) -> Int;
+    fn sample_rate(&self) -> Int;
+}
+
+extern class JVorbisAllocAudio = "org.lwjgl.stb.STBVorbisAlloc" {}
+
+extern class JBufUtilsAudio = "org.lwjgl.BufferUtils" {
+    static fn createByteBuffer(size: Int) -> JByteBufAudio;
+    static fn createIntBuffer(size: Int) -> JIntBufAudio;
+    static fn createFloatBuffer(size: Int) -> JFloatBufAudio;
+}
+
+extern class JStbVorbisAudio = "org.lwjgl.stb.STBVorbis" {
+    static fn stb_vorbis_open_memory(mem: JByteBufAudio, error: JIntBufAudio, alloc: JVorbisAllocAudio) -> Long;
+    static fn stb_vorbis_get_info(f: Long, info: JVorbisInfoAudio) -> JVorbisInfoAudio;
+    static fn stb_vorbis_stream_length_in_samples(f: Long) -> Int;
+    static fn stb_vorbis_get_samples_float_interleaved(f: Long, channels: Int, buffer: JFloatBufAudio) -> Int;
+    static fn stb_vorbis_close(f: Long) -> Unit;
+}
+
+// Writing a recording: a WAV file is written as it is made and its header (which holds the length) is rewritten when it ends.
+extern class JRafAudio = "java.io.RandomAccessFile" {
+    fn new(path: String, mode: String) -> Self;
+    fn write(&self, data: [Byte], offset: Int, length: Int) -> Unit;
+    fn seek(&self, position: Long) -> Unit;
+    fn setLength(&self, length: Long) -> Unit;
+    fn close(&self) -> Unit;
+}
+
+extern class JExceptionAudio = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+extern class JMathAudio = "java.lang.Math" {
+    static fn log10(x: Double) -> Double;
+    static fn cos(x: Double) -> Double;
+    static fn sin(x: Double) -> Double;
+}
+
+// Loads a real audio clip once and plays it back on demand -- `Clip::open` decodes and buffers
+// the WHOLE file up front (fine for short sound effects, the real, disclosed use case this is
+// scoped to; not a streaming API for long music tracks).
+pub struct Sound {
+    clip: JClipAudio,
+}
+
+impl Sound {
+    static fn load(path: String) -> Sound {
+        let file = JFileAudio::new(path);
+        let stream = JAudioSystem::getAudioInputStream(file);
+        let clip = JAudioSystem::getClip();
+        clip.open(stream);
+        return Sound { clip: clip };
+    }
+
+    // Plays from the start, every time -- `stop()` + rewind first, so calling `play()` again on
+    // a clip that's still mid-playback (or already finished) restarts it audibly instead of
+    // silently no-op-ing, matching the "fire and forget, hear it every time you ask" expectation
+    // a sound EFFECT (as opposed to background music) actually wants.
+    fn play(&self) {
+        self.clip.stop();
+        self.clip.setFramePosition(0);
+        self.clip.start();
+    }
+
+    fn stop(&self) {
+        self.clip.stop();
+    }
+
+    // Plays from the start and repeats until `stop()` (background music).
+    fn play_loop(&self) {
+        self.clip.stop();
+        self.clip.setFramePosition(0);
+        self.clip.loop(-1);
+    }
+
+    // Volume from 0.0 (silent) to 1.0 (as recorded); in between it is a plain linear scale on the amplitude (converted to the decibel gain the
+    // JDK's control wants). Applies to what is playing and to later plays.
+    fn set_volume(&self, volume: Float) {
+        let control = self.clip.getControl(JFloatControlTypeAudio::MASTER_GAIN as JControlTypeAudio) as JFloatControlAudio;
+        var v = volume;
+        if v < 0.0f { v = 0.0f; }
+        if v > 1.0f { v = 1.0f; }
+        var db = control.getMinimum();
+        if v > 0.0001f {
+            db = (20.0 * JMathAudio::log10(v as Double)) as Float;
+            if db < control.getMinimum() { db = control.getMinimum(); }
+        }
+        control.setValue(db);
+    }
+}
+
+// ---- the mixer: overlapping voices and sounds on an exact frame ----
+//
+// A `Sound` is one clip: playing it again cuts the first play off, and when it starts is up to the sound system and the frame the program happens to be in.
+// A `Mixer` does the mixing itself, which gives a music or rhythm game the two things it needs:
+//
+//   * any number of voices at once: the same sample can be playing many times, each with its own volume and stereo position, and they add together;
+//   * sounds that start on an exact frame of the audio clock: `play_at(sample, frame, ...)` is sample-accurate, however late or early in the program's own
+//     frame the call is made, so a rhythm made of scheduled sounds does not wobble with the frame rate.
+//
+//     var mixer = Mixer::open(44100, 80);                      // sample rate, and how many milliseconds ahead to keep the sound card filled
+//     let kick = mixer.load("assets/kick.wav");                // decoded once, to the mixer's rate; returns the sample's number
+//     var next_beat = mixer.position() + 4000L;                // `position()` is the audio clock: how many frames the sound card has played
+//     ...every frame of the program:
+//     mixer.update();                                          // fills the sound card's buffer: call it once a frame, at least every few milliseconds
+//     while mixer.position() + 2000L >= next_beat {            // a little ahead of the beat: schedule it on the exact frame
+//         mixer.play_at(kick, next_beat, 1.0f, 0.0f);         // volume 0 to 1, pan -1 (left) to 1 (right)
+//         next_beat = next_beat + 22050L;                      // half a second at 44100 Hz
+//     }
+//     ...at the end:
+//     mixer.close();
+//
+// The mixing is done by `update`, on the program's own thread (no threads to share data with): it writes only as far ahead of the playing position as the
+// `ahead_ms` given to `open`, so a pause in the program longer than that is heard as a gap. Sounds scheduled for a frame that has already been mixed play as
+// soon as possible instead of being dropped. Voices beyond 64 at once cut the oldest. WAV files in any sample rate or channel count are accepted (mixed down
+// to mono, and placed by `pan`).
+
+// One loaded sample at the mixer's rate: mono (`right` is empty: `data` is the sound) or stereo (`data` is the left side and `right` the right side).
+pub struct MixSample {
+    data: [Float],
+    right: [Float],
+}
+
+// One playing (or waiting) sound: which sample, the audio frame it starts on, and how loud on each side.
+// What a sound card pump thread needs from Java: a lock, a thread, a place to hand the mixer to the thread (an `AtomicReference`), and the time.
+extern class JLockAudio = "java.util.concurrent.locks.ReentrantLock" {
+    fn new() -> Self;
+    fn lock(&self) -> Unit;
+    fn unlock(&self) -> Unit;
+}
+
+extern interface JRunnableAudio = "java.lang.Runnable" {
+    fn run(&self) -> Unit;
+}
+
+extern class JThreadAudio = "java.lang.Thread" {
+    fn new(task: &dyn JRunnableAudio) -> Self;
+    fn start(&self) -> Unit;
+    fn join(&self) -> Unit;
+    fn setDaemon(&self, on: Bool) -> Unit;
+    fn setName(&self, name: String) -> Unit;
+    static fn sleep(ms: Long) -> Unit;
+}
+
+extern class JObjectAudio = "java.lang.Object" {}
+
+extern class JFlagAudio = "java.util.concurrent.atomic.AtomicBoolean" {
+    fn new() -> Self;
+    fn set(&self, value: Bool) -> Unit;
+    fn get(&self) -> Bool;
+}
+
+extern class JHolderAudio = "java.util.concurrent.atomic.AtomicReference" {
+    fn new() -> Self;
+    fn set(&self, value: JObjectAudio) -> Unit;
+    fn get(&self) -> JObjectAudio;
+}
+
+extern class JSystemAudio = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+// Where `Mixer::open` leaves the live mixer for the thread that feeds the sound card (it can only be handed a number or a string, not the mixer itself: a task may not capture a
+// value that is not safe to share, and the mixer is made safe by its lock instead).
+static AUDIO_PUMPED: JHolderAudio = JHolderAudio::new();
+
+// The thread that keeps the sound card fed: it mixes whatever the card has room for, a couple of milliseconds at a time, whatever the rest of the program is doing, so a long frame, a
+// level loading or a window being dragged does not break the sound up. It ends when `close` asks.
+fn audio_pump_loop() {
+    let m = AUDIO_PUMPED.get() as Mixer;
+    var running = true;
+    while running {
+        m.update_raw();
+        JThreadAudio::sleep(2L);
+        running = !m.stop_pump.get();
+    }
+}
+
+pub struct Voice {
+    id: Int,
+    sample: Int,
+    // the bus the voice plays through (see `Mixer::new_bus`)
+    bus: Int,
+    start: Long,
+    gain_left: Float,
+    gain_right: Float,
+    // plays again from the start when it reaches the end, until stopped
+    repeat: Bool,
+}
+
+// Decodes a WAV file into samples at `rate` frames a second (mixed to mono, resampled): everything `Mixer::load` does but add it to the mixer, on whatever thread
+// calls it.
+pub fn audio_decode(path: String, rate: Int) -> MixSample {
+    return audio_decode_channels(path, rate, false);
+}
+
+// The same, but a stereo file keeps its two sides (for music; `MixSample::right` is then filled). A mono file gives a mono sample either way.
+pub fn audio_decode_stereo(path: String, rate: Int) -> MixSample {
+    return audio_decode_channels(path, rate, true);
+}
+
+// Linear interpolation of `frames` frames at `source_rate` to the frames at `rate`.
+fn audio_resample(src: [Float], frames: Int, source_rate: Float, rate: Int) -> [Float] {
+    let out_frames = (((frames as Long) * (rate as Long)) / (source_rate as Long)) as Int;
+    var out = [0.0f; out_frames];
+    var i = 0;
+    while i < out_frames {
+        let at = (i as Float) * source_rate / (rate as Float);
+        let i0 = at as Int;
+        var i1 = i0 + 1;
+        if i1 >= frames { i1 = frames - 1; }
+        let t = at - (i0 as Float);
+        out[i] = src[i0] * (1.0f - t) + src[i1] * t;
+        i = i + 1;
+    }
+    return out;
+}
+
+// An Ogg Vorbis file as samples at `rate` (see `audio_decode_channels`). An empty sample when the file cannot be decoded.
+fn audio_decode_ogg(path: String, rate: Int, keep_stereo: Bool) -> MixSample {
+    let input = JFileInAudio::new(path);
+    let bytes = input.readAllBytes();
+    input.close();
+    let mem = JBufUtilsAudio::createByteBuffer(bytes.length);
+    mem.put(bytes);
+    mem.flip();
+    let error_box = JBufUtilsAudio::createIntBuffer(1);
+    let vorbis = JStbVorbisAudio::stb_vorbis_open_memory(mem, error_box, null);
+    if vorbis == 0L {
+        print("audio: could not decode {path}");
+        return MixSample { data: [0.0f; 0], right: [0.0f; 0] };
+    }
+    let info = JVorbisInfoAudio::create();
+    JStbVorbisAudio::stb_vorbis_get_info(vorbis, info);
+    let channels = info.channels();
+    let source_rate = info.sample_rate() as Float;
+    let frames = JStbVorbisAudio::stb_vorbis_stream_length_in_samples(vorbis);
+    let pcm = JBufUtilsAudio::createFloatBuffer(frames * channels);
+    let got = JStbVorbisAudio::stb_vorbis_get_samples_float_interleaved(vorbis, channels, pcm);
+    JStbVorbisAudio::stb_vorbis_close(vorbis);
+    let stereo = keep_stereo && channels >= 2;
+    var left = [0.0f; frames];
+    var right = [0.0f; 0];
+    if stereo { right = [0.0f; frames]; }
+    var f = 0;
+    while f < frames {
+        var sum = 0.0f;
+        var c = 0;
+        while c < channels {
+            let x = pcm.get(f * channels + c);
+            if stereo && c == 0 { left[f] = x; }
+            if stereo && c == 1 { right[f] = x; }
+            sum = sum + x;
+            c = c + 1;
+        }
+        if !stereo { left[f] = sum / (channels as Float); }
+        f = f + 1;
+    }
+    if (source_rate as Int) == rate { return MixSample { data: left, right: right }; }
+    if stereo {
+        return MixSample { data: audio_resample(left, frames, source_rate, rate), right: audio_resample(right, frames, source_rate, rate) };
+    }
+    return MixSample { data: audio_resample(left, frames, source_rate, rate), right: [0.0f; 0] };
+}
+
+fn audio_decode_channels(path: String, rate: Int, keep_stereo: Bool) -> MixSample {
+    if path.length() >= 4 {
+        let ext = path.substring(path.length() - 4, path.length());
+        if ext == ".ogg" || ext == ".OGG" { return audio_decode_ogg(path, rate, keep_stereo); }
+    }
+    let raw = JAudioSystem::getAudioInputStream(JFileAudio::new(path));
+    let format = raw.getFormat();
+    let channels = format.getChannels();
+    let source_rate = format.getSampleRate();
+    // WAV and MP3 convert to little-endian samples; some readers (AAC in MP4) only to big-endian
+    var big = false;
+    if !JAudioSystem::isConversionSupported(JAudioFormatAudio::new(source_rate, 16, channels, true, false), format) { big = true; }
+    let pcm = JAudioSystem::getAudioInputStream(JAudioFormatAudio::new(source_rate, 16, channels, true, big), raw);
+    let bytes = pcm.readAllBytes();
+    let frames = bytes.length / (2 * channels);
+    let stereo = keep_stereo && channels >= 2;
+    var left = [0.0f; frames];
+    var right = [0.0f; 0];
+    if stereo { right = [0.0f; frames]; }
+    var f = 0;
+    while f < frames {
+        var sum = 0.0f;
+        var c = 0;
+        while c < channels {
+            let o = (f * channels + c) * 2;
+            var v = ((bytes[o + 1] as Int) << 8) | ((bytes[o] as Int) & 255);
+            if big { v = ((bytes[o] as Int) << 8) | ((bytes[o + 1] as Int) & 255); }
+            let x = (v as Float) / 32768.0f;
+            if stereo && c == 0 { left[f] = x; }
+            if stereo && c == 1 { right[f] = x; }
+            sum = sum + x;
+            c = c + 1;
+        }
+        if !stereo { left[f] = sum / (channels as Float); }
+        f = f + 1;
+    }
+    if (source_rate as Int) == rate {
+        return MixSample { data: left, right: right };
+    }
+    // the other rate: linear interpolation between neighbouring frames
+    if stereo {
+        return MixSample { data: audio_resample(left, frames, source_rate, rate), right: audio_resample(right, frames, source_rate, rate) };
+    }
+    return MixSample { data: audio_resample(left, frames, source_rate, rate), right: [0.0f; 0] };
+}
+
+// The 44 byte header of a 16 bit stereo WAV file of `frames` frames at `rate` frames a second.
+pub fn audio_wav_header(frames: Long, rate: Int) -> [Byte] {
+    var h = [0 as Byte; 44];
+    let data_bytes = (frames * 4L) as Int;
+    let riff = data_bytes + 36;
+    h[0] = 82 as Byte; h[1] = 73 as Byte; h[2] = 70 as Byte; h[3] = 70 as Byte;
+    h[4] = (riff & 255) as Byte; h[5] = ((riff >> 8) & 255) as Byte; h[6] = ((riff >> 16) & 255) as Byte; h[7] = ((riff >> 24) & 255) as Byte;
+    h[8] = 87 as Byte; h[9] = 65 as Byte; h[10] = 86 as Byte; h[11] = 69 as Byte;
+    h[12] = 102 as Byte; h[13] = 109 as Byte; h[14] = 116 as Byte; h[15] = 32 as Byte;
+    h[16] = 16 as Byte;
+    h[20] = 1 as Byte;
+    h[22] = 2 as Byte;
+    h[24] = (rate & 255) as Byte; h[25] = ((rate >> 8) & 255) as Byte; h[26] = ((rate >> 16) & 255) as Byte; h[27] = ((rate >> 24) & 255) as Byte;
+    let byte_rate = rate * 4;
+    h[28] = (byte_rate & 255) as Byte; h[29] = ((byte_rate >> 8) & 255) as Byte; h[30] = ((byte_rate >> 16) & 255) as Byte; h[31] = ((byte_rate >> 24) & 255) as Byte;
+    h[32] = 4 as Byte;
+    h[34] = 16 as Byte;
+    h[36] = 100 as Byte; h[37] = 97 as Byte; h[38] = 116 as Byte; h[39] = 97 as Byte;
+    h[40] = (data_bytes & 255) as Byte; h[41] = ((data_bytes >> 8) & 255) as Byte; h[42] = ((data_bytes >> 16) & 255) as Byte; h[43] = ((data_bytes >> 24) & 255) as Byte;
+    return h;
+}
+
+// ---- effects: reverb and echo ----
+//
+// Both are `tick`ed one frame at a time with what is sent into them, and leave what comes out in `out_left` / `out_right`. The `Mixer` runs one of each: a sound is sent to
+// them by the bus it plays on (`Mixer::set_bus_reverb`, `set_bus_echo`), so a cave can have a bus with a lot of reverb while the surface has none.
+
+// Reverb: a mono signal into a stereo room (four comb filters and two all-pass filters on each side, the second side a little different so the two ears hear
+// different rooms). `room` is how long it rings (0 a small room, 1 a cathedral) and `damp` how fast it loses its highs (0 bright, 1 dark).
+pub struct Reverb {
+    comb_data: [Float],
+    comb_off: [Int],
+    comb_len: [Int],
+    comb_pos: [Int],
+    comb_lp: [Float],
+    ap_data: [Float],
+    ap_off: [Int],
+    ap_len: [Int],
+    ap_pos: [Int],
+    feedback: Float,
+    damp: Float,
+    out_left: Float,
+    out_right: Float,
+}
+
+impl Reverb {
+    static fn new(rate: Int) -> Reverb {
+        let scale = (rate as Float) / 44100.0f;
+        let base_comb = [1116, 1188, 1277, 1356];
+        let base_ap = [556, 441];
+        var comb_len = [0; 8];
+        var comb_off = [0; 8];
+        var total = 0;
+        var i = 0;
+        while i < 8 {
+            var l = ((base_comb[i % 4] as Float) * scale) as Int;
+            // the right side is a little longer
+            if i >= 4 { l = l + ((23.0f * scale) as Int); }
+            if l < 2 { l = 2; }
+            comb_len[i] = l;
+            comb_off[i] = total;
+            total = total + l;
+            i = i + 1;
+        }
+        var ap_len = [0; 4];
+        var ap_off = [0; 4];
+        var ap_total = 0;
+        var j = 0;
+        while j < 4 {
+            var l = ((base_ap[j % 2] as Float) * scale) as Int;
+            if j >= 2 { l = l + ((23.0f * scale) as Int); }
+            if l < 2 { l = 2; }
+            ap_len[j] = l;
+            ap_off[j] = ap_total;
+            ap_total = ap_total + l;
+            j = j + 1;
+        }
+        var rv = Reverb {
+            comb_data: [0.0f; total], comb_off: comb_off, comb_len: comb_len, comb_pos: [0; 8], comb_lp: [0.0f; 8],
+            ap_data: [0.0f; ap_total], ap_off: ap_off, ap_len: ap_len, ap_pos: [0; 4],
+            feedback: 0.84f, damp: 0.2f, out_left: 0.0f, out_right: 0.0f,
+        };
+        rv.set(0.5f, 0.3f);
+        return rv;
+    }
+
+    // How long it rings (0 to 1) and how dark the tail is (0 to 1).
+    fn set(&mut self, room: Float, damp: Float) {
+        var r = room;
+        if r < 0.0f { r = 0.0f; }
+        if r > 1.0f { r = 1.0f; }
+        var d = damp;
+        if d < 0.0f { d = 0.0f; }
+        if d > 1.0f { d = 1.0f; }
+        self.feedback = 0.7f + 0.28f * r;
+        self.damp = 0.05f + 0.55f * d;
+    }
+
+    // Sends one frame of sound in; `out_left` / `out_right` are what comes out (only the reverb, not the sound that went in).
+    fn tick(&mut self, input: Float) {
+        let x = input * 0.03f;
+        var side = 0;
+        while side < 2 {
+            var sum = 0.0f;
+            var c = 0;
+            while c < 4 {
+                let k = side * 4 + c;
+                let at = self.comb_off[k] + self.comb_pos[k];
+                let y = self.comb_data[at];
+                self.comb_lp[k] = y * (1.0f - self.damp) + self.comb_lp[k] * self.damp;
+                self.comb_data[at] = x + self.comb_lp[k] * self.feedback;
+                var p = self.comb_pos[k] + 1;
+                if p >= self.comb_len[k] { p = 0; }
+                self.comb_pos[k] = p;
+                sum = sum + y;
+                c = c + 1;
+            }
+            var a = 0;
+            while a < 2 {
+                let k = side * 2 + a;
+                let at = self.ap_off[k] + self.ap_pos[k];
+                let buffered = self.ap_data[at];
+                let out = 0.0f - sum + buffered;
+                self.ap_data[at] = sum + buffered * 0.5f;
+                var p = self.ap_pos[k] + 1;
+                if p >= self.ap_len[k] { p = 0; }
+                self.ap_pos[k] = p;
+                sum = out;
+                a = a + 1;
+            }
+            if side == 0 { self.out_left = sum; } else { self.out_right = sum; }
+            side = side + 1;
+        }
+    }
+}
+
+// Echo: what is sent in comes back `delay` seconds later, and again (quieter by `feedback` each time) after another delay, to the same side it went in on.
+pub struct Echo {
+    data: [Float],
+    size: Int,
+    pos: Int,
+    delay: Int,
+    feedback: Float,
+    out_left: Float,
+    out_right: Float,
+}
+
+impl Echo {
+    // `rate` frames a second, with room for delays up to `max_seconds`.
+    static fn new(rate: Int, max_seconds: Float) -> Echo {
+        var size = ((rate as Float) * max_seconds) as Int;
+        if size < 4 { size = 4; }
+        return Echo { data: [0.0f; size * 2], size: size, pos: 0, delay: size / 4, feedback: 0.4f, out_left: 0.0f, out_right: 0.0f };
+    }
+
+    // The delay in frames (limited to what there is room for) and the feedback (0 a single repeat, up to 0.95 many).
+    fn set(&mut self, delay_frames: Int, feedback: Float) {
+        var d = delay_frames;
+        if d < 1 { d = 1; }
+        if d >= self.size { d = self.size - 1; }
+        self.delay = d;
+        var f = feedback;
+        if f < 0.0f { f = 0.0f; }
+        if f > 0.95f { f = 0.95f; }
+        self.feedback = f;
+    }
+
+    fn tick(&mut self, in_left: Float, in_right: Float) {
+        var at = self.pos - self.delay;
+        if at < 0 { at = at + self.size; }
+        let dl = self.data[at * 2];
+        let dr = self.data[at * 2 + 1];
+        self.data[self.pos * 2] = in_left + dl * self.feedback;
+        self.data[self.pos * 2 + 1] = in_right + dr * self.feedback;
+        self.out_left = dl;
+        self.out_right = dr;
+        var p = self.pos + 1;
+        if p >= self.size { p = 0; }
+        self.pos = p;
+    }
+}
+
+pub struct Mixer {
+    line: JSourceLineAudio,
+    rate: Int,
+    ahead: Int,
+    samples: Vec<MixSample>,
+    voices: Vec<Voice>,
+    // how many frames have been mixed and handed to the sound card so far
+    rendered: Long,
+    scratch: [Byte],
+    // how many sounds were scheduled for a frame that had already been mixed (they started late, as soon as possible): the program is not scheduling far enough ahead
+    late: Int,
+    // the buses: bus 0 is the global one and bus 1 the world's; `bus_now` is each one's gain now and `bus_goal` where it is heading (it gets there over about 0.12
+    // seconds, so changing it never clicks)
+    bus_count: Int,
+    bus_now: [Float],
+    bus_goal: [Float],
+    next_voice: Int,
+    // the muffle: a low pass over everything that is heard (0 none, 1 as if heard through water); `muffle_now` moves towards `muffle_goal` over about 0.15 seconds
+    muffle_now: Float,
+    muffle_goal: Float,
+    lp_left: Float,
+    lp_right: Float,
+    // the master volume: everything heard is multiplied by it (1 as mixed, 0 silent)
+    volume: Float,
+    // effects: each bus sends some of what plays on it into the reverb and the echo (`rv_send` / `ec_send`, 0 to 1, moving smoothly to the goals), and what the effects
+    // give back is mixed in at `rv_level` / `ec_level`. They keep running `fx_left` more frames after the last time anything was sent, so tails ring out.
+    reverb: Reverb,
+    echo: Echo,
+    rv_now: [Float],
+    rv_goal: [Float],
+    ec_now: [Float],
+    ec_goal: [Float],
+    rv_level: Float,
+    ec_level: Float,
+    fx_left: Int,
+    // an offline mixer has no sound card: it is only ever run by `mix_block` (to make a file), and its clock is how much it has mixed
+    offline: Bool,
+    // the most voices that play at once (the oldest note that is not a loop is cut beyond it)
+    max_voices: Int,
+    // everything that changes or reads what the mixer holds takes this lock (see `start_pump`): the program's own thread and the one that feeds the sound card both use the mixer
+    lock: JLockAudio,
+    // set while a thread feeds the sound card (then `update` has nothing to do), `stop_pump` asks it to end, `pump` is it
+    threaded: JFlagAudio,
+    stop_pump: JFlagAudio,
+    pump: JThreadAudio,
+    // a recording in progress (`start_recording`): the file, and how many frames are in it
+    rec_file: JRafAudio,
+    rec_frames: Long,
+    recording: Bool,
+}
+
+impl Mixer {
+    // Opens the sound card's output at `rate` frames a second, stereo, 16 bit. `ahead_ms` is how far ahead of the playing position it is kept filled:
+    // longer rides out a slow frame, shorter starts a sound sooner after it is asked for.
+    static fn open(rate: Int, ahead_ms: Int) -> Mixer {
+        let format = JAudioFormatAudio::new(rate as Float, 16, 2, true, false);
+        let line = JAudioSystem::getSourceDataLine(format);
+        let ahead = rate * ahead_ms / 1000;
+        line.open(format, ahead * 4 * 3);
+        line.start();
+        return Mixer::build(line, rate, ahead, false);
+    }
+
+    // Starts a thread that feeds the sound card (the engine does it for its own mixer; for one you open yourself, call `update` once a frame as before, or this once). From then on `update`
+    // does nothing and the sound no longer depends on how long the program's frames take: a long frame, a level loading or a window being dragged does not break it up. Everything that
+    // changes the mixer takes its lock, so playing, stopping and changing buses from the program's own thread is as safe as ever. `close` ends the thread. There can be one such mixer at a
+    // time: it is handed to the thread through `AUDIO_PUMPED`.
+    fn start_pump(&mut self) {
+        if self.offline || self.threaded.get() { return; }
+        AUDIO_PUMPED.set(self as JObjectAudio);
+        self.stop_pump.set(false);
+        self.threaded.set(true);
+        let t = JThreadAudio::new(|| { audio_pump_loop(); });
+        t.setDaemon(true);
+        t.setName("audio");
+        t.start();
+        self.pump = t;
+    }
+
+    // A mixer with no sound card, to make a recording faster than it plays (see `render_wav` and `music_export_wav`): nothing is heard, `position()` is how many
+    // frames have been mixed, and as many voices as you like can wait to play.
+    static fn offline(rate: Int) -> Mixer {
+        let none: JSourceLineAudio = null;
+        return Mixer::build(none, rate, rate / 4, true);
+    }
+
+    static fn build(line: JSourceLineAudio, rate: Int, ahead: Int, offline: Bool) -> Mixer {
+        let no_thread: JThreadAudio = null;
+        var voices_allowed = 64;
+        if offline { voices_allowed = 100000; }
+        return Mixer {
+            line: line, rate: rate, ahead: ahead,
+            samples: Vec<MixSample> { data: [], len: 0 }, voices: Vec<Voice> { data: [], len: 0 },
+            rendered: 0L, scratch: [0 as Byte; 8192 * 4], late: 0,
+            bus_count: 2, bus_now: [1.0f; 32], bus_goal: [1.0f; 32], next_voice: 1,
+            muffle_now: 0.0f, muffle_goal: 0.0f, lp_left: 0.0f, lp_right: 0.0f, volume: 1.0f,
+            reverb: Reverb::new(rate), echo: Echo::new(rate, 2.0f),
+            rv_now: [0.0f; 32], rv_goal: [0.0f; 32], ec_now: [0.0f; 32], ec_goal: [0.0f; 32], rv_level: 1.0f, ec_level: 0.7f, fx_left: 0,
+            offline: offline, max_voices: voices_allowed, rec_file: null, rec_frames: 0L, recording: false,
+            lock: JLockAudio::new(), threaded: JFlagAudio::new(), stop_pump: JFlagAudio::new(), pump: no_thread,
+        };
+    }
+
+    // How many frames the sound card has played: the audio clock, which schedules are measured on.
+    fn position(&self) -> Long {
+        if self.offline { return self.rendered; }
+        return self.line.getLongFramePosition();
+    }
+
+    // Frames in `seconds` seconds at this mixer's rate.
+    fn frames(&self, seconds: Float) -> Long {
+        return (seconds * (self.rate as Float)) as Long;
+    }
+
+    // Loads a WAV file and keeps it decoded in memory (converted to the mixer's rate). Returns the number to play it with.
+    fn load(&mut self, path: String) -> Int {
+        return self.add_sample(audio_decode(path, self.rate));
+    }
+
+    // Loads a WAV file keeping its two sides (music, a stereo ambience). `pan` of a voice then balances left against right instead of placing a mono sound.
+    fn load_stereo(&mut self, path: String) -> Int {
+        return self.add_sample(audio_decode_stereo(path, self.rate));
+    }
+
+    // Adds a decoded sound (`audio_decode`) and returns the number to play it with: the part of `load` that touches the mixer, so the decoding can be done on
+    // another thread.
+    fn add_sample(&mut self, sample: MixSample) -> Int {
+        self.lock.lock();
+        try { return self.add_sample_raw(sample); } finally { self.lock.unlock(); }
+    }
+
+    fn add_sample_raw(&mut self, sample: MixSample) -> Int {
+        self.samples.push(sample);
+        return self.samples.length() - 1;
+    }
+
+    // Makes a new bus and returns its number (up to 32 in all, 0 and 1 included). A bus is a volume that sounds are mixed through: `set_bus_gain` changes how
+    // loud everything playing on it is, smoothly, which is how music is turned up and down by place.
+    fn new_bus(&mut self) -> Int {
+        self.lock.lock();
+        try { return self.new_bus_raw(); } finally { self.lock.unlock(); }
+    }
+
+    fn new_bus_raw(&mut self) -> Int {
+        if self.bus_count >= 32 { return 1; }
+        let bus = self.bus_count;
+        self.bus_count = self.bus_count + 1;
+        self.bus_now[bus] = 1.0f;
+        self.bus_goal[bus] = 1.0f;
+        return bus;
+    }
+
+    // Sets where a bus's gain (0 silent, 1 as recorded) is heading; it gets there over about 0.12 seconds.
+    fn set_bus_gain(&mut self, bus: Int, gain: Float) {
+        self.lock.lock();
+        try { self.set_bus_gain_raw(bus, gain); } finally { self.lock.unlock(); }
+    }
+
+    fn set_bus_gain_raw(&mut self, bus: Int, gain: Float) {
+        if bus < 0 || bus >= self.bus_count { return; }
+        var g = gain;
+        if g < 0.0f { g = 0.0f; }
+        if g > 1.0f { g = 1.0f; }
+        self.bus_goal[bus] = g;
+    }
+
+    // Sets the master volume: 0 silent, 1 as mixed.
+    fn set_volume(&mut self, volume: Float) {
+        self.lock.lock();
+        try { self.set_volume_raw(volume); } finally { self.lock.unlock(); }
+    }
+
+    fn set_volume_raw(&mut self, volume: Float) {
+        var v = volume;
+        if v < 0.0f { v = 0.0f; }
+        if v > 1.0f { v = 1.0f; }
+        self.volume = v;
+    }
+
+    // Muffles everything heard, smoothly: 0 is clear, 1 is as if heard under water (the highs gone, a little quieter).
+    fn set_muffle(&mut self, amount: Float) {
+        self.lock.lock();
+        try { self.set_muffle_raw(amount); } finally { self.lock.unlock(); }
+    }
+
+    fn set_muffle_raw(&mut self, amount: Float) {
+        var m = amount;
+        if m < 0.0f { m = 0.0f; }
+        if m > 1.0f { m = 1.0f; }
+        self.muffle_goal = m;
+    }
+
+    // The reverb (a room every bus can send to): how long it rings (0 a small room to 1 a cathedral), how dark its tail is (0 to 1) and how loud it is mixed in
+    // (0 to 2). Nothing is heard until a bus sends to it with `set_bus_reverb`.
+    fn set_reverb(&mut self, room: Float, damp: Float, level: Float) {
+        self.lock.lock();
+        try { self.set_reverb_raw(room, damp, level); } finally { self.lock.unlock(); }
+    }
+
+    fn set_reverb_raw(&mut self, room: Float, damp: Float, level: Float) {
+        self.reverb.set(room, damp);
+        var l = level;
+        if l < 0.0f { l = 0.0f; }
+        if l > 2.0f { l = 2.0f; }
+        self.rv_level = l;
+    }
+
+    // How much of what plays on `bus` goes into the reverb (0 none, 1 all of it on top of the dry sound), smoothly.
+    fn set_bus_reverb(&mut self, bus: Int, send: Float) {
+        self.lock.lock();
+        try { self.set_bus_reverb_raw(bus, send); } finally { self.lock.unlock(); }
+    }
+
+    fn set_bus_reverb_raw(&mut self, bus: Int, send: Float) {
+        if bus < 0 || bus >= self.bus_count { return; }
+        var v = send;
+        if v < 0.0f { v = 0.0f; }
+        if v > 1.0f { v = 1.0f; }
+        self.rv_goal[bus] = v;
+        if v > 0.0f { self.fx_left = self.rate * 6; }
+    }
+
+    // The echo: repeats after `seconds` (up to 2), each repeat `feedback` as loud as the one before (0 to 0.95), mixed in at `level` (0 to 2).
+    fn set_echo(&mut self, seconds: Float, feedback: Float, level: Float) {
+        self.lock.lock();
+        try { self.set_echo_raw(seconds, feedback, level); } finally { self.lock.unlock(); }
+    }
+
+    fn set_echo_raw(&mut self, seconds: Float, feedback: Float, level: Float) {
+        self.echo.set((seconds * (self.rate as Float)) as Int, feedback);
+        var l = level;
+        if l < 0.0f { l = 0.0f; }
+        if l > 2.0f { l = 2.0f; }
+        self.ec_level = l;
+    }
+
+    // How much of what plays on `bus` goes into the echo (0 to 1), smoothly.
+    fn set_bus_echo(&mut self, bus: Int, send: Float) {
+        self.lock.lock();
+        try { self.set_bus_echo_raw(bus, send); } finally { self.lock.unlock(); }
+    }
+
+    fn set_bus_echo_raw(&mut self, bus: Int, send: Float) {
+        if bus < 0 || bus >= self.bus_count { return; }
+        var v = send;
+        if v < 0.0f { v = 0.0f; }
+        if v > 1.0f { v = 1.0f; }
+        self.ec_goal[bus] = v;
+        if v > 0.0f { self.fx_left = self.rate * 6; }
+    }
+
+    fn bus_gain(&self, bus: Int) -> Float {
+        self.lock.lock();
+        try { return self.bus_gain_raw(bus); } finally { self.lock.unlock(); }
+    }
+
+    fn bus_gain_raw(&self, bus: Int) -> Float {
+        if bus < 0 || bus >= self.bus_count { return 0.0f; }
+        return self.bus_now[bus];
+    }
+
+    // Starts `sample` on audio frame `at` (a value of the same clock as `position()`), `volume` from 0 to 1 and `pan` from -1 (left) to 1 (right), through the
+    // global bus (bus 0).
+    fn play_at(&mut self, sample: Int, at: Long, volume: Float, pan: Float) {
+        let id = self.play_on(0, sample, at, volume, pan);
+    }
+
+    // The same, through a chosen bus. Returns the voice's number (to `stop_voice` it).
+    fn play_on(&mut self, bus: Int, sample: Int, at: Long, volume: Float, pan: Float) -> Int {
+        return self.start_voice(bus, sample, at, volume, pan, false);
+    }
+
+    // Starts `sample` playing again and again from now (as soon as possible) until `stop_voice`: a music track or an ambient bed. Returns the voice's number.
+    fn play_loop(&mut self, bus: Int, sample: Int, volume: Float, pan: Float) -> Int {
+        return self.start_voice(bus, sample, self.rendered, volume, pan, true);
+    }
+
+    fn start_voice(&mut self, bus: Int, sample: Int, at: Long, volume: Float, pan: Float, repeat: Bool) -> Int {
+        self.lock.lock();
+        try { return self.start_voice_raw(bus, sample, at, volume, pan, repeat); } finally { self.lock.unlock(); }
+    }
+
+    fn start_voice_raw(&mut self, bus: Int, sample: Int, at: Long, volume: Float, pan: Float, repeat: Bool) -> Int {
+        var start = at;
+        // too late for the frame to be still ahead of the mixing: as soon as there is room
+        if start < self.rendered {
+            start = self.rendered;
+            self.late = self.late + 1;
+        }
+        // constant power panning
+        let angle = (pan + 1.0f) * 0.78539816f;
+        let id = self.next_voice;
+        self.next_voice = self.next_voice + 1;
+        self.voices.push(Voice {
+            id: id, sample: sample, bus: bus, start: start,
+            gain_left: volume * (JMathAudio::cos(angle as Double) as Float), gain_right: volume * (JMathAudio::sin(angle as Double) as Float),
+            repeat: repeat,
+        });
+        // beyond 64 voices the oldest one that is not a loop is cut
+        if self.voices.length() > self.max_voices {
+            var k = 0;
+            while k < self.voices.length() {
+                if !self.voices.get(k).repeat {
+                    self.voices.remove(k);
+                    return id;
+                }
+                k = k + 1;
+            }
+        }
+        return id;
+    }
+
+    // Stops a voice (one started with `play_loop`, or any other) at once.
+    fn stop_voice(&mut self, id: Int) {
+        self.lock.lock();
+        try { self.stop_voice_raw(id); } finally { self.lock.unlock(); }
+    }
+
+    fn stop_voice_raw(&mut self, id: Int) {
+        var keep = Vec<Voice> { data: [], len: 0 };
+        var k = 0;
+        while k < self.voices.length() {
+            if self.voices.get(k).id != id { keep.push(self.voices.get(k)); }
+            k = k + 1;
+        }
+        self.voices = keep;
+    }
+
+    // Starts `sample` as soon as possible.
+    fn play(&mut self, sample: Int, volume: Float, pan: Float) {
+        self.play_on(0, sample, self.rendered, volume, pan);
+    }
+
+    // Mixes what is needed to keep the sound card filled `ahead_ms` ahead of the playing position, and hands it over. Call this every frame of the program.
+    fn update(&mut self) {
+        if self.threaded.get() { return; }
+        self.update_raw();
+    }
+
+    // What `update` does (and what the sound card's thread does over and over): mixes what the card has room for.
+    fn update_raw(&mut self) {
+        if self.offline { return; }
+        let want = self.line.getLongFramePosition() + (self.ahead as Long);
+        var todo = (want - self.rendered) as Int;
+        if todo <= 0 { return; }
+        let room = self.line.available() / 4;
+        if todo > room { todo = room; }
+        if todo > 8192 { todo = 8192; }
+        if todo <= 0 { return; }
+        self.mix_block(todo);
+        let written = self.line.write(self.scratch, 0, todo * 4);
+    }
+
+    // Mixes the next `todo` frames (at most 8192) into `scratch` as 16 bit stereo (what `update` hands to the sound card), and moves everything on: the clock
+    // (`rendered`), the buses, the effects, the voices that finished. It does not touch the sound card, so it can be run and looked at without one.
+    fn mix_block(&mut self, todo: Int) {
+        self.lock.lock();
+        try { self.mix_block_raw(todo); } finally { self.lock.unlock(); }
+    }
+
+    fn mix_block_raw(&mut self, todo: Int) {
+        // each bus's gain moves towards its goal over this stretch of sound, in a straight line
+        var ramp_end = [1.0f; 32];
+        var rv_end = [0.0f; 32];
+        var ec_end = [0.0f; 32];
+        let step = (todo as Float) / ((self.rate as Float) * 0.12f);
+        var b = 0;
+        while b < self.bus_count {
+            var delta = self.bus_goal[b] - self.bus_now[b];
+            if delta > step { delta = step; }
+            if delta < 0.0f - step { delta = 0.0f - step; }
+            ramp_end[b] = self.bus_now[b] + delta;
+            var rd = self.rv_goal[b] - self.rv_now[b];
+            if rd > step { rd = step; }
+            if rd < 0.0f - step { rd = 0.0f - step; }
+            rv_end[b] = self.rv_now[b] + rd;
+            var ed = self.ec_goal[b] - self.ec_now[b];
+            if ed > step { ed = step; }
+            if ed < 0.0f - step { ed = 0.0f - step; }
+            ec_end[b] = self.ec_now[b] + ed;
+            b = b + 1;
+        }
+        // the effects run while something was sent lately (and while a send is up)
+        let fx_on = self.fx_left > 0;
+        var m_delta = self.muffle_goal - self.muffle_now;
+        let m_step = (todo as Float) / ((self.rate as Float) * 0.15f);
+        if m_delta > m_step { m_delta = m_step; }
+        if m_delta < 0.0f - m_step { m_delta = 0.0f - m_step; }
+        let m_start = self.muffle_now;
+        // only the voices that can sound within this block are looked at for each of its frames: the ones that start later or have finished (a song being exported has
+        // thousands waiting) would only be skipped, a frame at a time
+        var active = Vec<Int> { data: [], len: 0 };
+        let block_end = self.rendered + (todo as Long);
+        var av = 0;
+        while av < self.voices.length() {
+            let candidate = self.voices.get(av);
+            if candidate.start < block_end && (candidate.repeat || candidate.start + (self.samples.get(candidate.sample).data.length as Long) > self.rendered) { active.push(av); }
+            av = av + 1;
+        }
+        var f = 0;
+        while f < todo {
+            let at = self.rendered + (f as Long);
+            let along = (f as Float) / (todo as Float);
+            var left = 0.0f;
+            var right = 0.0f;
+            var rv_in = 0.0f;
+            var ec_left = 0.0f;
+            var ec_right = 0.0f;
+            var v = 0;
+            while v < active.length() {
+                let voice = self.voices.get(active.get(v));
+                if at >= voice.start {
+                    var idx = (at - voice.start) as Int;
+                    let smp = self.samples.get(voice.sample);
+                    let data = smp.data;
+                    if voice.repeat { idx = idx % data.length; }
+                    if idx < data.length {
+                        let g = self.bus_now[voice.bus] + (ramp_end[voice.bus] - self.bus_now[voice.bus]) * along;
+                        var sl = 0.0f;
+                        var sr = 0.0f;
+                        if smp.right.length > 0 {
+                            sl = data[idx] * g * voice.gain_left;
+                            sr = smp.right[idx] * g * voice.gain_right;
+                        } else {
+                            let s = data[idx] * g;
+                            sl = s * voice.gain_left;
+                            sr = s * voice.gain_right;
+                        }
+                        left = left + sl;
+                        right = right + sr;
+                        if fx_on {
+                            let rs = self.rv_now[voice.bus] + (rv_end[voice.bus] - self.rv_now[voice.bus]) * along;
+                            let es = self.ec_now[voice.bus] + (ec_end[voice.bus] - self.ec_now[voice.bus]) * along;
+                            rv_in = rv_in + (sl + sr) * 0.5f * rs;
+                            ec_left = ec_left + sl * es;
+                            ec_right = ec_right + sr * es;
+                        }
+                    }
+                }
+                v = v + 1;
+            }
+            if fx_on {
+                self.reverb.tick(rv_in);
+                self.echo.tick(ec_left, ec_right);
+                left = left + self.reverb.out_left * self.rv_level + self.echo.out_left * self.ec_level;
+                right = right + self.reverb.out_right * self.rv_level + self.echo.out_right * self.ec_level;
+            }
+            left = left * self.volume;
+            right = right * self.volume;
+            // the muffle: a one pole low pass whose cutoff falls from open to about 500 Hz as the amount goes from 0 to 1
+            let m = m_start + m_delta * ((f as Float) / (todo as Float));
+            if m > 0.0f || self.muffle_now > 0.0f {
+                let a = 1.0f - m * 0.93f;
+                self.lp_left = self.lp_left + a * (left - self.lp_left);
+                self.lp_right = self.lp_right + a * (right - self.lp_right);
+                left = self.lp_left * (1.0f - 0.25f * m);
+                right = self.lp_right * (1.0f - 0.25f * m);
+            } else {
+                self.lp_left = left;
+                self.lp_right = right;
+            }
+            if left > 1.0f { left = 1.0f; }
+            if left < -1.0f { left = -1.0f; }
+            if right > 1.0f { right = 1.0f; }
+            if right < -1.0f { right = -1.0f; }
+            let l16 = (left * 32767.0f) as Int;
+            let r16 = (right * 32767.0f) as Int;
+            let o = f * 4;
+            self.scratch[o] = (l16 & 255) as Byte;
+            self.scratch[o + 1] = ((l16 >> 8) & 255) as Byte;
+            self.scratch[o + 2] = (r16 & 255) as Byte;
+            self.scratch[o + 3] = ((r16 >> 8) & 255) as Byte;
+            f = f + 1;
+        }
+        self.rendered = self.rendered + (todo as Long);
+        if self.recording {
+            self.rec_file.write(self.scratch, 0, todo * 4);
+            self.rec_frames = self.rec_frames + (todo as Long);
+        }
+        self.muffle_now = m_start + m_delta;
+        b = 0;
+        var any_send = false;
+        while b < self.bus_count {
+            self.bus_now[b] = ramp_end[b];
+            self.rv_now[b] = rv_end[b];
+            self.ec_now[b] = ec_end[b];
+            if self.rv_goal[b] > 0.0f || self.ec_goal[b] > 0.0f { any_send = true; }
+            b = b + 1;
+        }
+        // keep the effects running while a send is up, and for a few seconds after (the tail)
+        if any_send { self.fx_left = self.rate * 6; } else if self.fx_left > 0 { self.fx_left = self.fx_left - todo; }
+        // forget the voices that have finished
+        var keep = Vec<Voice> { data: [], len: 0 };
+        var k = 0;
+        while k < self.voices.length() {
+            let voice = self.voices.get(k);
+            if voice.repeat || voice.start + (self.samples.get(voice.sample).data.length as Long) > self.rendered { keep.push(voice); }
+            k = k + 1;
+        }
+        self.voices = keep;
+    }
+
+    // Starts writing everything this mixer mixes to a WAV file (16 bit stereo at the mixer's rate), until `stop_recording`. Works on a live mixer (what is heard
+    // is what is written; it keeps going as the program runs) and on an offline one. Returns false when the file could not be opened.
+    fn start_recording(&mut self, path: String) -> Bool {
+        self.lock.lock();
+        try { return self.start_recording_raw(path); } finally { self.lock.unlock(); }
+    }
+
+    fn start_recording_raw(&mut self, path: String) -> Bool {
+        if self.recording { return false; }
+        try {
+            let f = JRafAudio::new(path, "rw");
+            f.setLength(0L);
+            f.write(audio_wav_header(0L, self.rate), 0, 44);
+            self.rec_file = f;
+            self.rec_frames = 0L;
+            self.recording = true;
+            return true;
+        } catch (ex: JExceptionAudio) {
+            print("audio: could not write {path}: {ex.getMessage()}");
+            return false;
+        }
+    }
+
+    // Ends the recording and returns how many frames it holds (0 if none was going).
+    fn stop_recording(&mut self) -> Long {
+        self.lock.lock();
+        try { return self.stop_recording_raw(); } finally { self.lock.unlock(); }
+    }
+
+    fn stop_recording_raw(&mut self) -> Long {
+        if !self.recording { return 0L; }
+        self.recording = false;
+        self.rec_file.seek(0L);
+        self.rec_file.write(audio_wav_header(self.rec_frames, self.rate), 0, 44);
+        self.rec_file.close();
+        return self.rec_frames;
+    }
+
+    // Mixes `seconds` seconds of whatever voices are scheduled (starting at frames counted from this mixer's `position()`) into a WAV file, as fast as it can go, and
+    // returns whether it worked. For an offline mixer with every sound scheduled up front; `music_export_wav` (music) feeds a song in as it goes instead.
+    fn render_wav(&mut self, path: String, seconds: Float) -> Bool {
+        if !self.start_recording(path) { return false; }
+        let total = self.rendered + ((seconds * (self.rate as Float)) as Long);
+        while self.rendered < total {
+            var block = 8192;
+            if total - self.rendered < 8192L { block = (total - self.rendered) as Int; }
+            self.mix_block(block);
+        }
+        let frames = self.stop_recording();
+        return true;
+    }
+
+    // How many voices are playing or waiting.
+    fn voice_count(&self) -> Int {
+        self.lock.lock();
+        try { return self.voice_count_raw(); } finally { self.lock.unlock(); }
+    }
+
+    fn voice_count_raw(&self) -> Int {
+        return self.voices.length();
+    }
+
+    // Closes the sound card (call `stop_recording` first if a recording is going: it cannot be done from here).
+    fn close(&self) {
+        if self.offline { return; }
+        if self.threaded.get() {
+            self.stop_pump.set(true);
+            self.pump.join();
+            self.threaded.set(false);
+        }
+        self.line.stop();
+        self.line.close();
+    }
+}
+
+// ---- sound by place: zones and a listener ----
+//
+// A `Soundscape` puts sound in the world. The player (the listener) is somewhere, and music is made in places: a machine plays its notes at its own spot. Two
+// rules keep it from blasting everywhere:
+//
+//   * a **zone** is a box in the world with a bus of its own. Sounds made inside it play through that bus, which is full volume while the listener is inside the
+//     box and fades to silence over `fade` units outside it: an area of the world with its own music you only hear when you are in it or close by;
+//   * a sound made outside every zone plays through the world bus (bus 1), quieter the further the listener is, and panned left or right by where it is.
+//
+// Sound that is not in the world at all (a music bed, interface sounds) plays through the global bus (bus 0), heard everywhere at the same volume.
+//
+//     var scape = Soundscape::new();
+//     let cave = scape.add_zone(&mut mixer, 10.0f, 5.0f, 10.0f, 8.0f, 4.0f, 8.0f, 6.0f);    // centre x y z, half sizes, fade distance
+//     ...every frame:
+//     scape.update(&mut mixer, player_x, player_y, player_z, right_x, right_z);              // `right` is the way the listener's right ear points, along the ground
+//     ...for a note made at a point in the world:
+//     scape.play_at_point(&mut mixer, sample, at_frame, x, y, z, 0.8f);
+//
+// Zones can be made, moved, resized and taken away while the game runs, so a player can define the areas.
+
+pub struct Zone {
+    x: Float,
+    y: Float,
+    z: Float,
+    hx: Float,
+    hy: Float,
+    hz: Float,
+    fade: Float,
+    bus: Int,
+    // false for a slot that was taken away (its bus is kept for the next zone)
+    active: Bool,
+    // how audible the zone is from where the listener is, 0 to 1, as of the last `update`
+    gain: Float,
+}
+
+pub struct Soundscape {
+    zones: Vec<Zone>,
+    listener_x: Float,
+    listener_y: Float,
+    listener_z: Float,
+    right_x: Float,
+    right_z: Float,
+}
+
+extern class JMathScape = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+}
+
+impl Zone {
+    // How audible this zone is for a listener at (lx, ly, lz): 1 inside the box, fading smoothly to 0 over `fade` units outside it.
+    fn gain_for(&self, lx: Float, ly: Float, lz: Float) -> Float {
+        var dx = lx - self.x;
+        if dx < 0.0f { dx = 0.0f - dx; }
+        var dy = ly - self.y;
+        if dy < 0.0f { dy = 0.0f - dy; }
+        var dz = lz - self.z;
+        if dz < 0.0f { dz = 0.0f - dz; }
+        dx = dx - self.hx;
+        dy = dy - self.hy;
+        dz = dz - self.hz;
+        if dx < 0.0f { dx = 0.0f; }
+        if dy < 0.0f { dy = 0.0f; }
+        if dz < 0.0f { dz = 0.0f; }
+        let d = JMathScape::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float;
+        if d <= 0.0f { return 1.0f; }
+        if self.fade <= 0.0f || d >= self.fade { return 0.0f; }
+        let t = 1.0f - d / self.fade;
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    fn contains(&self, px: Float, py: Float, pz: Float) -> Bool {
+        var dx = px - self.x;
+        if dx < 0.0f { dx = 0.0f - dx; }
+        var dy = py - self.y;
+        if dy < 0.0f { dy = 0.0f - dy; }
+        var dz = pz - self.z;
+        if dz < 0.0f { dz = 0.0f - dz; }
+        return dx <= self.hx && dy <= self.hy && dz <= self.hz;
+    }
+}
+
+impl Soundscape {
+    static fn new() -> Soundscape {
+        return Soundscape { zones: Vec<Zone> { data: [], len: 0 }, listener_x: 0.0f, listener_y: 0.0f, listener_z: 0.0f, right_x: 1.0f, right_z: 0.0f };
+    }
+
+    // Makes a zone: a box centred on (x, y, z) with half sizes (hx, hy, hz), fading out over `fade` units outside it. Returns its number. Reuses the bus of a
+    // zone that was removed, else makes a new one.
+    fn add_zone(&mut self, mixer: &mut Mixer, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float, fade: Float) -> Int {
+        var i = 0;
+        while i < self.zones.length() {
+            if !self.zones.get(i).active {
+                var old = self.zones.get(i);
+                self.zones.set(i, Zone { x: x, y: y, z: z, hx: hx, hy: hy, hz: hz, fade: fade, bus: old.bus, active: true, gain: 0.0f });
+                return i;
+            }
+            i = i + 1;
+        }
+        let bus = mixer.new_bus();
+        self.zones.push(Zone { x: x, y: y, z: z, hx: hx, hy: hy, hz: hz, fade: fade, bus: bus, active: true, gain: 0.0f });
+        return self.zones.length() - 1;
+    }
+
+    // Moves and resizes a zone.
+    fn set_zone(&mut self, zone: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float, fade: Float) {
+        if zone < 0 || zone >= self.zones.length() { return; }
+        let old = self.zones.get(zone);
+        self.zones.set(zone, Zone { x: x, y: y, z: z, hx: hx, hy: hy, hz: hz, fade: fade, bus: old.bus, active: old.active, gain: old.gain });
+    }
+
+    // Takes a zone away (its number and bus are kept for the next one made). Sounds still playing on its bus go quiet.
+    fn remove_zone(&mut self, mixer: &mut Mixer, zone: Int) {
+        if zone < 0 || zone >= self.zones.length() { return; }
+        let old = self.zones.get(zone);
+        self.zones.set(zone, Zone { x: old.x, y: old.y, z: old.z, hx: old.hx, hy: old.hy, hz: old.hz, fade: old.fade, bus: old.bus, active: false, gain: 0.0f });
+        mixer.set_bus_gain(old.bus, 0.0f);
+    }
+
+    // Takes every zone away.
+    fn clear_zones(&mut self, mixer: &mut Mixer) {
+        var i = 0;
+        while i < self.zones.length() {
+            self.remove_zone(mixer, i);
+            i = i + 1;
+        }
+    }
+
+    // The number of the first zone containing the point, or -1.
+    fn zone_at(&self, x: Float, y: Float, z: Float) -> Int {
+        var i = 0;
+        while i < self.zones.length() {
+            let zone = self.zones.get(i);
+            if zone.active && zone.contains(x, y, z) { return i; }
+            i = i + 1;
+        }
+        return 0 - 1;
+    }
+
+    // How audible a zone is right now (as of the last `update`).
+    // Gives a zone its own reverb and echo (sends from 0 to 1, see `Mixer::set_bus_reverb`): a cave rings, the meadow outside does not.
+    fn set_zone_effects(&self, mixer: &mut Mixer, zone: Int, reverb: Float, echo: Float) {
+        if zone < 0 || zone >= self.zones.length() { return; }
+        let bus = self.zones.get(zone).bus;
+        mixer.set_bus_reverb(bus, reverb);
+        mixer.set_bus_echo(bus, echo);
+    }
+
+    fn zone_gain(&self, zone: Int) -> Float {
+        if zone < 0 || zone >= self.zones.length() { return 0.0f; }
+        return self.zones.get(zone).gain;
+    }
+
+    // Tells the soundscape where the listener is and which way their right ear points (along the ground: x and z), and sets every zone's bus from it. Call it
+    // every frame.
+    fn update(&mut self, mixer: &mut Mixer, lx: Float, ly: Float, lz: Float, right_x: Float, right_z: Float) {
+        self.listener_x = lx;
+        self.listener_y = ly;
+        self.listener_z = lz;
+        self.right_x = right_x;
+        self.right_z = right_z;
+        var i = 0;
+        while i < self.zones.length() {
+            var zone = self.zones.get(i);
+            if zone.active {
+                let g = zone.gain_for(lx, ly, lz);
+                zone.gain = g;
+                self.zones.set(i, zone);
+                mixer.set_bus_gain(zone.bus, g);
+            }
+            i = i + 1;
+        }
+    }
+
+    // Plays `sample` as a sound made at (x, y, z) on audio frame `at`: through the bus of the zone it is in (or the world bus when it is in none), panned by which
+    // side of the listener it is on and softer the further away it is (gently inside a zone, whose bus already fades with the listener's distance from it).
+    // Returns the voice's number.
+    fn play_at_point(&mut self, mixer: &mut Mixer, sample: Int, at: Long, x: Float, y: Float, z: Float, volume: Float) -> Int {
+        var bus = 1;
+        var falloff = 0.08f;
+        let zone = self.zone_at(x, y, z);
+        if zone >= 0 {
+            bus = self.zones.get(zone).bus;
+            falloff = 0.025f;
+        }
+        let dx = x - self.listener_x;
+        let dy = y - self.listener_y;
+        let dz = z - self.listener_z;
+        let dist = JMathScape::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float;
+        // which side: how far along the right ear's direction, relative to the distance (so close sounds are not hard-panned)
+        var pan = (dx * self.right_x + dz * self.right_z) / (dist + 4.0f);
+        if pan < -1.0f { pan = -1.0f; }
+        if pan > 1.0f { pan = 1.0f; }
+        return mixer.play_on(bus, sample, at, volume / (1.0f + dist * falloff), pan);
+    }
+}

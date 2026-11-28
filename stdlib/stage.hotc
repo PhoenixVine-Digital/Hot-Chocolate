@@ -1,0 +1,671 @@
+// stage: the things in a game's world, kept in one place -- `use stage;` (needs `json`, `save`, `scene`, `math`).
+//
+// An entity is a number (its id) that stands for something in the world: a machine, a tree, a player, a light. The `Stage` knows, for each one, what kind it is, its name,
+// where it is, what it is attached to, some tags, and any settings the game wants to keep on it. The ids are safe to hold on to (in another entity's settings, in a list):
+// when something is destroyed and its place is used again, the old id stops working instead of quietly meaning the new thing.
+//
+//     var stage = Stage::new();
+//     let drum = stage.spawn("machine", 4.0f, 1.0f, 7.0f);
+//     stage.set_str(drum, "voice", "pluck");
+//     stage.set_int(drum, "period", 2);
+//     stage.tag(drum, "loud");
+//
+//     let machines = stage.of_kind("machine");           // a list of ids (a copy: destroying while you go through it is fine)
+//     var i = 0;
+//     while i < machines.length() {
+//         let m = machines.get(i);
+//         if stage.get_int(m, "period", 1) == 2 { stage.destroy(m); }
+//         i = i + 1;
+//     }
+//     stage.flush();                                     // the destroyed ones go away here (call it once a frame, after the game's update)
+//
+//     stage_save(&stage, "saves/world.json", "my-game");      // everything, settings included, in one file
+//     let again = stage_load("saves/world.json", "my-game");  // an Option<Stage>: the same entities with the same ids
+//
+// Positions and attaching: `set_parent(child, parent)` makes a position relative to the parent's position and turn (`yaw`, around the up axis, in radians); `world_pos`
+// and `world_yaw` give the final result. Destroying something destroys what is attached to it.
+//
+// Settings are numbers, whole numbers, text or true/false looked up by name (`get_num(id, "speed", 1.0f)` gives the default when it was never set). They are saved
+// with the entity, so anything the game needs to remember about a machine or a tree can live there instead of in a parallel list.
+//
+// `stage_spawn_scene(&mut stage, &scene)` creates an entity for every entry of a scene file (`scene` module): the prefab becomes the kind, `x` `y` `z` `yaw` the place
+// and every other setting of the entry a setting of the entity.
+
+use json;
+use save;
+use scene;
+use math;
+
+// Entity ids are `generation * ID_SPAN + slot`; generation starts at 1, so 0 and negative numbers are never ids (`NO_ENTITY` is -1).
+pub static ID_SPAN: Int = 1048576;
+pub static NO_ENTITY: Int = -1;
+
+pub struct Stage {
+    // per slot: how many times it was used (the generation in its ids), whether something is in it, whether it is waiting to be removed by `flush`
+    gens: Vec<Int>,
+    live: Vec<Bool>,
+    doomed: Vec<Bool>,
+    free: Vec<Int>,
+    kind: Vec<String>,
+    name: Vec<String>,
+    // " tag tag " with a space on each side of each tag
+    tags: Vec<String>,
+    x: Vec<Float>,
+    y: Vec<Float>,
+    z: Vec<Float>,
+    yaw: Vec<Float>,
+    parent: Vec<Int>,
+    props: Vec<Json>,
+    // how many entities are alive (not counting the doomed), and a number that goes up whenever one is made or removed (a cheap way to know a list of ids is stale)
+    count: Int,
+    changes: Int,
+}
+
+impl Stage {
+    static fn new() -> Stage {
+        return Stage {
+            gens: Vec<Int> { data: [], len: 0 }, live: Vec<Bool> { data: [], len: 0 }, doomed: Vec<Bool> { data: [], len: 0 }, free: Vec<Int> { data: [], len: 0 },
+            kind: Vec<String> { data: [], len: 0 }, name: Vec<String> { data: [], len: 0 }, tags: Vec<String> { data: [], len: 0 },
+            x: Vec<Float> { data: [], len: 0 }, y: Vec<Float> { data: [], len: 0 }, z: Vec<Float> { data: [], len: 0 }, yaw: Vec<Float> { data: [], len: 0 },
+            parent: Vec<Int> { data: [], len: 0 }, props: Vec<Json> { data: [], len: 0 }, count: 0, changes: 0,
+        };
+    }
+
+    // ---- making and removing ----
+
+    // Adds an entity of kind `kind` at (x, y, z) and gives its id. Its name starts as the kind.
+    fn spawn(&mut self, kind: String, x: Float, y: Float, z: Float) -> Int {
+        var slot = -1;
+        if self.free.length() > 0 {
+            // the lowest free place (the list is kept with the highest first)
+            slot = self.free.get(self.free.length() - 1);
+            self.free.remove(self.free.length() - 1);
+        } else {
+            slot = self.gens.length();
+            self.gens.push(0);
+            self.live.push(false);
+            self.doomed.push(false);
+            self.kind.push("");
+            self.name.push("");
+            self.tags.push(" ");
+            self.x.push(0.0f);
+            self.y.push(0.0f);
+            self.z.push(0.0f);
+            self.yaw.push(0.0f);
+            self.parent.push(NO_ENTITY);
+            self.props.push(json_object());
+        }
+        self.gens.set(slot, self.gens.get(slot) + 1);
+        self.live.set(slot, true);
+        self.doomed.set(slot, false);
+        self.kind.set(slot, kind);
+        self.name.set(slot, kind);
+        self.tags.set(slot, " ");
+        self.x.set(slot, x);
+        self.y.set(slot, y);
+        self.z.set(slot, z);
+        self.yaw.set(slot, 0.0f);
+        self.parent.set(slot, NO_ENTITY);
+        self.props.set(slot, json_object());
+        self.count = self.count + 1;
+        self.changes = self.changes + 1;
+        return self.gens.get(slot) * ID_SPAN + slot;
+    }
+
+    // Marks an entity, and everything attached to it, to be removed. It stops being `alive` and stops appearing in lists at once, but the slot is only freed by `flush`
+    // (so a loop that destroys things as it goes never trips over them).
+    fn destroy(&mut self, id: Int) {
+        if !self.alive(id) { return; }
+        let slot = id % ID_SPAN;
+        self.doomed.set(slot, true);
+        self.count = self.count - 1;
+        self.changes = self.changes + 1;
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) && self.parent.get(i) == id { self.destroy(self.gens.get(i) * ID_SPAN + i); }
+            i = i + 1;
+        }
+    }
+
+    // Frees the places of everything destroyed since the last call. Returns how many.
+    fn flush(&mut self) -> Int {
+        var freed = 0;
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && self.doomed.get(i) {
+                self.live.set(i, false);
+                self.doomed.set(i, false);
+                self.parent.set(i, NO_ENTITY);
+                self.props.set(i, json_object());
+                self.free_insert(i);
+                freed = freed + 1;
+            }
+            i = i + 1;
+        }
+        return freed;
+    }
+
+    // Puts a place on the list of free ones, which is kept with the highest first so that `spawn` takes the lowest: things made after a removal fill the gaps from the
+    // start, and the order places come in (`all`, `of_kind`) stays the same from one run to the next.
+    fn free_insert(&mut self, slot: Int) {
+        var at = self.free.length();
+        while at > 0 && self.free.get(at - 1) < slot { at = at - 1; }
+        self.free.insert(at, slot);
+    }
+
+    // Removes everything at once (the ids of the removed stop working).
+    fn clear(&mut self) {
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) { self.doomed.set(i, true); }
+            i = i + 1;
+        }
+        self.count = 0;
+        self.changes = self.changes + 1;
+        let ignored = self.flush();
+    }
+
+    // ---- asking ----
+
+    // Whether `id` is an entity that exists (not removed, not waiting to be removed).
+    fn alive(&self, id: Int) -> Bool {
+        if id < ID_SPAN { return false; }
+        let slot = id % ID_SPAN;
+        if slot >= self.gens.length() { return false; }
+        return self.live.get(slot) && !self.doomed.get(slot) && self.gens.get(slot) == id / ID_SPAN;
+    }
+
+    // How many entities there are.
+    fn size(&self) -> Int {
+        return self.count;
+    }
+
+    fn id_at(&self, slot: Int) -> Int {
+        return self.gens.get(slot) * ID_SPAN + slot;
+    }
+
+    // Every entity, oldest slot first.
+    fn all(&self) -> Vec<Int> {
+        var out = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) { out.push(self.id_at(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn of_kind(&self, kind: String) -> Vec<Int> {
+        var out = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) && self.kind.get(i) == kind { out.push(self.id_at(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn with_tag(&self, tag: String) -> Vec<Int> {
+        var out = Vec<Int> { data: [], len: 0 };
+        let needle = " " + tag + " ";
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) && str_index_of_from(self.tags.get(i), needle, 0) >= 0 { out.push(self.id_at(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // The first entity with this name, or NO_ENTITY.
+    fn find(&self, name: String) -> Int {
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) && self.name.get(i) == name { return self.id_at(i); }
+            i = i + 1;
+        }
+        return NO_ENTITY;
+    }
+
+    // The entities within `radius` of (x, y, z) (their own positions in the world, `world_pos`), nearest first.
+    fn near(&self, x: Float, y: Float, z: Float, radius: Float) -> Vec<Int> {
+        return self.near_sorted(x, y, z, radius, true);
+    }
+
+    // The same but ignoring height: within `radius` of (x, z) on the ground.
+    fn near_xz(&self, x: Float, z: Float, radius: Float) -> Vec<Int> {
+        return self.near_sorted(x, 0.0f, z, radius, false);
+    }
+
+    fn near_sorted(&self, x: Float, y: Float, z: Float, radius: Float, use_y: Bool) -> Vec<Int> {
+        var found = Vec<Int> { data: [], len: 0 };
+        var dist = Vec<Float> { data: [], len: 0 };
+        let limit = radius * radius;
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) {
+                let id = self.id_at(i);
+                let p = self.world_pos(id);
+                let dx = p.x - x;
+                let dz = p.z - z;
+                var dy = 0.0f;
+                if use_y { dy = p.y - y; }
+                let d = dx * dx + dy * dy + dz * dz;
+                if d <= limit {
+                    // insertion keeps the lists in order of distance
+                    var at = found.length();
+                    while at > 0 && dist.get(at - 1) > d { at = at - 1; }
+                    found.insert(at, id);
+                    dist.insert(at, d);
+                }
+            }
+            i = i + 1;
+        }
+        return found;
+    }
+
+    // ---- what an entity is ----
+
+    fn kind_of(&self, id: Int) -> String {
+        if !self.alive(id) { return ""; }
+        return self.kind.get(id % ID_SPAN);
+    }
+
+    fn name_of(&self, id: Int) -> String {
+        if !self.alive(id) { return ""; }
+        return self.name.get(id % ID_SPAN);
+    }
+
+    fn set_name(&mut self, id: Int, name: String) {
+        if self.alive(id) { self.name.set(id % ID_SPAN, name); }
+    }
+
+    fn tag(&mut self, id: Int, tag: String) {
+        if !self.alive(id) || self.has_tag(id, tag) { return; }
+        let slot = id % ID_SPAN;
+        self.tags.set(slot, self.tags.get(slot) + tag + " ");
+    }
+
+    fn untag(&mut self, id: Int, tag: String) {
+        if !self.alive(id) { return; }
+        let slot = id % ID_SPAN;
+        self.tags.set(slot, str_replace(self.tags.get(slot), " " + tag + " ", " "));
+    }
+
+    fn has_tag(&self, id: Int, tag: String) -> Bool {
+        if !self.alive(id) { return false; }
+        return str_index_of_from(self.tags.get(id % ID_SPAN), " " + tag + " ", 0) >= 0;
+    }
+
+    // ---- where it is ----
+
+    fn get_x(&self, id: Int) -> Float {
+        if !self.alive(id) { return 0.0f; }
+        return self.x.get(id % ID_SPAN);
+    }
+
+    fn get_y(&self, id: Int) -> Float {
+        if !self.alive(id) { return 0.0f; }
+        return self.y.get(id % ID_SPAN);
+    }
+
+    fn get_z(&self, id: Int) -> Float {
+        if !self.alive(id) { return 0.0f; }
+        return self.z.get(id % ID_SPAN);
+    }
+
+    fn get_yaw(&self, id: Int) -> Float {
+        if !self.alive(id) { return 0.0f; }
+        return self.yaw.get(id % ID_SPAN);
+    }
+
+    // The place relative to what it is attached to (the world if nothing).
+    fn set_pos(&mut self, id: Int, x: Float, y: Float, z: Float) {
+        if !self.alive(id) { return; }
+        let slot = id % ID_SPAN;
+        self.x.set(slot, x);
+        self.y.set(slot, y);
+        self.z.set(slot, z);
+    }
+
+    fn set_yaw(&mut self, id: Int, yaw: Float) {
+        if self.alive(id) { self.yaw.set(id % ID_SPAN, yaw); }
+    }
+
+    // Moves by an amount.
+    fn move_by(&mut self, id: Int, dx: Float, dy: Float, dz: Float) {
+        if !self.alive(id) { return; }
+        let slot = id % ID_SPAN;
+        self.x.set(slot, self.x.get(slot) + dx);
+        self.y.set(slot, self.y.get(slot) + dy);
+        self.z.set(slot, self.z.get(slot) + dz);
+    }
+
+    // Attaches `id` to `parent` (NO_ENTITY to detach). Its position and turn are then relative to the parent's. Returns false, and changes nothing, when either is not an
+    // entity or when the parent is the entity itself or hangs from it.
+    fn set_parent(&mut self, id: Int, parent: Int) -> Bool {
+        if !self.alive(id) { return false; }
+        if parent != NO_ENTITY {
+            if !self.alive(parent) { return false; }
+            var up = parent;
+            var guard = 0;
+            while up != NO_ENTITY && guard < 1000 {
+                if up == id { return false; }
+                up = self.parent.get(up % ID_SPAN);
+                guard = guard + 1;
+            }
+        }
+        self.parent.set(id % ID_SPAN, parent);
+        return true;
+    }
+
+    fn parent_of(&self, id: Int) -> Int {
+        if !self.alive(id) { return NO_ENTITY; }
+        let p = self.parent.get(id % ID_SPAN);
+        if p != NO_ENTITY && !self.alive(p) { return NO_ENTITY; }
+        return p;
+    }
+
+    fn children(&self, id: Int) -> Vec<Int> {
+        var out = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < self.gens.length() {
+            if self.live.get(i) && !self.doomed.get(i) && self.parent.get(i) == id { out.push(self.id_at(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Where it really is: its place turned and moved by everything it hangs from.
+    fn world_pos(&self, id: Int) -> Vec3 {
+        if !self.alive(id) { return Vec3 { x: 0.0f, y: 0.0f, z: 0.0f }; }
+        let slot = id % ID_SPAN;
+        let p = self.parent_of(id);
+        let lx = self.x.get(slot);
+        let ly = self.y.get(slot);
+        let lz = self.z.get(slot);
+        if p == NO_ENTITY { return Vec3 { x: lx, y: ly, z: lz }; }
+        let base = self.world_pos(p);
+        let turn = self.world_yaw(p);
+        let c = cos_float(turn);
+        let s = sin_float(turn);
+        return Vec3 { x: base.x + lx * c + lz * s, y: base.y + ly, z: base.z - lx * s + lz * c };
+    }
+
+    fn world_yaw(&self, id: Int) -> Float {
+        if !self.alive(id) { return 0.0f; }
+        let p = self.parent_of(id);
+        var total = self.yaw.get(id % ID_SPAN);
+        if p != NO_ENTITY { total = total + self.world_yaw(p); }
+        return total;
+    }
+
+    // ---- settings ----
+
+    fn set_num(&mut self, id: Int, key: String, value: Float) {
+        if self.alive(id) { json_set(&self.props.get(id % ID_SPAN), key, json_num(value as Double)); }
+    }
+
+    fn set_int(&mut self, id: Int, key: String, value: Int) {
+        if self.alive(id) { json_set(&self.props.get(id % ID_SPAN), key, json_int(value)); }
+    }
+
+    fn set_str(&mut self, id: Int, key: String, value: String) {
+        if self.alive(id) { json_set(&self.props.get(id % ID_SPAN), key, json_str(value)); }
+    }
+
+    fn set_bool(&mut self, id: Int, key: String, value: Bool) {
+        if self.alive(id) { json_set(&self.props.get(id % ID_SPAN), key, json_bool(value)); }
+    }
+
+    // The names of the settings of an entity, in the order they were first set.
+    fn prop_keys(&self, id: Int) -> Vec<String> {
+        if !self.alive(id) { return Vec<String> { data: [], len: 0 }; }
+        return json_keys(&self.props.get(id % ID_SPAN));
+    }
+
+    // What a setting holds: 0 a number, 1 text, 2 true or false, 3 anything else (a list, an object), -1 when there is no such setting.
+    fn prop_kind(&self, id: Int, key: String) -> Int {
+        if !self.has_prop(id, key) { return -1; }
+        return stage_json_kind(&json_get_or_null(&self.props.get(id % ID_SPAN), key));
+    }
+
+    // The tags as text ("loud quiet"), and all the tags replaced by the words of a text.
+    fn tags_of(&self, id: Int) -> String {
+        if !self.alive(id) { return ""; }
+        let words = str_split(self.tags.get(id % ID_SPAN), " ");
+        var out = "";
+        var i = 0;
+        while i < words.length() {
+            if words.get(i).length() > 0 {
+                if out.length() > 0 { out = out + " "; }
+                out = out + words.get(i);
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn set_tags(&mut self, id: Int, text: String) {
+        if !self.alive(id) { return; }
+        let words = str_split(text, " ");
+        var out = " ";
+        var i = 0;
+        while i < words.length() {
+            let w = words.get(i);
+            if w.length() > 0 && str_index_of_from(out, " " + w + " ", 0) < 0 { out = out + w + " "; }
+            i = i + 1;
+        }
+        self.tags.set(id % ID_SPAN, out);
+    }
+
+    // Makes another entity like this one (same kind, name, tags, turn, parent and settings) one unit along x, and gives its id. NO_ENTITY when `id` is not an entity.
+    fn copy_entity(&mut self, id: Int) -> Int {
+        if !self.alive(id) { return NO_ENTITY; }
+        let slot = id % ID_SPAN;
+        let made = self.spawn(self.kind.get(slot), self.x.get(slot) + 1.0f, self.y.get(slot), self.z.get(slot));
+        let to = made % ID_SPAN;
+        self.name.set(to, self.name.get(slot));
+        self.tags.set(to, self.tags.get(slot));
+        self.yaw.set(to, self.yaw.get(slot));
+        self.parent.set(to, self.parent.get(slot));
+        // (the settings are copied through their text, so that the two do not share them)
+        match json_parse(json_to_string(&self.props.get(slot))) {
+            Ok { value: copy } => {
+                let keys = json_keys(&copy);
+                var k = 0;
+                while k < keys.length() {
+                    json_set(&self.props.get(to), keys.get(k), json_get_or_null(&copy, keys.get(k)));
+                    k = k + 1;
+                }
+            }
+            Err { error } => {}
+        }
+        return made;
+    }
+
+    // Becomes what `other` is: every entity of it, with its id, and none of what this one held. For undo (a stage made by `stage_from_json` of an earlier state).
+    fn replace_with(&mut self, other: Stage) {
+        self.gens = other.gens;
+        self.live = other.live;
+        self.doomed = other.doomed;
+        self.free = other.free;
+        self.kind = other.kind;
+        self.name = other.name;
+        self.tags = other.tags;
+        self.x = other.x;
+        self.y = other.y;
+        self.z = other.z;
+        self.yaw = other.yaw;
+        self.parent = other.parent;
+        self.props = other.props;
+        self.count = other.count;
+        self.changes = self.changes + 1;
+    }
+
+    fn has_prop(&self, id: Int, key: String) -> Bool {
+        if !self.alive(id) { return false; }
+        return json_has(&self.props.get(id % ID_SPAN), key);
+    }
+
+    fn remove_prop(&mut self, id: Int, key: String) {
+        if self.alive(id) { json_remove(&self.props.get(id % ID_SPAN), key); }
+    }
+
+    fn get_num(&self, id: Int, key: String, default_value: Float) -> Float {
+        if !self.alive(id) { return default_value; }
+        return json_as_double(&json_get_or_null(&self.props.get(id % ID_SPAN), key), default_value as Double) as Float;
+    }
+
+    fn get_int(&self, id: Int, key: String, default_value: Int) -> Int {
+        if !self.alive(id) { return default_value; }
+        return json_as_int(&json_get_or_null(&self.props.get(id % ID_SPAN), key), default_value);
+    }
+
+    fn get_str(&self, id: Int, key: String, default_value: String) -> String {
+        if !self.alive(id) { return default_value; }
+        return json_as_string(&json_get_or_null(&self.props.get(id % ID_SPAN), key), default_value);
+    }
+
+    fn get_bool(&self, id: Int, key: String, default_value: Bool) -> Bool {
+        if !self.alive(id) { return default_value; }
+        return json_as_bool(&json_get_or_null(&self.props.get(id % ID_SPAN), key), default_value);
+    }
+}
+
+fn stage_json_kind(j: &Json) -> Int {
+    match j {
+        JsonNumber { value } => { return 0; }
+        JsonString { value } => { return 1; }
+        JsonBool { value } => { return 2; }
+        _ => { return 3; }
+    }
+}
+
+// ---- saving and loading ----
+
+// The whole stage as JSON: every entity with its id, kind, name, tags, place, what it hangs from and its settings. The ids are kept, so references between entities (a
+// parent, or an id in a setting) still mean the same thing after `stage_from_json`.
+pub fn stage_to_json(s: &Stage) -> Json {
+    var list = json_array();
+    var i = 0;
+    while i < s.gens.length() {
+        if s.live.get(i) && !s.doomed.get(i) {
+            var e = json_object();
+            json_set(&e, "id", json_int(s.id_at(i)));
+            json_set(&e, "kind", json_str(s.kind.get(i)));
+            json_set(&e, "name", json_str(s.name.get(i)));
+            json_set(&e, "tags", json_str(s.tags.get(i)));
+            json_set(&e, "x", json_num(s.x.get(i) as Double));
+            json_set(&e, "y", json_num(s.y.get(i) as Double));
+            json_set(&e, "z", json_num(s.z.get(i) as Double));
+            json_set(&e, "yaw", json_num(s.yaw.get(i) as Double));
+            if s.parent.get(i) != NO_ENTITY { json_set(&e, "parent", json_int(s.parent.get(i))); }
+            json_set(&e, "props", s.props.get(i));
+            json_push(&list, e);
+        }
+        i = i + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "entities", list);
+    return doc;
+}
+
+// Builds a stage from what `stage_to_json` made. An entry that is damaged (no usable id) is left out; a parent that is not in the file is dropped.
+pub fn stage_from_json(doc: &Json) -> Stage {
+    var s = Stage::new();
+    let list = json_get_or_null(doc, "entities");
+    // the slots first, so every id is there before any parent refers to one
+    var n = 0;
+    while n < json_len(&list) {
+        match json_at(&list, n) {
+            Some { value: e } => {
+                let id = json_as_int(&json_get_or_null(&e, "id"), -1);
+                if id >= ID_SPAN {
+                    let slot = id % ID_SPAN;
+                    while s.gens.length() <= slot {
+                        s.gens.push(0);
+                        s.live.push(false);
+                        s.doomed.push(false);
+                        s.kind.push("");
+                        s.name.push("");
+                        s.tags.push(" ");
+                        s.x.push(0.0f);
+                        s.y.push(0.0f);
+                        s.z.push(0.0f);
+                        s.yaw.push(0.0f);
+                        s.parent.push(NO_ENTITY);
+                        s.props.push(json_object());
+                    }
+                    if !s.live.get(slot) {
+                        s.gens.set(slot, id / ID_SPAN);
+                        s.live.set(slot, true);
+                        s.kind.set(slot, json_as_string(&json_get_or_null(&e, "kind"), ""));
+                        s.name.set(slot, json_as_string(&json_get_or_null(&e, "name"), ""));
+                        s.tags.set(slot, json_as_string(&json_get_or_null(&e, "tags"), " "));
+                        s.x.set(slot, json_as_double(&json_get_or_null(&e, "x"), 0.0) as Float);
+                        s.y.set(slot, json_as_double(&json_get_or_null(&e, "y"), 0.0) as Float);
+                        s.z.set(slot, json_as_double(&json_get_or_null(&e, "z"), 0.0) as Float);
+                        s.yaw.set(slot, json_as_double(&json_get_or_null(&e, "yaw"), 0.0) as Float);
+                        s.parent.set(slot, json_as_int(&json_get_or_null(&e, "parent"), NO_ENTITY));
+                        let saved_props = json_get_or_null(&e, "props");
+                        if json_len(&saved_props) >= 0 && json_has(&e, "props") { s.props.set(slot, saved_props); }
+                        s.count = s.count + 1;
+                    }
+                }
+            }
+            None => {}
+        }
+        n = n + 1;
+    }
+    // places never used are free ones; parents that are not in the file are dropped
+    var i = 0;
+    while i < s.gens.length() {
+        if !s.live.get(i) {
+            if s.gens.get(i) == 0 { s.gens.set(i, 1); }
+            s.free_insert(i);
+        } else {
+            let p = s.parent.get(i);
+            if p != NO_ENTITY && !s.alive(p) { s.parent.set(i, NO_ENTITY); }
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+// Writes the stage to a file the safe way (`save_write`: a damaged write never destroys the last good file). Returns whether it worked.
+pub fn stage_save(s: &Stage, path: String, game: String) -> Bool {
+    let doc = stage_to_json(s);
+    return save_write(path, game, 1, &doc, 3);
+}
+
+// Reads a stage written by `stage_save`; None when the file is missing or damaged (and there is no good backup).
+pub fn stage_load(path: String, game: String) -> Option<Stage> {
+    let doc = save_read(path, game);
+    if !doc.ok { return None; }
+    return Some { value: stage_from_json(&doc.data) };
+}
+
+// Creates an entity for every entry of a scene: kind = the entry's prefab, name = its name, place from `x` `y` `z` and `yaw`, and every other setting of the entry kept
+// as a setting of the entity. Gives the new ids in the order of the entries.
+pub fn stage_spawn_scene(s: &mut Stage, sc: &Scene) -> Vec<Int> {
+    var out = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < sc.entities.length() {
+        let entry = sc.entities.get(i);
+        let id = s.spawn(entry.prefab, scene_num(&entry, "x", 0.0f), scene_num(&entry, "y", 0.0f), scene_num(&entry, "z", 0.0f));
+        s.set_name(id, entry.name);
+        s.set_yaw(id, scene_num(&entry, "yaw", 0.0f));
+        let keys = json_keys(&entry.data);
+        var k = 0;
+        while k < keys.length() {
+            let key = keys.get(k);
+            if key != "prefab" && key != "name" && key != "x" && key != "y" && key != "z" && key != "yaw" {
+                json_set(&s.props.get(id % ID_SPAN), key, json_get_or_null(&entry.data, key));
+            }
+            k = k + 1;
+        }
+        out.push(id);
+        i = i + 1;
+    }
+    return out;
+}

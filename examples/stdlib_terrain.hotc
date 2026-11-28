@@ -1,0 +1,92 @@
+// `use terrain;` -- the endless sky of floating islands, the parts that need no window: the generated world, loading columns, contacts, rays, carving and
+// remembering edits. (Building and drawing the meshes needs an OpenGL context: Marshmallow does that.) Every check should print true.
+use noise;
+use terrain;
+
+fn main() {
+    var world = terrain_world_new(1234, 2);
+
+    // the middle of the island in layout square (0, 0): ground there, air high above and far below it
+    let isle = terrain_island_params(1234, 0, 0);
+    let ix = isle.get(0);
+    let iz = isle.get(2);
+    let top = world.surface_y(ix, iz);
+    print("{top > 15.0f && top < 45.0f} {world.sample(ix, top + 5.0f, iz) < 0.0f} {world.sample(ix, top - 1.0f, iz) > 0.0f} {world.get(ix as Int, 63, iz as Int) < 0.0f}");
+    // far from any island, it is all air
+    var air = true;
+    var probe = 0;
+    while probe < 64 {
+        if world.get(5000, probe, 5000) > 0.0f && world.get(5000, probe, 5000) > 3.0f { air = false; }
+        probe = probe + 1;
+    }
+    print("{air}");
+
+    // loading the columns around it changes nothing about the ground
+    let ci = (ix as Int) / 16;
+    let ck = (iz as Int) / 16;
+    world.load_column(ci, ck);
+    world.load_column(ci + 1, ck);
+    let top_loaded = world.surface_y(ix, iz);
+    var diff = top_loaded - top;
+    if diff < 0.0f { diff = 0.0f - diff; }
+    print("{diff < 0.001f} {world.find(ci, ck) >= 0} {world.find(ci + 5, ck) < 0}");
+
+    // a ball resting on the ground is pushed up out of it; one in the air does not touch
+    let low = world.contact(ix, top + 0.2f, iz, 0.5f);
+    let high = world.contact(ix, top + 4.0f, iz, 0.5f);
+    print("{low.hit} {low.ny > 0.7f} {low.depth > 0.0f && low.depth < 1.0f} {!high.hit}");
+
+    // a ray from above straight down meets the ground at its surface
+    let down = world.raycast(ix, top + 6.0f, iz, 0.0f, -1.0f, 0.0f, 20.0f);
+    print("{down.hit} {down.y > top - 0.3f && down.y < top + 0.3f} {down.t > 5.5f && down.t < 6.5f}");
+
+    // no edits yet
+    print("{world.edited_columns().length() == 0}");
+    // carve a hole: the surface there drops, and the edit is listed for exactly the columns it touched
+    world.add_sphere(ix, top, iz, 3.0f, -20.0f);
+    let after = world.surface_y(ix, iz);
+    print("{after < top - 1.0f}");
+    let keys = world.edited_columns();
+    print("{keys.length() >= 1} {keys.contains(terrain_column_key(ci, ck))}");
+    let edits = world.column_edits(terrain_column_key(ci, ck));
+    print("{edits.index.length() > 0 && edits.index.length() < 1000} {edits.index.length() == edits.value.length()}");
+
+    // a fresh world with the saved edits loaded in gets the same hole once its column is loaded
+    var other = terrain_world_new(1234, 2);
+    var e = 0;
+    while e < edits.index.length() {
+        other.load_edit(terrain_column_key(ci, ck), edits.index.get(e), edits.value.get(e));
+        e = e + 1;
+    }
+    other.load_column(ci, ck);
+    other.load_column(ci + 1, ck);
+    var same = other.surface_y(ix, iz) - after;
+    if same < 0.0f { same = 0.0f - same; }
+    print("{same < 0.001f}");
+
+    // a column's edits survive its slot being reused for another column: slots repeat every 2 * radius + 3 = 7 columns
+    world.load_column(ci + 7, ck);
+    print("{world.find(ci, ck) < 0} {world.edited_columns().contains(terrain_column_key(ci, ck))}");
+    world.load_column(ci, ck);
+    var back = world.surface_y(ix, iz) - after;
+    if back < 0.0f { back = 0.0f - back; }
+    print("{back < 0.001f}");
+
+    // forgetting every edit: the ground is as generated again
+    world.reset_edits();
+    world.load_column(ci, ck);
+    world.load_column(ci + 1, ck);
+    var restored = world.surface_y(ix, iz) - top;
+    if restored < 0.0f { restored = 0.0f - restored; }
+    print("{restored < 0.001f} {world.edited_columns().length() == 0}");
+
+    // column keys round-trip, also for negative columns
+    let key = terrain_column_key(-5, 12);
+    print("{terrain_key_ci(key) == -5} {terrain_key_ck(key) == 12}");
+
+    // the same seed gives the same sky; another seed does not
+    let again = terrain_island_params(1234, 3, -2);
+    let same_seed = terrain_island_params(1234, 3, -2);
+    let other_seed = terrain_island_params(99, 3, -2);
+    print("{again.get(0) == same_seed.get(0)} {again.get(0) != other_seed.get(0)}");
+}

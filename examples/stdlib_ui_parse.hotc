@@ -1,0 +1,8 @@
+// `use ui;` -- the number parser the text fields use (the rest of the toolkit needs a window). Every line should print true.
+use ui;
+
+fn main() {
+    print("{ui_parse("12.5", 0.0f) == 12.5f} {ui_parse("-3", 0.0f) == -3.0f} {ui_parse(".25", 0.0f) == 0.25f} {ui_parse("7", 1.0f) == 7.0f}");
+    print("{ui_parse("", 9.0f) == 9.0f} {ui_parse("abc", 9.0f) == 9.0f} {ui_parse("1.2.3", 9.0f) == 9.0f} {ui_parse("-", 9.0f) == 9.0f}");
+    print("{ui_num(12.54f)} {ui_num(-0.26f)}");
+}

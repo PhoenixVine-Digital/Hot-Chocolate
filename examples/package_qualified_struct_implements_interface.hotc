@@ -1,0 +1,42 @@
+// Real, disclosed bug found porting `hotc-mc`'s own UI library to a real Ganache client launch
+// under `driverPackage` -- the FIRST time `impl Trait for Struct` was ever exercised through the
+// INTERACTIVE render/click path (`FontMeasurer implements TextMeasurer`, never triggered by
+// anything compile-time or mod-construction-time, only by a real player opening a screen --
+// exactly the one path this whole session's earlier verification couldn't reach without an
+// attached display). `struct_iface_jvm_name` (`Codegen.hotc`) fell all the way through to the
+// bare, unqualified interface name for a plain, non-`module`-declared, non-extern local
+// interface -- the SAME "missing `default_package` fallback" bug class this project already
+// found three times over (`gen_struct`/`gen_enum`'s own field-descriptor tables, `compile_program`'s
+// static-field loop, `ClassLit`), just in a fourth place: a struct's own real `implements` clause.
+// `TextMeasurer.class` itself was always written under its correct, fully-qualified path (that
+// part already worked) -- but `FontMeasurer.class`'s own `implements` entry named the bare,
+// unqualified "TextMeasurer", which the real JVM can never find there. Silent until the moment
+// something ACTUALLY LOADS `FontMeasurer.class` (a real `NoClassDefFoundError`/
+// `ClassNotFoundException`, not a compile error -- ASM's own `COMPUTE_FRAMES` never checks a
+// class's own `implements` list against anything real).
+//
+// Run with `--package pkg.qual.iface` (see `package_qualified_self_reference.hotc`'s own sibling
+// regression for the general `./gradlew run --args="..."` invocation shape).
+
+interface Describable {
+    fn describe(&self) -> String;
+}
+
+struct Widget {
+    label: String,
+}
+
+impl Describable for Widget {
+    fn describe(&self) -> String {
+        return "widget: " + self.label;
+    }
+}
+
+fn announce(d: &dyn Describable) {
+    print(d.describe());
+}
+
+pub fn main(args: [String]) {
+    let w = Widget { label: "gauge" };
+    announce(&w);
+}

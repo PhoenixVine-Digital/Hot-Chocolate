@@ -1,0 +1,968 @@
+// Graphics -- real geometry: shader compile/link, vertex buffers, draw calls. Opt-in via
+// `use graphics;` (see ARCHITECTURE.md's own "Standard library modules" section and
+// GRAPHICS_IDEAS.md for the full design). Depends on `window` (a GL context has to already
+// exist -- created via `Window::new(...)` -- before any call here means anything).
+//
+// **The one design rule this file exists to follow** (see GRAPHICS_IDEAS.md's own "Why OpenGL
+// first anyway" section): `Shader`/`Mesh` describe WHAT to draw -- source, vertex data, a draw
+// call -- not raw `GL15`/`GL20`/`GL30` calls sprinkled through caller code. The real payoff:
+// swapping the backend to Vulkan later means rewriting what's INSIDE this file, not every call
+// site that asked to draw something.
+//
+// ```
+// use graphics;
+//
+// fn main() {
+//     GLFW::glfwInit();
+//     let window = Window::new(800, 600, "Marshmallow");
+//
+//     let shader = Shader::compile(
+//         "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aColor;\nout vec3 vColor;\nvoid main() { gl_Position = vec4(aPos, 1.0); vColor = aColor; }",
+//         "#version 330 core\nin vec3 vColor;\nout vec4 FragColor;\nvoid main() { FragColor = vec4(vColor, 1.0); }",
+//     );
+//     let triangle = Mesh::from_floats([
+//         // x, y, z,      r, g, b
+//         0.0f, 0.5f, 0.0f,   1.0f, 0.0f, 0.0f,
+//         -0.5f, -0.5f, 0.0f,  0.0f, 1.0f, 0.0f,
+//         0.5f, -0.5f, 0.0f,  0.0f, 0.0f, 1.0f,
+//     ], 3);
+//
+//     while !window.should_close() {
+//         window.clear(0.1f, 0.1f, 0.15f);
+//         shader.use_program();
+//         triangle.draw();
+//         window.present();
+//     }
+//     window.close();
+// }
+// ```
+
+// `java.nio.FloatBuffer` -- what `glBufferData`'s own real overload takes (LWJGL has no
+// convenience overload accepting a bare `[Float]` directly for this one). `BufferUtilsGfx`
+// allocates a real native-backed buffer of the given element count; `.put([Float])` copies real
+// data in, `.flip()` resets its position for reading (the standard NIO buffer write-then-flip
+// idiom every LWJGL upload uses).
+// Real, previously-hit trap: an extern method with NO `&self` parameter is implicitly STATIC
+// (`Parser.hotc`'s own `extern_method`, "no receiver at all -- implicitly static... even
+// without the `static` keyword") -- `put`/`flip` here are genuine INSTANCE methods (`buf.put(
+// ...)`, not `JFloatBufferGfx::put(...)`), so the `&self` below isn't optional decoration, it's
+// what makes `is_static` come out `false` at all. Missing it compiled clean with an EMPTY
+// `--classpath` (the check only ever fires once a real classpath makes `class_exists_reflect`
+// find `java.nio.FloatBuffer` at all -- see `Checker.hotc`'s own header on that), then failed
+// real `--classpath` verification with a genuinely confusing "doesn't match any real overload"
+// error the instant LWJGL's own classpath made the check actually run.
+extern class JFloatBufferGfx = "java.nio.FloatBuffer" {
+    fn put(&self, values: [Float]) -> JFloatBufferGfx;
+    // the first `length` numbers of `values` from `offset`: a bulk copy, far cheaper than a call for each number
+    fn put(&self, values: [Float], offset: Int, length: Int) -> JFloatBufferGfx;
+    fn put(&self, index: Int, value: Float) -> JFloatBufferGfx;
+    fn put(&self, value: Float) -> JFloatBufferGfx;
+    fn position(&self) -> Int;
+    fn clear(&self) -> JFloatBufferGfx;
+    fn flip(&self) -> JFloatBufferGfx;
+}
+
+// `java.nio.IntBuffer` -- same real NIO write-then-flip idiom `JFloatBufferGfx` above already
+// uses, for index data (`Mesh::from_indexed`'s own EBO upload) and, via the single-value `put`
+// overload, packed-pixel texture data (`Texture::load`'s own upload -- see that struct's own
+// header for why one `Int` at a time). Same `&self`-or-implicitly-static trap applies here too --
+// see `JFloatBufferGfx`'s own header.
+extern class JIntBufferGfx = "java.nio.IntBuffer" {
+    fn put(&self, values: [Int]) -> JIntBufferGfx;
+    fn put(&self, value: Int) -> JIntBufferGfx;
+    fn flip(&self) -> JIntBufferGfx;
+}
+
+// Native buffers that are freed by hand the moment the graphics card has copied them (`BufferUtils` buffers wait for the garbage collector, which in a game
+// that makes no garbage may not run for minutes: mesh uploads then pile up outside the heap).
+extern class JBufferGfx = "java.nio.Buffer" {}
+
+extern class MemGfx = "org.lwjgl.system.MemoryUtil" {
+    static fn memAllocFloat(size: Int) -> JFloatBufferGfx;
+    static fn memAllocInt(size: Int) -> JIntBufferGfx;
+    static fn memFree(ptr: JBufferGfx) -> Unit;
+}
+
+extern class BufferUtilsGfx = "org.lwjgl.BufferUtils" {
+    static fn createFloatBuffer(size: Int) -> JFloatBufferGfx;
+    static fn createIntBuffer(size: Int) -> JIntBufferGfx;
+}
+
+extern class GL15 = "org.lwjgl.opengl.GL15" {
+    static GL_ARRAY_BUFFER: Int;
+    static GL_ELEMENT_ARRAY_BUFFER: Int;
+    static GL_STATIC_DRAW: Int;
+    static GL_DYNAMIC_DRAW: Int;
+
+    static fn glGenBuffers() -> Int;
+    static fn glBindBuffer(target: Int, buffer: Int) -> Unit;
+    static fn glBufferData(target: Int, data: JFloatBufferGfx, usage: Int) -> Unit;
+    static fn glBufferData(target: Int, data: JIntBufferGfx, usage: Int) -> Unit;
+}
+
+extern class GL20 = "org.lwjgl.opengl.GL20" {
+    static GL_VERTEX_SHADER: Int;
+    static GL_FRAGMENT_SHADER: Int;
+    static GL_COMPILE_STATUS: Int;
+    static GL_LINK_STATUS: Int;
+
+    static fn glCreateShader(type: Int) -> Int;
+    // Real declared param type is `CharSequence`, not `String` -- reused from `window.hotc`'s
+    // own `JCharSequenceWin` (brought in via this topic's `window` dependency) rather than a
+    // second alias, same real descriptor `glfwCreateWindow`'s own title param needs.
+    static fn glShaderSource(shader: Int, source: JCharSequenceWin) -> Unit;
+    static fn glCompileShader(shader: Int) -> Unit;
+    static fn glGetShaderi(shader: Int, pname: Int) -> Int;
+    static fn glGetShaderInfoLog(shader: Int) -> String;
+    static fn glDeleteShader(shader: Int) -> Unit;
+    static fn glCreateProgram() -> Int;
+    static fn glAttachShader(program: Int, shader: Int) -> Unit;
+    static fn glLinkProgram(program: Int) -> Unit;
+    static fn glGetProgrami(program: Int, pname: Int) -> Int;
+    static fn glGetProgramInfoLog(program: Int) -> String;
+    static fn glUseProgram(program: Int) -> Unit;
+    static fn glVertexAttribPointer(index: Int, size: Int, type: Int, normalized: Bool, stride: Int, pointer: Long) -> Unit;
+    static fn glEnableVertexAttribArray(index: Int) -> Unit;
+    // Real declared param type for `name` is `CharSequence` too -- same `JCharSequenceWin` reuse
+    // as `glShaderSource`, right above.
+    static fn glGetUniformLocation(program: Int, name: JCharSequenceWin) -> Int;
+    static fn glUniformMatrix4fv(location: Int, transpose: Bool, value: JFloatBufferGfx) -> Unit;
+    // Sets an `Int` (or `sampler2D`) uniform -- for a sampler, `value` is a TEXTURE UNIT index
+    // (0 for the only unit this file's own `Texture::bind` ever uses), not a texture id itself.
+    static fn glUniform1i(location: Int, value: Int) -> Unit;
+    static fn glUniform3f(location: Int, v0: Float, v1: Float, v2: Float) -> Unit;
+    static fn glUniform2f(location: Int, v0: Float, v1: Float) -> Unit;
+    static fn glUniform4f(location: Int, v0: Float, v1: Float, v2: Float, v3: Float) -> Unit;
+}
+
+// `glDrawElementsInstanced` (GL 3.1) and `glVertexAttribDivisor` (GL 3.3): per-instance vertex attributes, for drawing many copies of one mesh in
+// a single call.
+extern class GL31 = "org.lwjgl.opengl.GL31" {
+    static fn glDrawElementsInstanced(mode: Int, count: Int, type: Int, indices: Long, primcount: Int) -> Unit;
+}
+
+extern class GL33 = "org.lwjgl.opengl.GL33" {
+    static fn glVertexAttribDivisor(index: Int, divisor: Int) -> Unit;
+}
+
+extern class GL30 = "org.lwjgl.opengl.GL30" {
+    static fn glGenVertexArrays() -> Int;
+    static fn glBindVertexArray(array: Int) -> Unit;
+}
+
+// A second alias over the SAME real `org.lwjgl.opengl.GL11` class `window.hotc`'s own `GL11`
+// binds -- only for `glTexImage2D`, whose real declared param type here (`JIntBufferGfx`) is
+// declared in THIS file, not `window.hotc` (which has no dependency on `graphics` to reach it) --
+// every other texture constant/method that doesn't need that type lives on `window.hotc`'s own
+// `GL11` instead (see that file's own header on this split).
+extern class GL11Tex = "org.lwjgl.opengl.GL11" {
+    static fn glTexImage2D(target: Int, level: Int, internalformat: Int, width: Int, height: Int, border: Int, format: Int, type: Int, pixels: JIntBufferGfx) -> Unit;
+}
+
+// `org.lwjgl.opengl.GL12` -- only for the `GL_BGRA`/`GL_UNSIGNED_INT_8_8_8_8_REV` pair
+// `Texture::load` needs (see that struct's own header for what they're for); nothing else here
+// needs GL12 at all.
+extern class GL12Tex = "org.lwjgl.opengl.GL12" {
+    static GL_BGRA: Int;
+    static GL_UNSIGNED_INT_8_8_8_8_REV: Int;
+}
+
+extern class JFileTex = "java.io.File" {
+    fn new(pathname: String) -> Self;
+}
+
+extern class ImageIOTex = "javax.imageio.ImageIO" {
+    static fn read(file: JFileTex) -> JBufferedImageTex;
+}
+
+extern class JBufferedImageTex = "java.awt.image.BufferedImage" {
+    fn getWidth(&self) -> Int;
+    fn getHeight(&self) -> Int;
+    fn getRGB(&self, x: Int, y: Int) -> Int;
+}
+
+// Compiles and links a real vertex+fragment GLSL program -- `use_program()` right before drawing
+// with it is the only other call a caller needs. Compile/link failures print the REAL GLSL
+// compiler/linker info log (not just "it failed") and leave `program` as whatever `glCreateShader`/
+// `glCreateProgram` returned (0 on total failure, a real-but-broken handle on a partial one) --
+// real, disclosed scope cut: this doesn't throw a real HC exception on failure (there's no
+// dedicated graphics-error type yet), so a caller that ignores the printed log and calls
+// `use_program()`/draws anyway gets whatever the driver does with a broken program (typically:
+// nothing visible, no crash).
+extern class JObjectGfx = "java.lang.Object" {}
+
+extern class JIntegerGfx = "java.lang.Integer" {
+    static fn valueOf(i: Int) -> JIntegerGfx;
+    fn intValue(&self) -> Int;
+}
+
+extern class JHashMapGfx = "java.util.HashMap" {
+    fn new() -> Self;
+    fn get(&self, k: JObjectGfx) -> JObjectGfx;
+    fn put(&self, k: JObjectGfx, v: JObjectGfx) -> JObjectGfx;
+}
+
+// program id -> (uniform name -> location). Asking GL for a uniform's location by name is a native call that converts the string each time;
+// the answer never changes for a linked program, so it is asked once.
+static SHADER_UNIFORM_CACHE: JHashMapGfx = JHashMapGfx::new();
+
+// One 16-float buffer reused by every `set_mat4` (GL reads it during the call and keeps no reference). Render calls are made on the thread that
+// owns the GL context, so a single shared buffer is safe; a fresh direct buffer per call used to be the dominant cost of a draw.
+static MAT4_SCRATCH: JFloatBufferGfx = BufferUtilsGfx::createFloatBuffer(16);
+static MAT4_ARRAY_SCRATCH: JFloatBufferGfx = BufferUtilsGfx::createFloatBuffer(128 * 16);
+
+fn shader_uniform_location(program: Int, name: String) -> Int {
+    let key = JIntegerGfx::valueOf(program) as JObjectGfx;
+    var per = SHADER_UNIFORM_CACHE.get(key) as JHashMapGfx;
+    if per == null {
+        per = JHashMapGfx::new();
+        SHADER_UNIFORM_CACHE.put(key, per as JObjectGfx);
+    }
+    let found = per.get(name as JObjectGfx);
+    if found != null {
+        return (found as JIntegerGfx).intValue();
+    }
+    let loc = GL20::glGetUniformLocation(program, name as JCharSequenceWin);
+    per.put(name as JObjectGfx, JIntegerGfx::valueOf(loc) as JObjectGfx);
+    return loc;
+}
+
+pub struct Shader {
+    program: Int,
+}
+
+impl Shader {
+    static fn compile(vertex_src: String, fragment_src: String) -> Shader {
+        let vs = GL20::glCreateShader(GL20::GL_VERTEX_SHADER);
+        GL20::glShaderSource(vs, vertex_src as JCharSequenceWin);
+        GL20::glCompileShader(vs);
+        if GL20::glGetShaderi(vs, GL20::GL_COMPILE_STATUS) == GL11::GL_FALSE {
+            print("vertex shader compile error: " + GL20::glGetShaderInfoLog(vs));
+        }
+
+        let fs = GL20::glCreateShader(GL20::GL_FRAGMENT_SHADER);
+        GL20::glShaderSource(fs, fragment_src as JCharSequenceWin);
+        GL20::glCompileShader(fs);
+        if GL20::glGetShaderi(fs, GL20::GL_COMPILE_STATUS) == GL11::GL_FALSE {
+            print("fragment shader compile error: " + GL20::glGetShaderInfoLog(fs));
+        }
+
+        let program = GL20::glCreateProgram();
+        GL20::glAttachShader(program, vs);
+        GL20::glAttachShader(program, fs);
+        GL20::glLinkProgram(program);
+        if GL20::glGetProgrami(program, GL20::GL_LINK_STATUS) == GL11::GL_FALSE {
+            print("shader link error: " + GL20::glGetProgramInfoLog(program));
+        }
+        // Real GL convention once linked: the shader objects themselves are no longer needed --
+        // the PROGRAM holds everything a draw call actually uses.
+        GL20::glDeleteShader(vs);
+        GL20::glDeleteShader(fs);
+        return Shader { program: program };
+    }
+
+    fn use_program(&self) {
+        GL20::glUseProgram(self.program);
+    }
+
+    // Uploads `m` to the uniform named `name` (`uniform mat4 <name>;` in the vertex shader --
+    // the standard place a model/view/projection matrix lives). `math.hotc`'s own `Mat4` is
+    // row-major (see that file's own header); `glUniformMatrix4fv`'s `transpose` flag is exactly
+    // the real GL mechanism for feeding row-major data without manually re-ordering it into
+    // column-major first -- passing `true` here, and the SAME `m00, m01, ..., m33` field order
+    // `Mat4` already stores, is what makes this correct with zero extra math. Real, disclosed
+    // Cost: 16 writes into one shared scratch buffer plus a cached uniform lookup -- cheap enough to call tens of thousands of times a frame
+    // (it used to allocate a fresh direct buffer per call, which dominated the cost of drawing many entities).
+    fn set_mat4(&self, name: String, m: &Mat4) {
+        let loc = shader_uniform_location(self.program, name);
+        let buf = MAT4_SCRATCH;
+        buf.put(0, m.m00); buf.put(1, m.m01); buf.put(2, m.m02); buf.put(3, m.m03);
+        buf.put(4, m.m10); buf.put(5, m.m11); buf.put(6, m.m12); buf.put(7, m.m13);
+        buf.put(8, m.m20); buf.put(9, m.m21); buf.put(10, m.m22); buf.put(11, m.m23);
+        buf.put(12, m.m30); buf.put(13, m.m31); buf.put(14, m.m32); buf.put(15, m.m33);
+        GL20::glUniformMatrix4fv(loc, true, buf);
+    }
+
+    // Uploads `count` matrices (up to 128) to an array uniform in ONE call: `mats` holds them one after the other, each as its 16 numbers row by row (m00 m01 m02 m03 m10 ...), and
+    // `name` is the first element ("uJoints[0]"). A call for each matrix of a skeleton, each with a name made and looked up, was most of the cost of a crowd of characters.
+    fn set_mat4_array(&self, name: String, mats: &Vec<Float>, count: Int) {
+        var n = count;
+        if n > 128 { n = 128; }
+        if n * 16 > mats.length() { n = mats.length() / 16; }
+        if n <= 0 { return; }
+        let loc = shader_uniform_location(self.program, name);
+        let buf = MAT4_ARRAY_SCRATCH;
+        buf.clear();
+        buf.put(mats.data, 0, n * 16);
+        buf.flip();
+        GL20::glUniformMatrix4fv(loc, true, buf);
+        buf.clear();
+    }
+
+    // Uploads a plain `Int` uniform -- the general form; also how a `sampler2D` gets told which
+    // texture unit to read from (see `Texture::bind`'s own header).
+    fn set_int(&self, name: String, value: Int) {
+        let loc = shader_uniform_location(self.program, name);
+        GL20::glUniform1i(loc, value);
+    }
+
+    // Uploads a `vec3` uniform -- a light direction/color, a camera/view position, or any other
+    // 3-float constant a shader needs per draw call (not just lighting, though that's the first
+    // real caller).
+    fn set_vec2(&self, name: String, x: Float, y: Float) {
+        let loc = shader_uniform_location(self.program, name);
+        GL20::glUniform2f(loc, x, y);
+    }
+
+    fn set_vec4(&self, name: String, x: Float, y: Float, z: Float, w: Float) {
+        let loc = shader_uniform_location(self.program, name);
+        GL20::glUniform4f(loc, x, y, z, w);
+    }
+
+    fn set_vec3(&self, name: String, v: &Vec3) {
+        let loc = shader_uniform_location(self.program, name);
+        GL20::glUniform3f(loc, v.x, v.y, v.z);
+    }
+}
+
+// Loads a real image file (any format `javax.imageio.ImageIO` supports -- PNG/JPG/etc, no
+// LWJGL/STB dependency needed for this) into a real GL texture. Real, disclosed scope cut: reads
+// one pixel at a time via `BufferedImage.getRGB(x, y)` -- the real bulk overload
+// (`getRGB(x, y, w, h, rgbArray, offset, scansize)`) needs either a pre-sized `[Int]` HC has no
+// way to allocate yet (no dynamic-array-allocation primitive exists) or a `null` array argument
+// this file doesn't rely on either -- fine for a load-once operation, not a hot path.
+//
+// Uploaded via the well-known `GL_BGRA`/`GL_UNSIGNED_INT_8_8_8_8_REV` trick: a Java
+// `TYPE_INT_ARGB` pixel packed into one `Int` (`0xAARRGGBB`), written unmodified into an
+// `IntBuffer`, matches that exact GL format/type pairing byte-for-byte on a little-endian
+// machine -- no manual per-channel unpacking needed on the HC side (which has no bitshift
+// operator to do that with even if it were needed).
+// A picture decoded into pixels, ready for `Texture::from_pixels`: ARGB, row by row from the top left. Making one needs no graphics context, so any thread can.
+@sendable struct ImagePixels {
+    width: Int,
+    height: Int,
+    pixels: [Int],
+}
+
+// The pixels of an image in memory (a `java.awt.image.BufferedImage`).
+pub fn image_pixels(image: JBufferedImageTex) -> ImagePixels {
+    let width = image.getWidth();
+    let height = image.getHeight();
+    var pixels = [0; width * height];
+    var y = 0;
+    while y < height {
+        var x = 0;
+        while x < width {
+            pixels[y * width + x] = image.getRGB(x, y);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return ImagePixels { width: width, height: height, pixels: pixels };
+}
+
+// The pixels of an image file (PNG, JPEG, GIF...), decoded on whatever thread calls it.
+pub fn image_pixels_file(path: String) -> ImagePixels {
+    return image_pixels(ImageIOTex::read(JFileTex::new(path)));
+}
+
+// An empty picture (what a model part without one carries).
+pub fn image_pixels_none() -> ImagePixels {
+    return ImagePixels { width: 0, height: 0, pixels: [0; 0] };
+}
+
+pub struct Texture {
+    id: Int,
+    // the size of the image in pixels
+    width: Int,
+    height: Int,
+}
+
+// The shader that draws lit, textured meshes in the layout of `Mesh::from_indexed_lit` (position, normal, texture coordinate): uniforms `uMVP`, `uModel`,
+// `uTexture` (unit 0), `uLightDir` and `uLightColor` (a directional light; Blinn-Phong with a fixed specular), `uViewPos` (the camera), `uTint` (multiplies the
+// texture colour: with `Texture::white()` it is the colour) and `uAmbient` (the unlit fill, 0.15 by default). Optional, off unless set (the engine shell's
+// `use_shader` sets them): a shadow map (`uShadowMap`, `uLightVP`, `uShadow` its strength) and up to eight point lights (`uLightCount`, `uLightPos[i]` with
+// the reach in w, `uLightCol[i]`).
+// The fragment shader of `lit_shader`, kept apart so the skinned one (`lit_skinned_shader`) shares it exactly.
+pub fn lit_fragment_source() -> String {
+    return "#version 330 core\nin vec3 vNormal;\nin vec3 vWorldPos;\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform vec3 uLightDir;\nuniform vec3 uLightColor;\nuniform vec3 uViewPos;\nuniform vec3 uTint;\nuniform float uAlpha = 1.0;\nuniform sampler2D uNormalMap;\nuniform float uNormalOn = 0.0;\nuniform float uCutoff = 0.5;\nuniform vec3 uAmbient = vec3(0.15);
+uniform vec3 uAmbientSky = vec3(0.15);
+uniform vec3 uAmbientGround = vec3(0.15);
+uniform float uHemi = 0.0;\nuniform sampler2D uShadowMap;\nuniform mat4 uLightVP;\nuniform float uShadow;\nuniform int uLightCount;\nuniform vec4 uLightPos[8];\nuniform vec3 uLightCol[8];\nuniform samplerCube uPointShadow;\nuniform vec3 uPSPos;\nuniform float uPSFar;\nuniform float uPSOn;\nuniform int uPSIdx;\nfloat pointShadowAt(vec3 wp, vec3 N) \{\n    if (uPSOn <= 0.0) return 1.0;\n    vec3 d = wp + N * 0.06 - uPSPos;\n    float dist = length(d);\n    if (dist >= uPSFar) return 1.0;\n    vec3 up = abs(d.y) < 0.9 * dist ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n    vec3 r = normalize(cross(d, up)) * dist * 0.012;\n    vec3 u = normalize(cross(r, d)) * dist * 0.012;\n    float lit = 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d + r + u).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d + r - u).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d - r + u).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d - r - u).r) ? 1.0 : 0.0;\n    return mix(1.0, lit / 5.0, uPSOn);\n}\nfloat shadowAt(vec3 wp, vec3 N) \{\n    if (uShadow <= 0.0) return 1.0;\n    vec4 lp = uLightVP * vec4(wp + N * 0.08, 1.0);\n    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;\n    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;\n    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));\n    float lit = 0.0;\n    for (int y = -1; y <= 1; y++) \{\n        for (int x = -1; x <= 1; x++) \{\n            lit += (p.z - 0.0012 <= texture(uShadowMap, p.xy + vec2(x, y) * texel).r) ? 1.0 : 0.0;\n        \}\n    \}\n    return mix(1.0, lit / 9.0, uShadow);\n\}\nvec3 pointLights(vec3 wp, vec3 N) \{\n    vec3 sum = vec3(0.0);\n    for (int i = 0; i < uLightCount; i++) \{\n        vec3 d = uLightPos[i].xyz - wp;\n        float dist = length(d);\n        float att = clamp(1.0 - dist / uLightPos[i].w, 0.0, 1.0);\n        float vis = 1.0;\n        if (i == uPSIdx) vis = pointShadowAt(wp, N);\n        sum += uLightCol[i] * (att * att * max(dot(N, d / max(dist, 0.0001)), 0.0) * vis);\n    \}\n    return sum;\n\}\nvoid main() \{\n    vec3 N = normalize(vNormal);\n    if (uNormalOn > 0.0) \{\n        vec3 dp1 = dFdx(vWorldPos);\n        vec3 dp2 = dFdy(vWorldPos);\n        vec2 duv1 = dFdx(vUV);\n        vec2 duv2 = dFdy(vUV);\n        vec3 dp2perp = cross(dp2, N);\n        vec3 dp1perp = cross(N, dp1);\n        vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n        vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n        float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));\n        vec3 nm = texture(uNormalMap, vUV).xyz * 2.0 - 1.0;\n        nm.y = -nm.y;
+        nm.xy *= uNormalOn;\n        N = normalize(mat3(T * invmax, B * invmax, N) * nm);\n    }\n    vec3 L = normalize(-uLightDir);\n    float diff = max(dot(N, L), 0.0);\n    vec3 V = normalize(uViewPos - vWorldPos);\n    vec3 H = normalize(L + V);\n    float spec = pow(max(dot(N, H), 0.0), 32.0);\n    vec3 ambient = mix(uAmbient, mix(uAmbientGround, uAmbientSky, N.y * 0.5 + 0.5), uHemi) * uLightColor;\n    float sh = shadowAt(vWorldPos, N);\n    vec3 diffuse = diff * uLightColor * sh + pointLights(vWorldPos, N);\n    vec3 specular = spec * uLightColor * 0.5 * sh;\n    vec4 texColor = texture(uTexture, vUV);\n    if (texColor.a < uCutoff) discard;\n    vec3 lit = (ambient + diffuse) * texColor.rgb * uTint + specular;\n    FragColor = vec4(lit, texColor.a * uAlpha);\n\}\n";
+}
+
+pub fn lit_shader() -> Shader {
+    let shader = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    gl_Position = uMVP * vec4(aPos, 1.0);\n    vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n    vNormal = mat3(uModel) * aNormal;\n    vUV = aUV;\n\}\n", lit_fragment_source());
+    shader.use_program();
+    shader.set_int("uTexture", 0);
+    return shader;
+}
+
+// Like `lit_shader`, for meshes in the layout of `Mesh::from_indexed_lit_ao`, which carry a ninth number per vertex: how much light reaches that corner (1 open,
+// down to about 0.4 in a crease). It darkens the fill light fully and the direct light partly, which is what gives blocks their soft shaded corners.
+// `lit_shader` for skinned meshes (`Mesh::from_indexed_skinned`): up to 96 joint matrices in `uJoints[0]`..`uJoints[95]` bend the mesh; everything else as
+// `lit_shader` (the sun, the shadow map, the point lights).
+pub fn lit_skinned_shader() -> Shader {
+    let shader = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nlayout (location = 3) in vec4 aJoints;\nlayout (location = 4) in vec4 aWeights;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nuniform mat4 uJoints[96];\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    mat4 skin = aWeights.x * uJoints[int(aJoints.x)] + aWeights.y * uJoints[int(aJoints.y)] + aWeights.z * uJoints[int(aJoints.z)] + aWeights.w * uJoints[int(aJoints.w)];\n    vec4 p = skin * vec4(aPos, 1.0);\n    gl_Position = uMVP * p;\n    vWorldPos = (uModel * p).xyz;\n    vNormal = mat3(uModel) * (mat3(skin) * aNormal);\n    vUV = aUV;\n\}\n", lit_fragment_source());
+    shader.use_program();
+    shader.set_int("uTexture", 0);
+    return shader;
+}
+
+pub fn lit_ao_shader() -> Shader {
+    let shader = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nlayout (location = 3) in float aAO;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nout float vAO;\nvoid main() \{\n    gl_Position = uMVP * vec4(aPos, 1.0);\n    vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n    vNormal = mat3(uModel) * aNormal;\n    vUV = aUV;\n    vAO = aAO;\n\}\n", "#version 330 core\nin vec3 vNormal;\nin vec3 vWorldPos;\nin vec2 vUV;\nin float vAO;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform vec3 uLightDir;\nuniform vec3 uLightColor;\nuniform vec3 uViewPos;\nuniform vec3 uTint;\nuniform float uAlpha = 1.0;\nuniform vec3 uAmbient = vec3(0.15);
+uniform vec3 uAmbientSky = vec3(0.15);
+uniform vec3 uAmbientGround = vec3(0.15);
+uniform float uHemi = 0.0;\nuniform sampler2D uShadowMap;\nuniform mat4 uLightVP;\nuniform float uShadow;\nuniform int uLightCount;\nuniform vec4 uLightPos[8];\nuniform vec3 uLightCol[8];\nuniform samplerCube uPointShadow;\nuniform vec3 uPSPos;\nuniform float uPSFar;\nuniform float uPSOn;\nuniform int uPSIdx;\nfloat pointShadowAt(vec3 wp, vec3 N) \{\n    if (uPSOn <= 0.0) return 1.0;\n    vec3 d = wp + N * 0.06 - uPSPos;\n    float dist = length(d);\n    if (dist >= uPSFar) return 1.0;\n    vec3 up = abs(d.y) < 0.9 * dist ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n    vec3 r = normalize(cross(d, up)) * dist * 0.012;\n    vec3 u = normalize(cross(r, d)) * dist * 0.012;\n    float lit = 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d + r + u).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d + r - u).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d - r + u).r) ? 1.0 : 0.0;\n    lit += (dist - 0.1 <= texture(uPointShadow, d - r - u).r) ? 1.0 : 0.0;\n    return mix(1.0, lit / 5.0, uPSOn);\n}\nfloat shadowAt(vec3 wp, vec3 N) \{\n    if (uShadow <= 0.0) return 1.0;\n    vec4 lp = uLightVP * vec4(wp + N * 0.08, 1.0);\n    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;\n    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;\n    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));\n    float lit = 0.0;\n    for (int y = -1; y <= 1; y++) \{\n        for (int x = -1; x <= 1; x++) \{\n            lit += (p.z - 0.0012 <= texture(uShadowMap, p.xy + vec2(x, y) * texel).r) ? 1.0 : 0.0;\n        \}\n    \}\n    return mix(1.0, lit / 9.0, uShadow);\n\}\nvec3 pointLights(vec3 wp, vec3 N) \{\n    vec3 sum = vec3(0.0);\n    for (int i = 0; i < uLightCount; i++) \{\n        vec3 d = uLightPos[i].xyz - wp;\n        float dist = length(d);\n        float att = clamp(1.0 - dist / uLightPos[i].w, 0.0, 1.0);\n        float vis = 1.0;\n        if (i == uPSIdx) vis = pointShadowAt(wp, N);\n        sum += uLightCol[i] * (att * att * max(dot(N, d / max(dist, 0.0001)), 0.0) * vis);\n    \}\n    return sum;\n\}\nvoid main() \{\n    if (uAlpha >= 0.999 && vUV.x >= 0.75 && vUV.x < 0.875 && vUV.y >= 0.75) \{ if ((int(gl_FragCoord.x) + int(gl_FragCoord.y)) % 2 == 0) discard; \}\n    vec3 N = normalize(vNormal);\n    vec3 L = normalize(-uLightDir);\n    float diff = max(dot(N, L), 0.0);\n    vec3 V = normalize(uViewPos - vWorldPos);\n    vec3 H = normalize(L + V);\n    float spec = pow(max(dot(N, H), 0.0), 32.0);\n    vec3 ambient = mix(uAmbient, mix(uAmbientGround, uAmbientSky, N.y * 0.5 + 0.5), uHemi) * uLightColor * vAO;\n    float sh = shadowAt(vWorldPos, N);\n    vec3 diffuse = diff * uLightColor * (0.55 + 0.45 * vAO) * sh + pointLights(vWorldPos, N);\n    vec3 specular = spec * uLightColor * 0.5 * vAO * sh;\n    vec4 texColor = texture(uTexture, vUV);\n    vec3 lit = (ambient + diffuse) * texColor.rgb * uTint + specular;\n    FragColor = vec4(lit, texColor.a * uAlpha);\n\}\n");
+    shader.use_program();
+    shader.set_int("uTexture", 0);
+    return shader;
+}
+
+impl Texture {
+    // A one pixel white texture: with the lit shader, `uTint` then sets the colour of what is drawn.
+    static fn white() -> Texture {
+        var buf = BufferUtilsGfx::createIntBuffer(1);
+        buf = buf.put(-1);
+        buf = buf.flip();
+        let id = GL11::glGenTextures();
+        GL11::glBindTexture(GL11::GL_TEXTURE_2D, id);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MIN_FILTER, GL11::GL_LINEAR);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MAG_FILTER, GL11::GL_LINEAR);
+        GL11Tex::glTexImage2D(GL11::GL_TEXTURE_2D, 0, GL11::GL_RGBA, 1, 1, 0, GL12Tex::GL_BGRA, GL12Tex::GL_UNSIGNED_INT_8_8_8_8_REV, buf);
+        return Texture { id: id, width: 1, height: 1 };
+    }
+
+    static fn load(path: String) -> Texture {
+        let file = JFileTex::new(path);
+        let image = ImageIOTex::read(file);
+        return Texture::from_image(image);
+    }
+
+    // A texture from an image already in memory (a `java.awt.image.BufferedImage`), uploaded the same way `load` does it.
+    static fn from_image(image: JBufferedImageTex) -> Texture {
+        return Texture::from_pixels(&image_pixels(image));
+    }
+
+    // A texture from pixels already decoded (`image_pixels`, `image_pixels_file`): only this part needs the graphics context, so the decoding can be done on
+    // another thread and this called on the one that owns the context.
+    static fn from_pixels(p: &ImagePixels) -> Texture {
+        let width = p.width;
+        let height = p.height;
+        var buf = BufferUtilsGfx::createIntBuffer(width * height);
+        var i = 0;
+        while i < width * height {
+            buf = buf.put(p.pixels[i]);
+            i = i + 1;
+        }
+        buf = buf.flip();
+
+        let id = GL11::glGenTextures();
+        GL11::glBindTexture(GL11::GL_TEXTURE_2D, id);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MIN_FILTER, GL11::GL_LINEAR);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MAG_FILTER, GL11::GL_LINEAR);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_WRAP_S, GL11::GL_REPEAT);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_WRAP_T, GL11::GL_REPEAT);
+        GL11Tex::glTexImage2D(GL11::GL_TEXTURE_2D, 0, GL11::GL_RGBA, width, height, 0, GL12Tex::GL_BGRA, GL12Tex::GL_UNSIGNED_INT_8_8_8_8_REV, buf);
+
+        return Texture { id: id, width: width, height: height };
+    }
+
+    // Switches the texture to nearest-neighbour sampling (hard pixel edges instead of a blur): what pixel-art tiles and block atlases want.
+    fn set_nearest(&self) {
+        GL11::glBindTexture(GL11::GL_TEXTURE_2D, self.id);
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MIN_FILTER, 9728);   // GL_NEAREST
+        GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MAG_FILTER, 9728);
+    }
+
+    // Binds this texture to texture unit 0 -- the only unit this file supports (a real, disclosed
+    // scope cut: multi-texture materials need real unit management this doesn't do yet). Callers
+    // pair this with `shader.set_int("<sampler name>", 0)` once (the unit number never changes
+    // here), then just `bind()` per draw call.
+    fn bind(&self) {
+        GL11::glBindTexture(GL11::GL_TEXTURE_2D, self.id);
+    }
+}
+
+// A real vertex buffer + vertex array, interleaved `(x, y, z, r, g, b)` per vertex -- position
+// (`location = 0`, 3 floats) then color (`location = 1`, 3 floats), the standard "hello
+// triangle" layout matching this file's own doc-comment example above. Real, disclosed scope
+// cut: this ONE fixed layout only -- a general vertex-format description (arbitrary attribute
+// counts/types/offsets) is real, separate design work for whenever a second layout is actually
+// needed, not guessed at now.
+//
+// `index_count` is `0` for a `from_floats`-built mesh (drawn with `glDrawArrays`, every vertex
+// used exactly once, in order) and the real index count for a `from_indexed`-built one (drawn
+// with `glDrawElements`) -- `draw()` branches on it rather than adding a second struct, since
+// every other field (`vao`) and every other method already means the same thing either way.
+pub struct Mesh {
+    vao: Int,
+    vertex_count: Int,
+    index_count: Int,
+    // the buffers behind the VAO (`ebo` is 0 for a mesh without indices), so a mesh can have its contents replaced in place
+    vbo: Int,
+    ebo: Int,
+}
+
+impl Mesh {
+    // `vertices` is a flat `(x, y, z, r, g, b)`-per-vertex array; `vertex_count` is the number
+    // of VERTICES (not floats -- `vertices.length` is always `vertex_count * 6`).
+    static fn from_floats(vertices: [Float], vertex_count: Int) -> Mesh {
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        var buf = BufferUtilsGfx::createFloatBuffer(vertices.length);
+        buf = buf.put(vertices);
+        buf = buf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, buf, GL15::GL_STATIC_DRAW);
+
+        // Stride: 6 floats * 4 bytes = 24 bytes per vertex. Position at byte offset 0, color at
+        // byte offset 12 (3 floats in).
+        GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 24, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 3, GL11::GL_FLOAT, false, 24, 12 as Long);
+        GL20::glEnableVertexAttribArray(1);
+
+        return Mesh { vao: vao, vertex_count: vertex_count, index_count: 0, vbo: vbo, ebo: 0 };
+    }
+
+    // Same interleaved `(x, y, z, r, g, b)` vertex layout as `from_floats`, but `vertices` holds
+    // only the UNIQUE vertices (e.g. a cube's real 8 corners, not 36 duplicated ones) and
+    // `indices` describes which vertices each triangle actually uses -- the standard way to
+    // share vertices between faces instead of duplicating them per-triangle. `indices.length` is
+    // always a multiple of 3 (one triangle per 3 indices), and every value in it must be a valid
+    // index into `vertices` (0 .. vertex-count - 1) -- out-of-range values are a real, disclosed
+    // scope cut: this doesn't validate that, same trust-the-caller stance `from_floats` already
+    // takes on its own `vertex_count` param.
+    static fn from_indexed(vertices: [Float], indices: [Int]) -> Mesh {
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        var vbuf = BufferUtilsGfx::createFloatBuffer(vertices.length);
+        vbuf = vbuf.put(vertices);
+        vbuf = vbuf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, vbuf, GL15::GL_STATIC_DRAW);
+
+        GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 24, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 3, GL11::GL_FLOAT, false, 24, 12 as Long);
+        GL20::glEnableVertexAttribArray(1);
+
+        // Real GL state: an EBO bound while its VAO is bound gets remembered BY that VAO --
+        // re-binding the VAO later (in `draw()`) implicitly re-binds this EBO too, no separate
+        // tracking needed on the HC side.
+        let ebo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ELEMENT_ARRAY_BUFFER, ebo);
+        var ibuf = BufferUtilsGfx::createIntBuffer(indices.length);
+        ibuf = ibuf.put(indices);
+        ibuf = ibuf.flip();
+        GL15::glBufferData(GL15::GL_ELEMENT_ARRAY_BUFFER, ibuf, GL15::GL_STATIC_DRAW);
+
+        return Mesh { vao: vao, vertex_count: 0, index_count: indices.length, vbo: vbo, ebo: ebo };
+    }
+
+    // A SECOND fixed layout, for textured meshes: interleaved `(x, y, z, u, v)` per vertex --
+    // position (`location = 0`, 3 floats) then texture coordinate (`location = 1`, 2 floats), no
+    // per-vertex color (the bound `Texture` supplies color now). Real, disclosed scope cut: same
+    // "one fixed layout, no general vertex-format description yet" stance `from_floats`/
+    // `from_indexed` already take -- this is a second FIXED shape for the textured case, not a
+    // step toward arbitrary layouts.
+    static fn from_indexed_textured(vertices: [Float], indices: [Int]) -> Mesh {
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        var vbuf = BufferUtilsGfx::createFloatBuffer(vertices.length);
+        vbuf = vbuf.put(vertices);
+        vbuf = vbuf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, vbuf, GL15::GL_STATIC_DRAW);
+
+        // Stride: 5 floats * 4 bytes = 20 bytes per vertex. Position at byte offset 0, UV at
+        // byte offset 12 (3 floats in).
+        GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 20, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 2, GL11::GL_FLOAT, false, 20, 12 as Long);
+        GL20::glEnableVertexAttribArray(1);
+
+        let ebo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ELEMENT_ARRAY_BUFFER, ebo);
+        var ibuf = BufferUtilsGfx::createIntBuffer(indices.length);
+        ibuf = ibuf.put(indices);
+        ibuf = ibuf.flip();
+        GL15::glBufferData(GL15::GL_ELEMENT_ARRAY_BUFFER, ibuf, GL15::GL_STATIC_DRAW);
+
+        return Mesh { vao: vao, vertex_count: 0, index_count: indices.length, vbo: vbo, ebo: ebo };
+    }
+
+    // A THIRD fixed layout, for lit + textured meshes: interleaved `(x, y, z, nx, ny, nz, u, v)`
+    // per vertex -- position (`location = 0`, 3 floats), normal (`location = 1`, 3 floats), then
+    // texture coordinate (`location = 2`, 2 floats). Real, disclosed scope cut: same "one fixed
+    // layout, no general vertex-format description yet" stance every other `Mesh::from_*`
+    // constructor already takes -- a real caller needing lighting WITHOUT a texture, or a texture
+    // WITHOUT lighting, still uses `from_indexed_textured`/`from_indexed` directly; this is a
+    // third fixed shape for the "both" case, not a step toward arbitrary layouts.
+    // A cube one unit on each side, centred on the origin, in the lit + textured layout (each face with its own normal and the whole texture): scale and move it
+    // with the model matrix to draw boxes.
+    static fn unit_cube_lit() -> Mesh {
+        return Mesh::from_indexed_lit([
+            -0.5f, -0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   0.0f, 0.0f,
+             0.5f, -0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   1.0f, 0.0f,
+             0.5f,  0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   1.0f, 1.0f,
+            -0.5f,  0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   0.0f, 1.0f,
+            -0.5f, -0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   0.0f, 0.0f,
+             0.5f, -0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   1.0f, 0.0f,
+             0.5f,  0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   1.0f, 1.0f,
+            -0.5f,  0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   0.0f, 1.0f,
+            -0.5f, -0.5f, -0.5f,  -1.0f,  0.0f,  0.0f,   0.0f, 0.0f,
+            -0.5f, -0.5f,  0.5f,  -1.0f,  0.0f,  0.0f,   1.0f, 0.0f,
+            -0.5f,  0.5f,  0.5f,  -1.0f,  0.0f,  0.0f,   1.0f, 1.0f,
+            -0.5f,  0.5f, -0.5f,  -1.0f,  0.0f,  0.0f,   0.0f, 1.0f,
+             0.5f, -0.5f,  0.5f,   1.0f,  0.0f,  0.0f,   0.0f, 0.0f,
+             0.5f, -0.5f, -0.5f,   1.0f,  0.0f,  0.0f,   1.0f, 0.0f,
+             0.5f,  0.5f, -0.5f,   1.0f,  0.0f,  0.0f,   1.0f, 1.0f,
+             0.5f,  0.5f,  0.5f,   1.0f,  0.0f,  0.0f,   0.0f, 1.0f,
+            -0.5f,  0.5f, -0.5f,   0.0f,  1.0f,  0.0f,   0.0f, 0.0f,
+             0.5f,  0.5f, -0.5f,   0.0f,  1.0f,  0.0f,   1.0f, 0.0f,
+             0.5f,  0.5f,  0.5f,   0.0f,  1.0f,  0.0f,   1.0f, 1.0f,
+            -0.5f,  0.5f,  0.5f,   0.0f,  1.0f,  0.0f,   0.0f, 1.0f,
+            -0.5f, -0.5f,  0.5f,   0.0f, -1.0f,  0.0f,   0.0f, 0.0f,
+             0.5f, -0.5f,  0.5f,   0.0f, -1.0f,  0.0f,   1.0f, 0.0f,
+             0.5f, -0.5f, -0.5f,   0.0f, -1.0f,  0.0f,   1.0f, 1.0f,
+            -0.5f, -0.5f, -0.5f,   0.0f, -1.0f,  0.0f,   0.0f, 1.0f,
+        ], [
+             0,  1,  2,   2,  3,  0,
+             4,  5,  6,   6,  7,  4,
+             8,  9, 10,  10, 11,  8,
+            12, 13, 14,  14, 15, 12,
+            16, 17, 18,  18, 19, 16,
+            20, 21, 22,  22, 23, 20,
+        ]);
+    }
+
+    static fn from_indexed_lit(vertices: [Float], indices: [Int]) -> Mesh {
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        var vbuf = BufferUtilsGfx::createFloatBuffer(vertices.length);
+        vbuf = vbuf.put(vertices);
+        vbuf = vbuf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, vbuf, GL15::GL_STATIC_DRAW);
+
+        // Stride: 8 floats * 4 bytes = 32 bytes per vertex. Position at byte offset 0, normal at
+        // byte offset 12 (3 floats in), UV at byte offset 24 (6 floats in).
+        GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 32, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 3, GL11::GL_FLOAT, false, 32, 12 as Long);
+        GL20::glEnableVertexAttribArray(1);
+        GL20::glVertexAttribPointer(2, 2, GL11::GL_FLOAT, false, 32, 24 as Long);
+        GL20::glEnableVertexAttribArray(2);
+
+        let ebo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ELEMENT_ARRAY_BUFFER, ebo);
+        var ibuf = BufferUtilsGfx::createIntBuffer(indices.length);
+        ibuf = ibuf.put(indices);
+        ibuf = ibuf.flip();
+        GL15::glBufferData(GL15::GL_ELEMENT_ARRAY_BUFFER, ibuf, GL15::GL_STATIC_DRAW);
+
+        return Mesh { vao: vao, vertex_count: 0, index_count: indices.length, vbo: vbo, ebo: ebo };
+    }
+
+    // Replaces the contents of a mesh made by `from_indexed_lit` (same layout) with new vertices and indices, reusing its GPU buffers: what a mesh that
+    // changes often (terrain being carved) wants, instead of making a new mesh, and leaking the old one, every time.
+    fn update_indexed_lit(&mut self, vertices: [Float], indices: [Int]) {
+        GL30::glBindVertexArray(self.vao);
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, self.vbo);
+        var vbuf = MemGfx::memAllocFloat(vertices.length);
+        vbuf = vbuf.put(vertices);
+        vbuf = vbuf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, vbuf, GL15::GL_DYNAMIC_DRAW);
+        MemGfx::memFree(vbuf as JBufferGfx);
+        GL15::glBindBuffer(GL15::GL_ELEMENT_ARRAY_BUFFER, self.ebo);
+        var ibuf = MemGfx::memAllocInt(indices.length);
+        ibuf = ibuf.put(indices);
+        ibuf = ibuf.flip();
+        GL15::glBufferData(GL15::GL_ELEMENT_ARRAY_BUFFER, ibuf, GL15::GL_DYNAMIC_DRAW);
+        MemGfx::memFree(ibuf as JBufferGfx);
+        self.index_count = indices.length;
+    }
+
+    // The layout of `from_indexed_lit` with eight more numbers per vertex for a skinned mesh (16 floats, 64 bytes): the four joints that move it (as numbers) and
+    // their four weights, for `lit_skinned_shader`.
+    static fn from_indexed_skinned(vertices: [Float], indices: [Int]) -> Mesh {
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        var vbuf = MemGfx::memAllocFloat(vertices.length);
+        vbuf = vbuf.put(vertices);
+        vbuf = vbuf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, vbuf, GL15::GL_STATIC_DRAW);
+        MemGfx::memFree(vbuf as JBufferGfx);
+        GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 64, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 3, GL11::GL_FLOAT, false, 64, 12 as Long);
+        GL20::glEnableVertexAttribArray(1);
+        GL20::glVertexAttribPointer(2, 2, GL11::GL_FLOAT, false, 64, 24 as Long);
+        GL20::glEnableVertexAttribArray(2);
+        GL20::glVertexAttribPointer(3, 4, GL11::GL_FLOAT, false, 64, 32 as Long);
+        GL20::glEnableVertexAttribArray(3);
+        GL20::glVertexAttribPointer(4, 4, GL11::GL_FLOAT, false, 64, 48 as Long);
+        GL20::glEnableVertexAttribArray(4);
+        let ebo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ELEMENT_ARRAY_BUFFER, ebo);
+        var ibuf = MemGfx::memAllocInt(indices.length);
+        ibuf = ibuf.put(indices);
+        ibuf = ibuf.flip();
+        GL15::glBufferData(GL15::GL_ELEMENT_ARRAY_BUFFER, ibuf, GL15::GL_STATIC_DRAW);
+        MemGfx::memFree(ibuf as JBufferGfx);
+        return Mesh { vao: vao, vertex_count: 0, index_count: indices.length, vbo: vbo, ebo: ebo };
+    }
+
+    // The layout of `from_indexed_lit` with one more number per vertex, `ao` (3 floats position, 3 normal, 2 texture coordinate, 1 ao: 9 floats, 36 bytes): the
+    // brightness of that corner from 0 to 1, for `lit_ao_shader`. `update_indexed_lit` refills such a mesh too.
+    static fn from_indexed_lit_ao(vertices: [Float], indices: [Int]) -> Mesh {
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        var vbuf = MemGfx::memAllocFloat(vertices.length);
+        vbuf = vbuf.put(vertices);
+        vbuf = vbuf.flip();
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, vbuf, GL15::GL_STATIC_DRAW);
+        MemGfx::memFree(vbuf as JBufferGfx);
+
+        GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 36, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 3, GL11::GL_FLOAT, false, 36, 12 as Long);
+        GL20::glEnableVertexAttribArray(1);
+        GL20::glVertexAttribPointer(2, 2, GL11::GL_FLOAT, false, 36, 24 as Long);
+        GL20::glEnableVertexAttribArray(2);
+        GL20::glVertexAttribPointer(3, 1, GL11::GL_FLOAT, false, 36, 32 as Long);
+        GL20::glEnableVertexAttribArray(3);
+
+        let ebo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ELEMENT_ARRAY_BUFFER, ebo);
+        var ibuf = MemGfx::memAllocInt(indices.length);
+        ibuf = ibuf.put(indices);
+        ibuf = ibuf.flip();
+        GL15::glBufferData(GL15::GL_ELEMENT_ARRAY_BUFFER, ibuf, GL15::GL_STATIC_DRAW);
+        MemGfx::memFree(ibuf as JBufferGfx);
+
+        return Mesh { vao: vao, vertex_count: 0, index_count: indices.length, vbo: vbo, ebo: ebo };
+    }
+
+    fn draw(&self) {
+        GL30::glBindVertexArray(self.vao);
+        if self.index_count > 0 {
+            GL11::glDrawElements(GL11::GL_TRIANGLES, self.index_count, GL11::GL_UNSIGNED_INT, 0 as Long);
+        } else {
+            GL11::glDrawArrays(GL11::GL_TRIANGLES, 0, self.vertex_count);
+        }
+    }
+
+    // Feeds this mesh one `mat4` per instance from `instances`, as the four vertex attributes `first_attrib` .. `first_attrib + 3` (a shader reads
+    // them as `layout (location = N) in mat4 aModel;`, with N = `first_attrib`). Call once after building the mesh.
+    fn attach_instances(&self, instances: &InstanceBuffer, first_attrib: Int) {
+        GL30::glBindVertexArray(self.vao);
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, instances.vbo);
+        var column = 0;
+        while column < 4 {
+            let attrib = first_attrib + column;
+            GL20::glVertexAttribPointer(attrib, 4, GL11::GL_FLOAT, false, 64, (column * 16) as Long);
+            GL20::glEnableVertexAttribArray(attrib);
+            GL33::glVertexAttribDivisor(attrib, 1);
+            column = column + 1;
+        }
+    }
+
+    // Draws `count` copies in one call (indexed meshes only), each reading its own matrix from the attached `InstanceBuffer`.
+    fn draw_instanced(&self, count: Int) {
+        if count <= 0 { return; }
+        GL30::glBindVertexArray(self.vao);
+        GL31::glDrawElementsInstanced(GL11::GL_TRIANGLES, self.index_count, GL11::GL_UNSIGNED_INT, 0 as Long, count);
+    }
+}
+
+// A frame's worth of per-instance transforms: collect them with `add`, send them with `upload`, draw them with `Mesh::draw_instanced`.
+//
+//     let instances = InstanceBuffer::new(10000);
+//     cube.attach_instances(&instances, 3);            // once
+//     ...each frame:
+//     instances.clear();
+//     (for each thing to draw)  instances.add(&model);
+//     let n = instances.upload();
+//     cube.draw_instanced(n);
+//
+// The buffer holds a fixed number of matrices (`add` ignores the ones past it). `add` writes the matrix column by column, which is the order a
+// GLSL `mat4` attribute wants -- the attribute needs NO transpose, unlike a `uniform mat4` set through `Shader::set_mat4`. One shared CPU-side
+// buffer, so use it from the thread that owns the GL context.
+pub struct InstanceBuffer {
+    vbo: Int,
+    capacity: Int,
+    data: JFloatBufferGfx,
+}
+
+impl InstanceBuffer {
+    static fn new(capacity: Int) -> InstanceBuffer {
+        let vbo = GL15::glGenBuffers();
+        return InstanceBuffer { vbo: vbo, capacity: capacity, data: BufferUtilsGfx::createFloatBuffer(capacity * 16) };
+    }
+
+    // Starts a new frame: forgets everything added so far.
+    fn clear(&self) {
+        self.data.clear();
+    }
+
+    // How many matrices have been added since the last `clear`.
+    fn count(&self) -> Int {
+        return self.data.position() / 16;
+    }
+
+    fn add(&self, m: &Mat4) {
+        if self.data.position() + 16 > self.capacity * 16 { return; }
+        let buf = self.data;
+        buf.put(m.m00); buf.put(m.m10); buf.put(m.m20); buf.put(m.m30);
+        buf.put(m.m01); buf.put(m.m11); buf.put(m.m21); buf.put(m.m31);
+        buf.put(m.m02); buf.put(m.m12); buf.put(m.m22); buf.put(m.m32);
+        buf.put(m.m03); buf.put(m.m13); buf.put(m.m23); buf.put(m.m33);
+    }
+
+    // Adds the matrix "turn by `angle` radians around the Y axis, then move to (x, y, z)" without building any `Mat4` -- the same result as
+    // `Mat4::translation(x, y, z).multiply(&Mat4::rotation_y(angle))`, written straight into the buffer. For the common case of many things
+    // that only move and spin, this is most of the per-instance cost saved.
+    fn add_rotated_y(&self, x: Float, y: Float, z: Float, angle: Float) {
+        if self.data.position() + 16 > self.capacity * 16 { return; }
+        let c = Math::cos(angle as Double) as Float;
+        let s = Math::sin(angle as Double) as Float;
+        let buf = self.data;
+        // column by column: (c, 0, -s, 0) (0, 1, 0, 0) (s, 0, c, 0) (x, y, z, 1)
+        buf.put(c); buf.put(0.0f); buf.put(0.0f - s); buf.put(0.0f);
+        buf.put(0.0f); buf.put(1.0f); buf.put(0.0f); buf.put(0.0f);
+        buf.put(s); buf.put(0.0f); buf.put(c); buf.put(0.0f);
+        buf.put(x); buf.put(y); buf.put(z); buf.put(1.0f);
+    }
+
+    // Like `add_rotated_y`, with the shape made `scale` times as big first (about its own centre): scale, then turn around Y, then move.
+    fn add_scaled_rotated_y(&self, x: Float, y: Float, z: Float, angle: Float, scale: Float) {
+        if self.data.position() + 16 > self.capacity * 16 { return; }
+        let c = Math::cos(angle as Double) as Float * scale;
+        let s = Math::sin(angle as Double) as Float * scale;
+        let buf = self.data;
+        buf.put(c); buf.put(0.0f); buf.put(0.0f - s); buf.put(0.0f);
+        buf.put(0.0f); buf.put(scale); buf.put(0.0f); buf.put(0.0f);
+        buf.put(s); buf.put(0.0f); buf.put(c); buf.put(0.0f);
+        buf.put(x); buf.put(y); buf.put(z); buf.put(1.0f);
+    }
+
+    // Sends the added matrices to the GPU and returns how many there are; the CPU side is ready for the next `clear` + `add` round.
+    fn upload(&self) -> Int {
+        let n = self.data.position() / 16;
+        self.data.flip();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, self.vbo);
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, self.data, GL15::GL_DYNAMIC_DRAW);
+        self.data.clear();
+        return n;
+    }
+}
+
+// A real resource cache -- loads each texture path AT MOST ONCE per `TextureCache` instance,
+// returning the already-loaded `Texture` (the same GL handle, shared) on every repeat request
+// instead of re-decoding the image file and re-uploading a new GL texture every time a caller
+// asks for the same path (e.g. the same tile/sprite texture requested once per entity that uses
+// it, instead of once ever). Backed by a real `HashMap<Texture>` (switched 2026-09-16 from the
+// original two-parallel-`Vec`-with-linear-scan design, once `HashMap<V>` existed in `collections.
+// hotc`) -- real O(1)-average lookup instead of an O(n) scan per `get_or_load` call, which matters
+// once a scene's asset list grows past a handful of distinct paths. `HashMap<V>`'s own constructor
+// needs a real first key/value up front (see `collections.hotc`'s own header for why there's no
+// bare `HashMap::new()`), which this cache doesn't have at construction time -- so the map itself
+// starts as `None` and is built on the FIRST real `get_or_load` call, once an actual path/`Texture`
+// exists to seed it with.
+pub struct TextureCache {
+    cache: Option<HashMap<Texture>>,
+}
+
+impl TextureCache {
+    static fn new() -> TextureCache {
+        return TextureCache { cache: None };
+    }
+
+    fn get_or_load(&mut self, path: String) -> Texture {
+        match self.cache {
+            Some { value: m } => {
+                match m.get(path) {
+                    Some { value: tex } => {
+                        return tex;
+                    }
+                    None => {
+                        let tex = Texture::load(path);
+                        m.register(path, tex);
+                        return tex;
+                    }
+                }
+            }
+            None => {
+                let tex = Texture::load(path);
+                self.cache = Some { value: hash_map_new(path, tex) };
+                return tex;
+            }
+        }
+    }
+}
+
+// `java.lang.System.nanoTime()` under a dedicated alias -- same "one real binding, not a raw
+// `System` alias floating around for anything else" scope this file already keeps everything
+// else to.
+extern class SystemClockGfx = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+// Real per-frame timing: frame-rate-independent delta time (seconds) and a running FPS estimate,
+// refreshed once per second of real time (not every single frame -- an FPS number that changes
+// every frame is too noisy to read). Call `tick()` exactly once per frame, anywhere consistent
+// (right after `window.present()` or right before `window.clear()` both work, as long as it's
+// once).
+pub struct FrameTimer {
+    last_ns: Long,
+    delta_seconds: Float,
+    fps: Float,
+    frame_count: Int,
+    fps_accum_seconds: Float,
+}
+
+impl FrameTimer {
+    static fn new() -> FrameTimer {
+        return FrameTimer {
+            last_ns: SystemClockGfx::nanoTime(),
+            delta_seconds: 0.0f,
+            fps: 0.0f,
+            frame_count: 0,
+            fps_accum_seconds: 0.0f,
+        };
+    }
+
+    // Updates `delta_seconds`/`fps` and returns the new delta -- callers that only care about one
+    // of the two can ignore the return value and read `.delta_seconds`/`.fps` directly instead.
+    fn tick(&mut self) -> Float {
+        let now = SystemClockGfx::nanoTime();
+        let elapsed_ns = now - self.last_ns;
+        self.last_ns = now;
+        self.delta_seconds = (elapsed_ns as Float) / 1000000000.0f;
+        self.frame_count = self.frame_count + 1;
+        self.fps_accum_seconds = self.fps_accum_seconds + self.delta_seconds;
+        if self.fps_accum_seconds >= 1.0f {
+            self.fps = (self.frame_count as Float) / self.fps_accum_seconds;
+            self.frame_count = 0;
+            self.fps_accum_seconds = 0.0f;
+        }
+        return self.delta_seconds;
+    }
+}

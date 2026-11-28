@@ -1,0 +1,287 @@
+// Frame timing -- `use frametime;`. See stdlib/README.md. Depends on `vec`.
+//
+// `FrameStats` keeps the last N frames and answers the questions a bare average fps hides: how long frames take on average, at the
+// worst 1% and at the single worst, how much of a frame is your own work as opposed to waiting for the display, how many frames were
+// hitches, and how long each named part of the frame (input, ecs, draw, ...) takes.
+//
+//     var stats = FrameStats::new(240);
+//     while !window.should_close() {
+//         stats.begin_frame();
+//         stats.begin("input");   ...   stats.end("input");
+//         stats.begin("ecs");     world.run_all();   stats.end("ecs");
+//         window.present();
+//         stats.end_frame();
+//         if stats.frames_since_report() >= 120 { print(stats.report()); stats.mark_reported(); }
+//     }
+//
+// Two times per frame are tracked. The PERIOD is the time from one `begin_frame` to the next: what the player sees as the frame rate, and
+// with vsync it includes waiting for the display. The WORK is the time from `begin_frame` to `end_frame`: your own code plus the swap. A
+// period far above the work means the program is waiting, not computing.
+//
+// A HITCH is a frame whose period is more than twice the average of the window and at least 20 ms (so a steady 5 ms frame going to 11 ms is
+// not counted). Section times are smoothed: each is an exponential moving average over frames, so one slow frame nudges it instead of
+// swamping it. All times are milliseconds.
+
+extern class __FtClock = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+pub struct FrameStats {
+    cap: Int,
+    periods: Vec<Float>,
+    works: Vec<Float>,
+    next: Int,
+    work_next: Int,
+    count: Int,
+    total_frames: Int,
+    since_report: Int,
+    hitches: Int,
+    pending_hitch_ms: Float,
+    last_begin_ns: Long,
+    work_begin_ns: Long,
+    names: Vec<String>,
+    started_ns: Vec<Long>,
+    frame_ms: Vec<Float>,
+    smoothed_ms: Vec<Float>,
+}
+
+impl FrameStats {
+    // Keeps the last `window_frames` frames (at least 2).
+    static fn new(window_frames: Int) -> FrameStats {
+        var cap = window_frames;
+        if cap < 2 { cap = 2; }
+        return FrameStats {
+            cap: cap,
+            periods: Vec<Float> { data: [], len: 0 },
+            works: Vec<Float> { data: [], len: 0 },
+            next: 0,
+            work_next: 0,
+            count: 0,
+            total_frames: 0,
+            since_report: 0,
+            hitches: 0,
+            pending_hitch_ms: 0.0f,
+            last_begin_ns: 0L,
+            work_begin_ns: 0L,
+            names: Vec<String> { data: [], len: 0 },
+            started_ns: Vec<Long> { data: [], len: 0 },
+            frame_ms: Vec<Float> { data: [], len: 0 },
+            smoothed_ms: Vec<Float> { data: [], len: 0 },
+        };
+    }
+
+    // Call once at the top of every frame.
+    fn begin_frame(&mut self) {
+        let now = __FtClock::nanoTime();
+        if self.last_begin_ns != 0L {
+            let period = ((now - self.last_begin_ns) as Float) / 1000000.0f;
+            self.record_period(period);
+        }
+        self.last_begin_ns = now;
+        self.work_begin_ns = now;
+        var i = 0;
+        while i < self.frame_ms.length() {
+            self.frame_ms.set(i, 0.0f);
+            i = i + 1;
+        }
+    }
+
+    // Call once at the end of every frame, after presenting.
+    fn end_frame(&mut self) {
+        let now = __FtClock::nanoTime();
+        let work = ((now - self.work_begin_ns) as Float) / 1000000.0f;
+        if self.works.length() < self.cap {
+            self.works.push(work);
+        } else {
+            self.works.set(self.work_next, work);
+        }
+        self.work_next = (self.work_next + 1) % self.cap;
+        var i = 0;
+        while i < self.frame_ms.length() {
+            let blended = self.smoothed_ms.get(i) * 0.9f + self.frame_ms.get(i) * 0.1f;
+            self.smoothed_ms.set(i, blended);
+            i = i + 1;
+        }
+    }
+
+    fn record_period(&mut self, period: Float) {
+        let avg_before = self.avg_ms();
+        if self.count >= 10 && period > avg_before * 2.0f && period >= 20.0f {
+            self.hitches = self.hitches + 1;
+            self.pending_hitch_ms = period;
+        }
+        if self.periods.length() < self.cap {
+            self.periods.push(period);
+        } else {
+            self.periods.set(self.next, period);
+        }
+        self.next = (self.next + 1) % self.cap;
+        if self.count < self.cap { self.count = self.count + 1; }
+        self.total_frames = self.total_frames + 1;
+        self.since_report = self.since_report + 1;
+    }
+
+    fn section_index(&mut self, name: String) -> Int {
+        var i = 0;
+        while i < self.names.length() {
+            if self.names.get(i) == name { return i; }
+            i = i + 1;
+        }
+        self.names.push(name);
+        self.started_ns.push(0L);
+        self.frame_ms.push(0.0f);
+        self.smoothed_ms.push(0.0f);
+        return self.names.length() - 1;
+    }
+
+    // Starts timing the section `name` (made on first use). A section can be begun and ended several times in a frame; the times add up.
+    fn begin(&mut self, name: String) {
+        let i = self.section_index(name);
+        self.started_ns.set(i, __FtClock::nanoTime());
+    }
+
+    fn end(&mut self, name: String) {
+        let i = self.section_index(name);
+        let ms = ((__FtClock::nanoTime() - self.started_ns.get(i)) as Float) / 1000000.0f;
+        self.frame_ms.set(i, self.frame_ms.get(i) + ms);
+    }
+
+    // --- reading ---
+
+    // Average frame period over the window, in ms (0 before two frames have started).
+    fn avg_ms(&self) -> Float {
+        if self.periods.length() == 0 { return 0.0f; }
+        var sum = 0.0f;
+        var i = 0;
+        while i < self.periods.length() {
+            sum = sum + self.periods.get(i);
+            i = i + 1;
+        }
+        return sum / (self.periods.length() as Float);
+    }
+
+    fn fps(&self) -> Float {
+        let avg = self.avg_ms();
+        if avg <= 0.0f { return 0.0f; }
+        return 1000.0f / avg;
+    }
+
+    fn min_ms(&self) -> Float {
+        if self.periods.length() == 0 { return 0.0f; }
+        var best = self.periods.get(0);
+        var i = 1;
+        while i < self.periods.length() {
+            if self.periods.get(i) < best { best = self.periods.get(i); }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    fn max_ms(&self) -> Float {
+        if self.periods.length() == 0 { return 0.0f; }
+        var worst = self.periods.get(0);
+        var i = 1;
+        while i < self.periods.length() {
+            if self.periods.get(i) > worst { worst = self.periods.get(i); }
+            i = i + 1;
+        }
+        return worst;
+    }
+
+    // The frame period that `fraction` of the window's frames are at or under (0.99 is the slowest-1% boundary).
+    fn percentile_ms(&self, fraction: Float) -> Float {
+        let n = self.periods.length();
+        if n == 0 { return 0.0f; }
+        let sorted = ft_sorted(&self.periods);
+        var f = fraction;
+        if f < 0.0f { f = 0.0f; }
+        if f > 1.0f { f = 1.0f; }
+        let at = ((f * ((n - 1) as Float)) + 0.5f) as Int;
+        return sorted.get(at);
+    }
+
+    // Average time from `begin_frame` to `end_frame`, in ms: your own work, without the wait for the display.
+    fn work_ms(&self) -> Float {
+        if self.works.length() == 0 { return 0.0f; }
+        var sum = 0.0f;
+        var i = 0;
+        while i < self.works.length() {
+            sum = sum + self.works.get(i);
+            i = i + 1;
+        }
+        return sum / (self.works.length() as Float);
+    }
+
+    fn hitch_count(&self) -> Int {
+        return self.hitches;
+    }
+
+    // The period (ms) of a hitch that happened since the last call, or 0 when there was none: call it each frame to log hitches as they
+    // happen, next to whatever else (garbage collections, loading) you want to line them up with.
+    fn take_hitch(&mut self) -> Float {
+        let ms = self.pending_hitch_ms;
+        self.pending_hitch_ms = 0.0f;
+        return ms;
+    }
+
+    // Smoothed time of the section `name` in ms (0 for a section never timed).
+    fn section_ms(&self, name: String) -> Float {
+        var i = 0;
+        while i < self.names.length() {
+            if self.names.get(i) == name { return self.smoothed_ms.get(i); }
+            i = i + 1;
+        }
+        return 0.0f;
+    }
+
+    fn frames_since_report(&self) -> Int {
+        return self.since_report;
+    }
+
+    fn mark_reported(&mut self) {
+        self.since_report = 0;
+    }
+
+    // One line: `16.7 ms (59.9 fps)  1% 21.0  worst 31.2  work 4.1  hitches 2 | input 0.1  ecs 3.1  draw 0.9`
+    fn report(&self) -> String {
+        var out = ft_fmt1(self.avg_ms()) + " ms (" + ft_fmt1(self.fps()) + " fps)  1% " + ft_fmt1(self.percentile_ms(0.99f)) + "  worst " + ft_fmt1(self.max_ms());
+        out = out + "  work " + ft_fmt1(self.work_ms()) + "  hitches {self.hitches}";
+        var i = 0;
+        while i < self.names.length() {
+            if i == 0 { out = out + " |"; }
+            out = out + " " + self.names.get(i) + " " + ft_fmt1(self.smoothed_ms.get(i)) + " ";
+            i = i + 1;
+        }
+        return out;
+    }
+}
+
+// `x` with one decimal place (`16.7`); not for huge values.
+pub fn ft_fmt1(x: Float) -> String {
+    var v = x;
+    var sign = "";
+    if v < 0.0f {
+        sign = "-";
+        v = 0.0f - v;
+    }
+    let tenths = ((v * 10.0f) + 0.5f) as Int;
+    return "{sign}{tenths / 10}.{tenths % 10}";
+}
+
+fn ft_sorted(v: &Vec<Float>) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    var i = 0;
+    while i < v.length() {
+        let x = v.get(i);
+        out.push(x);
+        var j = out.length() - 1;
+        while j > 0 && out.get(j - 1) > out.get(j) {
+            let swap = out.get(j - 1);
+            out.set(j - 1, out.get(j));
+            out.set(j, swap);
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}

@@ -1,0 +1,38 @@
+// `use audio;` -- the mixer: overlapping voices and sounds on exact frames. This plays sound (a short sample three times at once with different pans, then
+// four evenly spaced) and checks the bookkeeping (every line should print true). It needs a sound card. It plays Marshmallow's beep.wav (run it from the HotChocolate folder).
+use audio;
+
+extern class SleepAud = "java.lang.Thread" {
+    static fn sleep(ms: Long);
+}
+
+fn main() {
+    let path = "../Marshmallow/assets/beep.wav";
+    var mixer = Mixer::open(44100, 80);
+    let beep = mixer.load(path);
+    print("loaded: {mixer.samples.get(beep).data.length > 100}");
+
+    // three at once, left, middle and right: they add, nothing is cut off
+    let start = mixer.position() + mixer.frames(0.15f);
+    mixer.play_at(beep, start, 0.5f, -1.0f);
+    mixer.play_at(beep, start, 0.5f, 0.0f);
+    mixer.play_at(beep, start, 0.5f, 1.0f);
+    print("voices waiting: {mixer.voice_count() == 3}");
+
+    // four beeps a quarter of a second apart, all scheduled now, then the program just keeps the mixer fed
+    let first = start + mixer.frames(0.5f);
+    var n = 0;
+    while n < 4 {
+        mixer.play_at(beep, first + mixer.frames(0.25f * (n as Float)), 0.8f, 0.0f);
+        n = n + 1;
+    }
+    var rounds = 0;
+    while rounds < 300 {
+        mixer.update();
+        SleepAud::sleep(10L);
+        rounds = rounds + 1;
+    }
+    print("finished: {mixer.voice_count() == 0}");
+    print("clock ran: {mixer.position() > mixer.frames(2.0f)}");
+    mixer.close();
+}

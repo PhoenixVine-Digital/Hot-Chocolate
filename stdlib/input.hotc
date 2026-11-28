@@ -1,0 +1,386 @@
+// Input -- real keyboard/mouse polling helpers on top of `window.hotc`'s raw GLFW bindings.
+// Opt-in via `use input;` (see ARCHITECTURE.md's own "Standard library modules" section).
+// Depends on `window` (needs `Window`/`GLFW` directly) and `vec` (`Input`'s own rising-edge
+// tracking list).
+//
+// **Why this exists**: every real game written against `window.hotc` alone ends up hand-rolling
+// the SAME boilerplate -- a `first_mouse`/`last_x`/`last_y` trio to turn absolute cursor position
+// into a per-frame delta, and a `was_down`-per-frame local to turn a level-check key poll into a
+// one-shot "just pressed" edge (Marshmallow's own `Main.hotc` had both, independently, before this
+// file existed -- see its own `space_was_down` and the free-fly camera's `first_mouse` block).
+// Neither needs anything ECS-specific (an ECS `Input` *resource*, like Marshmallow's own, is still
+// the right way to get this state INTO a system -- this file only replaces the raw-GLFW-polling
+// half of that, not the resource-injection half).
+//
+// ```
+// use window;
+// use input;
+//
+// fn main() {
+//     // ... GLFW init, Window::new(...) as normal ...
+//     var input = Input::new();
+//     while !window.should_close() {
+//         input.update_mouse(&window);
+//         if input.just_pressed(&window, GLFW::GLFW_KEY_SPACE) {
+//             print("space pressed this frame");
+//         }
+//         if input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
+//             // ... use input.mouse_dx / input.mouse_dy for a camera-look drag ...
+//         }
+//         // ...
+//     }
+// }
+// ```
+
+// The scroll wheel, which GLFW reports through a callback rather than a poll: `Input::enable_scroll` registers one that adds up the wheel turns, and
+// `update_mouse` moves the total into `Input::scroll` once a frame.
+extern interface JScrollCallbackIn = "org.lwjgl.glfw.GLFWScrollCallbackI" {
+    fn invoke(&self, window: Long, xoffset: Double, yoffset: Double) -> Unit;
+}
+
+extern class JScrollCallbackObjIn = "org.lwjgl.glfw.GLFWScrollCallback" {}
+
+// Typed text: GLFW reports each character typed (already turned into a character by the keyboard layout and the shift key) through a callback too.
+extern interface JCharCallbackIn = "org.lwjgl.glfw.GLFWCharCallbackI" {
+    fn invoke(&self, window: Long, codepoint: Int) -> Unit;
+}
+
+extern class JCharCallbackObjIn = "org.lwjgl.glfw.GLFWCharCallback" {}
+
+extern class JCharIn = "java.lang.Character" {
+    static fn toString(codePoint: Int) -> String;
+}
+
+// A game controller's state as GLFW reads it, mapped to the standard layout (an Xbox-style pad whatever the real device is).
+extern class JPadStateIn = "org.lwjgl.glfw.GLFWGamepadState" {
+    static fn create() -> JPadStateIn;
+    fn buttons(&self, index: Int) -> Byte;
+    fn axes(&self, index: Int) -> Float;
+}
+
+extern class GLFWMouse = "org.lwjgl.glfw.GLFW" {
+    static fn glfwJoystickIsGamepad(jid: Int) -> Bool;
+    static fn glfwGetGamepadState(jid: Int, state: JPadStateIn) -> Bool;
+    static fn glfwSetInputMode(window: Long, mode: Int, value: Int) -> Unit;
+    static fn glfwRawMouseMotionSupported() -> Bool;
+    static fn glfwGetKeyName(key: Int, scancode: Int) -> String;
+    static fn glfwGetCursorPos(window: Long, xpos: [Double], ypos: [Double]) -> Unit;
+    static fn glfwGetMouseButton(window: Long, button: Int) -> Int;
+    static fn glfwSetScrollCallback(window: Long, callback: &dyn JScrollCallbackIn) -> JScrollCallbackObjIn;
+    static fn glfwSetCharCallback(window: Long, callback: &dyn JCharCallbackIn) -> JCharCallbackObjIn;
+}
+
+// Game controller buttons (`PadState::button`) and axes (`PadState::axis`), in GLFW's standard gamepad layout.
+pub static PAD_A: Int = 0;
+pub static PAD_B: Int = 1;
+pub static PAD_X: Int = 2;
+pub static PAD_Y: Int = 3;
+pub static PAD_LB: Int = 4;
+pub static PAD_RB: Int = 5;
+pub static PAD_BACK: Int = 6;
+pub static PAD_START: Int = 7;
+pub static PAD_GUIDE: Int = 8;
+pub static PAD_LSTICK: Int = 9;
+pub static PAD_RSTICK: Int = 10;
+pub static PAD_UP: Int = 11;
+pub static PAD_RIGHT: Int = 12;
+pub static PAD_DOWN: Int = 13;
+pub static PAD_LEFT: Int = 14;
+pub static PAD_AXIS_LX: Int = 0;
+pub static PAD_AXIS_LY: Int = 1;
+pub static PAD_AXIS_RX: Int = 2;
+pub static PAD_AXIS_RY: Int = 3;
+pub static PAD_AXIS_LT: Int = 4;
+pub static PAD_AXIS_RT: Int = 5;
+
+// One controller at one moment: `buttons` is a bit per button (`1 << PAD_A`...), the sticks run -1 to 1 (up is -1 on the y axes, as GLFW reports them) and the triggers
+// 0 to 1 (GLFW reports -1 to 1; `Input::poll_pad` rescales them).
+pub struct PadState {
+    connected: Bool,
+    buttons: Int,
+    lx: Float,
+    ly: Float,
+    rx: Float,
+    ry: Float,
+    lt: Float,
+    rt: Float,
+}
+
+pub fn pad_none() -> PadState {
+    return PadState { connected: false, buttons: 0, lx: 0.0f, ly: 0.0f, rx: 0.0f, ry: 0.0f, lt: 0.0f, rt: 0.0f };
+}
+
+impl PadState {
+    fn button(&self, b: Int) -> Bool {
+        return ((self.buttons >> b) & 1) == 1;
+    }
+
+    fn axis(&self, a: Int) -> Float {
+        if a == 0 { return self.lx; }
+        if a == 1 { return self.ly; }
+        if a == 2 { return self.rx; }
+        if a == 3 { return self.ry; }
+        if a == 4 { return self.lt; }
+        if a == 5 { return self.rt; }
+        return 0.0f;
+    }
+}
+
+// Everything an `ActionMap` reads for one frame: the codes of the keys held (of the ones asked about), the mouse buttons held (a bit each) and the controller.
+// `Input::frame` makes one from the real devices; a test can build one by hand.
+pub struct InputFrame {
+    keys: Vec<Int>,
+    mouse: Int,
+    pad: PadState,
+}
+
+pub fn input_frame_empty() -> InputFrame {
+    return InputFrame { keys: Vec<Int> { data: [], len: 0 }, mouse: 0, pad: pad_none() };
+}
+
+// A readable name for a GLFW key code ("W", "Space", "Left Shift"), for showing bindings.
+pub fn input_key_name(code: Int) -> String {
+    if code >= 65 && code <= 90 { return JCharIn::toString(code); }
+    if code >= 48 && code <= 57 { return JCharIn::toString(code); }
+    if code == 32 { return "Space"; }
+    if code == 256 { return "Escape"; }
+    if code == 257 { return "Enter"; }
+    if code == 258 { return "Tab"; }
+    if code == 259 { return "Backspace"; }
+    if code == 262 { return "Right"; }
+    if code == 263 { return "Left"; }
+    if code == 264 { return "Down"; }
+    if code == 265 { return "Up"; }
+    if code == 340 { return "Left Shift"; }
+    if code == 341 { return "Left Ctrl"; }
+    if code == 342 { return "Left Alt"; }
+    if code == 344 { return "Right Shift"; }
+    if code == 345 { return "Right Ctrl"; }
+    if code == 346 { return "Right Alt"; }
+    if code >= 290 && code <= 301 { return "F{code - 289}"; }
+    return "Key {code}";
+}
+
+pub fn input_pad_button_name(b: Int) -> String {
+    if b == 0 { return "A"; }
+    if b == 1 { return "B"; }
+    if b == 2 { return "X"; }
+    if b == 3 { return "Y"; }
+    if b == 4 { return "LB"; }
+    if b == 5 { return "RB"; }
+    if b == 6 { return "Back"; }
+    if b == 7 { return "Start"; }
+    if b == 8 { return "Guide"; }
+    if b == 9 { return "Left stick click"; }
+    if b == 10 { return "Right stick click"; }
+    if b == 11 { return "D-pad up"; }
+    if b == 12 { return "D-pad right"; }
+    if b == 13 { return "D-pad down"; }
+    if b == 14 { return "D-pad left"; }
+    return "Button {b}";
+}
+
+pub fn input_pad_axis_name(a: Int) -> String {
+    if a == 0 { return "Left stick x"; }
+    if a == 1 { return "Left stick y"; }
+    if a == 2 { return "Right stick x"; }
+    if a == 3 { return "Right stick y"; }
+    if a == 4 { return "Left trigger"; }
+    if a == 5 { return "Right trigger"; }
+    return "Axis {a}";
+}
+
+static INPUT_SCROLL_ACC: Float = 0.0f;
+static INPUT_TYPED: String = "";
+
+// One tracked key's own last-seen state -- `code` is a raw GLFW key constant (`GLFW::GLFW_KEY_*`),
+// `was_down` is whatever `just_pressed` observed it as on the PREVIOUS call for that same code.
+// `Input::keys` is seeded (see `Input::new`, below) with a `code: -1` sentinel rather than starting
+// genuinely empty -- `Vec<T>::push`'s own backing array always needs a real first element to exist
+// at all (see `vec.hotc`'s own `vec_of`), and no real GLFW key constant is ever negative, so the
+// sentinel can never accidentally match a real `just_pressed` lookup.
+pub struct KeyEdge {
+    code: Int,
+    was_down: Bool,
+    // how many calls in a row have seen the key held down (for `key_repeat`)
+    held: Int,
+}
+
+// `scroll` is how far the wheel turned since the last `update_mouse` (positive: up, away from you), once `enable_scroll` has been called.
+pub struct Input {
+    keys: Vec<KeyEdge>,
+    mouse_x: Float,
+    mouse_y: Float,
+    mouse_dx: Float,
+    mouse_dy: Float,
+    first_mouse: Bool,
+    scroll: Float,
+}
+
+// GLFW's own raw mouse-button indices (`org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_*`), given real
+// names here rather than making every caller remember "0 is left" the way Marshmallow's own
+// `Main.hotc` used to (`let mouse_left = 0; let mouse_right = 1; let mouse_middle = 2;`). Plain
+// top-level `pub static` constants -- same shape `Lexer.hotc`'s own `CP_*` codepoint constants
+// already use -- rather than struct-attached constants (unproven syntax inside an `impl` block).
+pub static INPUT_MOUSE_LEFT: Int = 0;
+pub static INPUT_MOUSE_RIGHT: Int = 1;
+pub static INPUT_MOUSE_MIDDLE: Int = 2;
+
+impl Input {
+    static fn new() -> Input {
+        return Input {
+            keys: vec_of(KeyEdge { code: -1, was_down: false, held: 0 }),
+            mouse_x: 0.0f,
+            mouse_y: 0.0f,
+            mouse_dx: 0.0f,
+            mouse_dy: 0.0f,
+            first_mouse: true,
+            scroll: 0.0f,
+        };
+    }
+
+    // Rising-edge check: true only on the frame `key` transitions from up to down, false while
+    // held or while up. Call at most once per key per frame -- `window.is_key_down` is a per-frame
+    // LEVEL check, so a second call for the same key this frame would consume the edge the first
+    // call already saw and report `false`.
+    fn just_pressed(&mut self, window: &Window, key: Int) -> Bool {
+        let down = window.is_key_down(key);
+        var idx = -1;
+        var i = 0;
+        while i < self.keys.length() {
+            if self.keys.get(i).code == key {
+                idx = i;
+            }
+            i = i + 1;
+        }
+        var was_down = false;
+        if idx >= 0 {
+            was_down = self.keys.get(idx).was_down;
+            self.keys.set(idx, KeyEdge { code: key, was_down: down, held: 0 });
+        } else {
+            self.keys.push(KeyEdge { code: key, was_down: down, held: 0 });
+        }
+        return down && !was_down;
+    }
+
+    // True when `key` goes down, and then again and again while it is held (after a short wait, then every few frames), like a key held in a text editor.
+    // Call at most once per key per frame, and not for the same key as `just_pressed`.
+    fn key_repeat(&mut self, window: &Window, key: Int) -> Bool {
+        let down = window.is_key_down(key);
+        var idx = -1;
+        var i = 0;
+        while i < self.keys.length() {
+            if self.keys.get(i).code == key { idx = i; }
+            i = i + 1;
+        }
+        if idx < 0 {
+            self.keys.push(KeyEdge { code: key, was_down: false, held: 0 });
+            idx = self.keys.length() - 1;
+        }
+        var held = 0;
+        if down { held = self.keys.get(idx).held + 1; }
+        self.keys.set(idx, KeyEdge { code: key, was_down: down, held: held });
+        if held == 1 { return true; }
+        if held > 24 && (held - 24) % 3 == 0 { return true; }
+        return false;
+    }
+
+    // Starts collecting typed characters of `window` (call once, after creating it); read them with `take_typed`.
+    fn enable_text(&self, window: &Window) {
+        let registered = GLFWMouse::glfwSetCharCallback(window.glfw_handle, |w, c| { INPUT_TYPED = INPUT_TYPED + JCharIn::toString(c); });
+    }
+
+    // The characters typed since the last call (empty when none), and forgets them.
+    fn take_typed(&self) -> String {
+        let typed = INPUT_TYPED;
+        INPUT_TYPED = "";
+        return typed;
+    }
+
+    // Refreshes `mouse_x`/`mouse_y`/`mouse_dx`/`mouse_dy` from the current cursor position. Call
+    // exactly once per frame, before reading any of those four fields -- same "poll once, read
+    // many times" shape `FrameTimer::tick` (`graphics.hotc`) already uses.
+    // Starts listening to the scroll wheel of `window` (call once, after creating it).
+    fn enable_scroll(&self, window: &Window) {
+        let registered = GLFWMouse::glfwSetScrollCallback(window.glfw_handle, |w, x, y| { INPUT_SCROLL_ACC = INPUT_SCROLL_ACC + (y as Float); });
+    }
+
+    fn update_mouse(&mut self, window: &Window) {
+        self.scroll = INPUT_SCROLL_ACC;
+        INPUT_SCROLL_ACC = 0.0f;
+        var xpos_arr = [0.0];
+        var ypos_arr = [0.0];
+        GLFWMouse::glfwGetCursorPos(window.glfw_handle, xpos_arr, ypos_arr);
+        let cx = xpos_arr[0] as Float;
+        let cy = ypos_arr[0] as Float;
+        // First-ever call has no real previous position to diff against -- without this, the
+        // very first frame's delta would be a bogus jump from `(0, 0)` to wherever the cursor
+        // actually starts, same "first_mouse" trap Marshmallow's own free-fly camera worked
+        // around by hand before this file existed.
+        if self.first_mouse {
+            self.mouse_x = cx;
+            self.mouse_y = cy;
+            self.first_mouse = false;
+        }
+        self.mouse_dx = cx - self.mouse_x;
+        self.mouse_dy = self.mouse_y - cy;
+        self.mouse_x = cx;
+        self.mouse_y = cy;
+    }
+
+    fn mouse_button_down(&self, window: &Window, button: Int) -> Bool {
+        return GLFWMouse::glfwGetMouseButton(window.glfw_handle, button) == 1;
+    }
+
+    // Hides the cursor and keeps it in the window, so the mouse can turn a camera without end (and uses the mouse's raw motion where there is support for it).
+    // `mouse_dx`/`mouse_dy` keep working. Turn it off again to get the cursor back (for a menu).
+    fn set_mouse_captured(&mut self, window: &Window, captured: Bool) {
+        if captured {
+            GLFWMouse::glfwSetInputMode(window.glfw_handle, 208897, 212995);
+            if GLFWMouse::glfwRawMouseMotionSupported() { GLFWMouse::glfwSetInputMode(window.glfw_handle, 208901, 1); }
+        } else {
+            GLFWMouse::glfwSetInputMode(window.glfw_handle, 208897, 212993);
+        }
+        // the cursor jumps when the mode changes: the next `update_mouse` must not count that as movement
+        self.first_mouse = true;
+    }
+
+    // The first connected game controller (index 0 to 3), or `pad_none()`. Triggers are rescaled from GLFW's -1..1 to 0..1.
+    fn poll_pad(&self) -> PadState {
+        var jid = 0;
+        while jid < 4 {
+            if GLFWMouse::glfwJoystickIsGamepad(jid) {
+                let st = JPadStateIn::create();
+                if GLFWMouse::glfwGetGamepadState(jid, st) {
+                    var bits = 0;
+                    var b = 0;
+                    while b < 15 {
+                        if (st.buttons(b) as Int) != 0 { bits = bits | (1 << b); }
+                        b = b + 1;
+                    }
+                    return PadState { connected: true, buttons: bits, lx: st.axes(0), ly: st.axes(1), rx: st.axes(2), ry: st.axes(3),
+                        lt: (st.axes(4) + 1.0f) * 0.5f, rt: (st.axes(5) + 1.0f) * 0.5f };
+                }
+            }
+            jid = jid + 1;
+        }
+        return pad_none();
+    }
+
+    // The state of everything an `ActionMap` asked about: which of `codes` are held, the mouse buttons, the controller.
+    fn frame(&self, window: &Window, codes: &Vec<Int>) -> InputFrame {
+        var held = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < codes.length() {
+            if window.is_key_down(codes.get(i)) { held.push(codes.get(i)); }
+            i = i + 1;
+        }
+        var mouse = 0;
+        var m = 0;
+        while m < 3 {
+            if GLFWMouse::glfwGetMouseButton(window.glfw_handle, m) == 1 { mouse = mouse | (1 << m); }
+            m = m + 1;
+        }
+        return InputFrame { keys: held, mouse: mouse, pad: self.poll_pad() };
+    }
+}

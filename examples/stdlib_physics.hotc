@@ -1,0 +1,81 @@
+// `use physics;` -- falling, landing, bouncing, sliding and colliding boxes at a fixed 60 steps a second. Every line should print true.
+use physics;
+
+fn near(a: Float, b: Float, tolerance: Float) -> Bool {
+    var d = a - b;
+    if d < 0.0f { d = 0.0f - d; }
+    return d < tolerance;
+}
+
+fn main() {
+    let step = 1.0f / 60.0f;
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // its top surface is at y = -0.5
+
+    // --- a body dropped from y = 5 settles on the floor (centre at -0.5 + half height 0.5 = 0) ---
+    var crate = Body::new(0.0f, 5.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var steps = 0;
+    var landed_at = -1;
+    while steps < 240 {
+        crate.integrate(-18.0f, step);
+        let touched = crate.collide_static(&floor, 0.0f, 0.0f);
+        if touched && landed_at < 0 { landed_at = steps; }
+        steps = steps + 1;
+    }
+    print(landed_at > 30 && landed_at < 60);                                      // true: 4.5 units at gravity 18 take about 0.7 s
+    print(near(crate.y, 0.0f, 0.02f));                                            // true: resting on the floor
+    print(near(crate.vy, 0.0f, 0.5f) && crate.grounded);                          // true: no longer falling, and it knows it is on the ground
+
+    // --- the same drop with a bounce: it comes back up, but lower ---
+    var ball = Body::new(0.0f, 5.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var peak_after = -100.0f;
+    var bounced = false;
+    var i = 0;
+    while i < 150 {
+        ball.integrate(-18.0f, step);
+        let before = ball.vy;
+        ball.collide_static(&floor, 0.5f, 0.0f);
+        if before < -3.0f && ball.vy > 0.0f { bounced = true; }
+        if bounced && ball.y > peak_after { peak_after = ball.y; }
+        i = i + 1;
+    }
+    print(bounced);                                                               // true
+    print(peak_after > 0.5f && peak_after < 5.0f);                                // true: rose again, not as high as it fell from
+
+    // --- friction slows a sliding body, no friction does not ---
+    var slider = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    slider.vx = 5.0f;
+    var grip = Body::new(0.0f, 0.0f, 5.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    grip.vx = 5.0f;
+    var j = 0;
+    while j < 60 {
+        slider.integrate(-18.0f, step);
+        slider.collide_static(&floor, 0.0f, 0.2f);
+        grip.integrate(-18.0f, step);
+        grip.collide_static(&floor, 0.0f, 0.0f);
+        j = j + 1;
+    }
+    print(slider.vx < 1.0f);                                                      // true: lost most of its sideways speed
+    print(near(grip.vx, 5.0f, 0.01f));                                            // true: ice
+
+    // --- an immovable body is left alone ---
+    var wall = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f);
+    wall.integrate(-18.0f, step);
+    print(near(wall.y, 0.0f, 0.0001f) && !wall.collide_static(&floor, 0.0f, 0.0f));   // true
+
+    // --- two equal bodies colliding head-on swap their velocities (a perfectly springy collision) ---
+    var a = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var b = Body::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);                 // overlapping by 0.1
+    a.vx = 2.0f;
+    b.vx = -2.0f;
+    print(a.collide_body(&mut b, 1.0f));                                          // true
+    print(near(a.vx, -2.0f, 0.001f) && near(b.vx, 2.0f, 0.001f));                 // true
+    print(near(b.x - a.x, 1.0f, 0.001f));                                         // true: pushed exactly apart
+
+    // --- a heavy body barely notices a light one ---
+    var heavy = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 9.0f);
+    var light = Body::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    heavy.vx = 2.0f;
+    light.vx = 0.0f;
+    heavy.collide_body(&mut light, 0.0f);                                         // a perfectly plastic collision: they move together
+    print(near(heavy.vx, 1.8f, 0.001f) && near(light.vx, 1.8f, 0.001f));          // true: momentum 18 shared by 10 mass
+}

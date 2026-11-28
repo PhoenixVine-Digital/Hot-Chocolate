@@ -1,0 +1,25 @@
+// Regression: `Type::method(...)` (a `StaticCall`, `Parser.hotc`'s own `primary()`) where `method`
+// is a real JVM name colliding with an HC keyword (`open`/`is`) -- found porting PhoenixEssentials
+// onto hotc-mc: `net.phoenixvine.wiki.PhoenixWikiAPI.open(Screen, String, String, WikiTheme)` is a
+// real static method, and `PhoenixWikiAPIHc::open(...)` failed to parse ("unexpected token
+// 'open'") even though `extern_method_name`'s own fix already covers BOTH the extern declaration
+// site and the `.method(...)` instance-call site for this exact trap -- only this THIRD position
+// (right after `::`) still used a bare `self.expect(IDENT)`. Purely a parser-level fix (the
+// resulting `method` string is used identically regardless of which token produced it), so a
+// clean compile with no parse error is the real, meaningful check here -- this doesn't need a real
+// classpath/`--classpath` run to prove the fix, unlike a codegen- or linking-level bug.
+extern class ReservedStaticNames = "hc.test.ReservedStaticNames" {
+    static fn open(x: Int) -> Int;
+    static fn is(x: Int) -> Bool;
+}
+
+fn use_reserved_static_calls(n: Int) -> Int {
+    if ReservedStaticNames::is(n) {
+        return ReservedStaticNames::open(n);
+    }
+    return 0;
+}
+
+fn main() {
+    print("parsed Type::open(...)/Type::is(...) static calls OK");
+}

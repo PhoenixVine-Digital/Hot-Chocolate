@@ -1,0 +1,48 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'digital.phoenixvine.hc'
+version = '0.1.0'
+base.archivesName = 'hotchocolate-loader-forge'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'MinecraftForge'
+        url = 'https://maven.minecraftforge.net'
+    }
+}
+
+dependencies {
+    // everything here is provided by the game at run time (Forge 1.20.1 = FML 47)
+    compileOnly('net.minecraftforge:fmlcore:1.20.1-47.4.0') { transitive = false }
+    compileOnly('net.minecraftforge:javafmllanguage:1.20.1-47.4.0') { transitive = false }
+    compileOnly('net.minecraftforge:fmlloader:1.20.1-47.4.0') { transitive = false }
+    compileOnly('net.minecraftforge:forgespi:7.0.1') { transitive = false }
+    compileOnly('net.minecraftforge:eventbus:6.0.5') { transitive = false }
+    compileOnly('net.minecraftforge:mergetool:1.1.5:api') { transitive = false } // net.minecraftforge.api.distmarker.Dist
+    compileOnly 'org.apache.logging.log4j:log4j-api:2.19.0'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(17)
+}
+
+jar {
+    manifest {
+        attributes(
+                // Forge puts a LANGPROVIDER jar on its own layer and reads the loader version from Implementation-Version
+                'FMLModType': 'LANGPROVIDER',
+                'Specification-Title': 'hotchocolate_loader',
+                'Specification-Vendor': 'Phoenixvine',
+                'Specification-Version': '1',
+                'Implementation-Title': 'Hot Chocolate language provider (Forge)',
+                'Implementation-Version': project.version,
+                'Implementation-Vendor': 'Phoenixvine'
+        )
+    }
+}

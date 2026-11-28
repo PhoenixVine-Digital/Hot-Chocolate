@@ -1,0 +1,50 @@
+// Real, disclosed bug found porting `hotc-mc`'s own UI library to a real Ganache client launch --
+// the FIRST interactive test this project's `extends`/`override fn` mechanism ever got (every
+// earlier verification was compile-and-boot only; a `Unit`-returning override like `render` never
+// hits this). `override fn mouseClicked(...) -> Bool` compiled with the ORDINARY HC-internal
+// `Bool -> "I"` descriptor mapping (`resolve_descriptor`'s own documented workaround for an
+// unrelated issue) -- WRONG for a REAL override: the actual superclass method genuinely declares
+// `Z`, and the JVM resolves overrides by (name, descriptor) TOGETHER, so a method with the wrong
+// descriptor isn't an override at all, just an unrelated extra method nothing ever calls -- the
+// REAL inherited default silently runs instead, with no exception, no visible sign anything is
+// wrong (`"struct iface_jvm_name"` already proved descriptor-mismatches sometimes LOOK like a real
+// bug and sometimes silently do nothing at all, depending which side of a JVM lookup gets hit).
+//
+// Reproduced here Forge-free via `java.lang.Object.equals(Object)` (every object has one, no
+// Minecraft classpath needed): the real test is NOT "does this compile" (it always did) but "does
+// calling the overridden method THROUGH THE REAL JAVA SUPERTYPE actually reach our override" --
+// `a_obj.equals(b_obj)` below is a genuine `INVOKEVIRTUAL` against the extern-typed `JObjEx`
+// reference, the exact same real dispatch path Minecraft's own input handling uses to call
+// `screen.mouseClicked(...)` through its `Screen`-typed reference (not an ordinary `self.method()`
+// HC-internal call, which would never have caught this -- that path never leaves HC's own, always-
+// self-consistent "I" convention). Before the fix: `AlwaysEqual`'s own `equals` never actually
+// overrides anything (wrong descriptor), so `a_obj.equals(b_obj)` falls through to real
+// `Object.equals`'s own reference-equality default -- `false` for two separately-constructed
+// objects. After the fix: `true`, our override's own real body.
+
+extern class JObjEx = "java.lang.Object" {
+    fn new() -> Self;
+    fn equals(&self, other: JObjEx) -> Bool;
+}
+
+struct AlwaysEqual extends JObjEx {}
+
+impl AlwaysEqual {
+    override fn equals(&self, other: JObjEx) -> Bool {
+        return true;
+    }
+}
+
+pub fn main(args: [String]) {
+    let a = AlwaysEqual::new();
+    let b = AlwaysEqual::new();
+    let a_obj = a as JObjEx;
+    let b_obj = b as JObjEx;
+    let result = a_obj.equals(b_obj);
+    print(result);
+    if result {
+        print("PASS");
+    } else {
+        print("FAIL");
+    }
+}

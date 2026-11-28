@@ -1,0 +1,932 @@
+// Data-driven scenes -- `use scene;`. See stdlib/README.md. Depends on `json` (and the topics it needs), `fs`.
+//
+// A scene is a JSON file listing what to put in the world. Each entry names a PREFAB (a recipe your program knows how to build: "orbiter",
+// "wall", "player") and gives it settings; the loader parses the file and hands your code the entries, and your code spawns them. Spawning stays
+// in your program because an ECS `world.spawn` names its component types in the source -- the scene only says which recipe and with what numbers.
+//
+//     {
+//       "name": "arena",
+//       "entities": [
+//         { "prefab": "player", "x": 4.0, "z": 0.0 },
+//         { "prefab": "orbiter", "name": "inner ring", "count": 24, "radius": 2.5, "speed": 0.01 },
+//         { "prefab": "wall", "x": -6.0, "z": 2.0, "half_x": 0.5, "half_z": 3.0 }
+//       ]
+//     }
+//
+//     match scene_load("assets/arena.json") {
+//         Ok { value } => {
+//             var i = 0;
+//             while i < value.entities.length() {
+//                 let e = value.entities.get(i);
+//                 if e.prefab == "orbiter" {
+//                     var n = 0;
+//                     while n < scene_int(&e, "count", 1) { spawn_orbiter(&mut world, &e, n); n = n + 1; }
+//                 }
+//                 i = i + 1;
+//             }
+//         }
+//         Err { error } => { print(error); }
+//     }
+//
+// Read an entry's settings with `scene_num` / `scene_int` / `scene_str` / `scene_bool`, each taking the value to use when the entry leaves
+// that setting out. `scene_unknown_prefabs` lists entries whose prefab you do not handle, so a typo in a scene file is reported instead of
+// silently spawning nothing.
+
+pub struct SceneEntity {
+    prefab: String,
+    name: String,
+    data: Json,
+}
+
+pub struct Scene {
+    name: String,
+    entities: Vec<SceneEntity>,
+}
+
+// Reads a scene file, with every instance of a prefab replaced by what the prefab holds (see "Prefabs" below); the error says what went wrong (missing file, bad
+// JSON with its position, an entry without a "prefab", a prefab that cannot be read or that holds itself).
+pub fn scene_load(path: String) -> Result<Scene, String> {
+    match scene_load_raw(path) {
+        Ok { value } => { return scene_expand(&value, ""); }
+        Err { error } => { return Err { error: error }; }
+    }
+}
+
+// Parses the text of a scene (instances replaced, as in `scene_load`).
+pub fn scene_parse(text: String) -> Result<Scene, String> {
+    match scene_parse_raw(text) {
+        Ok { value } => { return scene_expand(&value, ""); }
+        Err { error } => { return Err { error: error }; }
+    }
+}
+
+// The same without replacing the instances: for a program that edits scenes and shows an instance as one thing.
+pub fn scene_load_raw(path: String) -> Result<Scene, String> {
+    match fs_read_file(path) {
+        Ok { value } => { return scene_parse_raw(value); }
+        Err { error } => { return Err { error: "cannot read scene '{path}': {error}" }; }
+    }
+}
+
+fn scene_entries(list: &Json) -> Result<Vec<SceneEntity>, String> {
+    var entities = Vec<SceneEntity> { data: [], len: 0 };
+    var i = 0;
+    while i < json_len(list) {
+        match json_at(list, i) {
+            Some { value: entry } => {
+                let prefab = json_as_string(&json_get_or_null(&entry, "prefab"), "");
+                if prefab == "" {
+                    return Err { error: "scene entry {i} has no \"prefab\"" };
+                }
+                let name = json_as_string(&json_get_or_null(&entry, "name"), prefab);
+                entities.push(SceneEntity { prefab: prefab, name: name, data: entry });
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return Ok { value: entities };
+}
+
+pub fn scene_parse_raw(text: String) -> Result<Scene, String> {
+    match json_parse(text) {
+        Ok { value } => {
+            match scene_entries(&json_get_or_null(&value, "entities")) {
+                Ok { value: entities } => {
+                    return Ok { value: Scene { name: json_as_string(&json_get_or_null(&value, "name"), ""), entities: entities } };
+                }
+                Err { error } => { return Err { error: error }; }
+            }
+        }
+        Err { error } => { return Err { error: error }; }
+    }
+}
+
+// ---- prefabs ----
+//
+// A prefab is a scene file that other scenes use as one thing: a tower of walls, a room, a machine with its coins. A scene puts it in with an INSTANCE,
+//
+//     { "prefab": "instance", "name": "left tower", "source": "assets/prefabs/tower.json", "x": -6.0, "z": 2.0,
+//       "overrides": { "top": { "half_y": 3.0 }, "#0": { "half_x": 2.0 } } }
+//
+// `source` is the prefab's file (a scene file: its entries are in its own coordinates). The instance moves everything in it by its `x`, `y` and `z` (a
+// position the entry has is moved; one it leaves out stays, so give an entry a "y" if the instance is to lift it), and `overrides` changes settings of
+// the entries inside, by their name (all that have it) or by `#` and their place in the prefab file (`#0` the first). A prefab may hold instances of
+// other prefabs, up to 16 deep; one that holds itself is an error. Editing the prefab file changes every instance of it.
+//
+// `scene_load` and `scene_parse` give the entries with the instances already replaced, each marked `"from": "<the instance's name>"`, so a game needs to
+// know nothing about prefabs. `scene_load_raw` and `scene_parse_raw` keep the instances; `scene_expand(&scene, base)` replaces them (a `source` is read
+// from `base + "/" + source`, or as it stands when `base` is ""), and `scene_expand_one(&entry, base)` gives what one instance holds, for showing it.
+// `scene_cache(true)` keeps the prefab files read so far in memory (an editor asks for the same ones every frame; `scene_cache(true)` again forgets them).
+static SCENE_CACHE_ON: Bool = false;
+static SCENE_CACHE: Json = json_object();
+
+pub fn scene_cache(on: Bool) {
+    SCENE_CACHE_ON = on;
+    SCENE_CACHE = json_object();
+}
+
+fn scene_prefab_doc(path: String) -> Result<Json, String> {
+    if SCENE_CACHE_ON {
+        let hit = json_get_or_null(&SCENE_CACHE, path);
+        if !json_is_null(&hit) { return Ok { value: hit }; }
+    }
+    match fs_read_file(path) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    if SCENE_CACHE_ON { json_set(&SCENE_CACHE, path, json_copy(&doc)); }
+                    return Ok { value: doc };
+                }
+                Err { error } => { return Err { error: "prefab '{path}': {error}" }; }
+            }
+        }
+        Err { error } => { return Err { error: "cannot read prefab '{path}': {error}" }; }
+    }
+}
+
+fn scene_shift_key(data: &Json, key: String, d: Float) {
+    if d != 0.0f && json_has(data, key) {
+        json_set(data, key, json_num(json_as_double(&json_get_or_null(data, key), 0.0) + (d as Double)));
+    }
+}
+
+// The entries of `list` added to `out`, an instance replaced by what its prefab holds, everything moved by (dx, dy, dz). Returns "" or what went wrong.
+fn scene_expand_into(list: &Vec<SceneEntity>, base: String, dx: Float, dy: Float, dz: Float, depth: Int, chain: &Vec<String>, from: String, out: &mut Vec<SceneEntity>) -> String {
+    var i = 0;
+    while i < list.length() {
+        let e = list.get(i);
+        if e.prefab != "instance" {
+            let copy = json_copy(&e.data);
+            scene_shift_key(&copy, "x", dx);
+            scene_shift_key(&copy, "z", dz);
+            scene_shift_key(&copy, "y", dy);
+            scene_shift_key(&copy, "x1", dx);
+            scene_shift_key(&copy, "z1", dz);
+            scene_shift_key(&copy, "x2", dx);
+            scene_shift_key(&copy, "z2", dz);
+            if from != "" { json_set(&copy, "from", json_str(from)); }
+            out.push(SceneEntity { prefab: e.prefab, name: e.name, data: copy });
+        } else {
+            let source = scene_str(&e, "source", "");
+            if source == "" { return "instance '{e.name}' has no \"source\""; }
+            if depth >= 16 { return "prefabs inside prefabs go deeper than 16 at '{source}'"; }
+            if chain.contains(source) { return "prefab '{source}' holds itself"; }
+            var path = source;
+            if base != "" { path = "{base}/{source}"; }
+            match scene_prefab_doc(path) {
+                Ok { value: doc } => {
+                    match scene_entries(&json_get_or_null(&doc, "entities")) {
+                        Ok { value: inner } => {
+                            // the overrides first, in the prefab's own coordinates
+                            let overrides = json_get_or_null(&e.data, "overrides");
+                            var shaped = Vec<SceneEntity> { data: [], len: 0 };
+                            var c = 0;
+                            while c < inner.length() {
+                                let child = inner.get(c);
+                                let own = json_copy(&child.data);
+                                let keys = json_keys(&overrides);
+                                var k = 0;
+                                while k < keys.length() {
+                                    let want = keys.get(k);
+                                    if want == child.name || want == "#{c}" {
+                                        let settings = json_get_or_null(&overrides, want);
+                                        let names = json_keys(&settings);
+                                        var n = 0;
+                                        while n < names.length() {
+                                            json_set(&own, names.get(n), json_copy(&json_get_or_null(&settings, names.get(n))));
+                                            n = n + 1;
+                                        }
+                                    }
+                                    k = k + 1;
+                                }
+                                shaped.push(SceneEntity { prefab: child.prefab, name: json_as_string(&json_get_or_null(&own, "name"), child.name), data: own });
+                                c = c + 1;
+                            }
+                            var deeper = Vec<String> { data: [], len: 0 };
+                            var d = 0;
+                            while d < chain.length() { deeper.push(chain.get(d)); d = d + 1; }
+                            deeper.push(source);
+                            let problem = scene_expand_into(&shaped, base, dx + scene_num(&e, "x", 0.0f), dy + scene_num(&e, "y", 0.0f), dz + scene_num(&e, "z", 0.0f), depth + 1, &deeper, e.name, out);
+                            if problem != "" { return problem; }
+                        }
+                        Err { error } => { return "prefab '{source}': {error}"; }
+                    }
+                }
+                Err { error } => { return error; }
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// The scene with every instance replaced by what it holds (see "Prefabs") and every child put where its parent puts it (see "Parents").
+pub fn scene_expand(s: &Scene, base: String) -> Result<Scene, String> {
+    var out = Vec<SceneEntity> { data: [], len: 0 };
+    var no_chain = Vec<String> { data: [], len: 0 };
+    let problem = scene_expand_into(&s.entities, base, 0.0f, 0.0f, 0.0f, 0, &no_chain, "", &mut out);
+    if problem != "" { return Err { error: problem }; }
+    return Ok { value: Scene { name: s.name, entities: scene_apply_parents(&out) } };
+}
+
+// ---- parents ----
+//
+// An entry with a `parent` (the name of another entry) is written relative to it: its `x`, `y`, `z` (and the ends `x1`, `z1`, `x2`, `z2` of a hazard) are an offset from where the
+// parent is, and the parent may have a parent of its own. Move the parent and everything under it moves too, and the file keeps the offsets. `scene_load` and `scene_expand`
+// do this for you; `scene_load_raw` keeps the offsets as written. The first entry with the name is the parent; a name nothing has, or a chain that goes round, leaves the entry where it is
+// written (a chain is followed eight steps).
+fn scene_world_offset(entities: &Vec<SceneEntity>, at: Int, depth: Int, out: &mut Vec<Float>) {
+    // adds the place of the parent of entry `at` (and its parents) to `out` (x, y, z)
+    let parent = scene_str(&entities.get(at), "parent", "");
+    if parent == "" || depth >= 8 { return; }
+    var i = 0;
+    while i < entities.length() {
+        if i != at && entities.get(i).name == parent {
+            out.set(0, out.get(0) + scene_num(&entities.get(i), "x", 0.0f));
+            out.set(1, out.get(1) + scene_num(&entities.get(i), "y", 0.0f));
+            out.set(2, out.get(2) + scene_num(&entities.get(i), "z", 0.0f));
+            scene_world_offset(entities, i, depth + 1, out);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+fn scene_shift_num(data: &Json, key: String, d: Float) {
+    if json_has(data, key) { json_set(data, key, json_num(json_as_double(&json_get_or_null(data, key), 0.0) + (d as Double))); }
+}
+
+// The entries with the children moved to where their parents put them (the same entries in the same order; entries without a parent are the very same objects).
+pub fn scene_apply_parents(entities: &Vec<SceneEntity>) -> Vec<SceneEntity> {
+    var out = Vec<SceneEntity> { data: [], len: 0 };
+    var i = 0;
+    while i < entities.length() {
+        let e = entities.get(i);
+        if scene_str(&e, "parent", "") == "" {
+            out.push(e);
+        } else {
+            var off = Vec<Float> { data: [], len: 0 };
+            off.push(0.0f); off.push(0.0f); off.push(0.0f);
+            scene_world_offset(entities, i, 0, &mut off);
+            let data = json_copy(&e.data);
+            if off.get(0) != 0.0f || off.get(1) != 0.0f || off.get(2) != 0.0f {
+                scene_shift_num(&data, "x", off.get(0));
+                if off.get(1) != 0.0f {
+                    if json_has(&data, "y") { scene_shift_num(&data, "y", off.get(1)); } else { json_set(&data, "y", json_num(off.get(1) as Double)); }
+                }
+                scene_shift_num(&data, "z", off.get(2));
+                scene_shift_num(&data, "x1", off.get(0));
+                scene_shift_num(&data, "z1", off.get(2));
+                scene_shift_num(&data, "x2", off.get(0));
+                scene_shift_num(&data, "z2", off.get(2));
+            }
+            out.push(SceneEntity { prefab: e.prefab, name: e.name, data: data });
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// What one entry stands for: the entry itself when it is not an instance, else the entries its prefab holds, moved and with the overrides in.
+pub fn scene_expand_one(e: &SceneEntity, base: String) -> Result<Vec<SceneEntity>, String> {
+    var one = Vec<SceneEntity> { data: [], len: 0 };
+    one.push(SceneEntity { prefab: e.prefab, name: e.name, data: json_copy(&e.data) });
+    var out = Vec<SceneEntity> { data: [], len: 0 };
+    var no_chain = Vec<String> { data: [], len: 0 };
+    let problem = scene_expand_into(&one, base, 0.0f, 0.0f, 0.0f, 0, &no_chain, "", &mut out);
+    if problem != "" { return Err { error: problem }; }
+    return Ok { value: out };
+}
+
+pub fn scene_has(e: &SceneEntity, key: String) -> Bool {
+    return json_has(&e.data, key);
+}
+
+pub fn scene_num(e: &SceneEntity, key: String, default_value: Float) -> Float {
+    return json_as_double(&json_get_or_null(&e.data, key), default_value as Double) as Float;
+}
+
+pub fn scene_int(e: &SceneEntity, key: String, default_value: Int) -> Int {
+    return json_as_int(&json_get_or_null(&e.data, key), default_value);
+}
+
+pub fn scene_str(e: &SceneEntity, key: String, default_value: String) -> String {
+    return json_as_string(&json_get_or_null(&e.data, key), default_value);
+}
+
+pub fn scene_bool(e: &SceneEntity, key: String, default_value: Bool) -> Bool {
+    return json_as_bool(&json_get_or_null(&e.data, key), default_value);
+}
+
+// ---- components ----
+//
+// An entry can carry components: named bundles of fields a game defines (see Whisk's components.json), kept in its `components` object as
+// {"Health": {"hp": 10, "max": 10}}. These read them by name; Whisk's tools/gen_components.py writes typed structs and loaders from the same definitions.
+
+// The fields of component `name` on the entry (null when it has none).
+pub fn scene_component(e: &SceneEntity, name: String) -> Json {
+    if !json_has(&e.data, "components") { return json_null(); }
+    return json_get_or_null(&json_get_or_null(&e.data, "components"), name);
+}
+
+pub fn scene_has_component(e: &SceneEntity, name: String) -> Bool {
+    if !json_has(&e.data, "components") { return false; }
+    return json_has(&json_get_or_null(&e.data, "components"), name);
+}
+
+// The names of the components the entry carries, in the order they were added.
+pub fn scene_component_names(e: &SceneEntity) -> Vec<String> {
+    if !json_has(&e.data, "components") { return Vec<String> { data: [], len: 0 }; }
+    return json_keys(&json_get_or_null(&e.data, "components"));
+}
+
+pub fn scene_comp_num(e: &SceneEntity, name: String, field: String, default_value: Float) -> Float {
+    return json_as_double(&json_get_or_null(&scene_component(e, name), field), default_value as Double) as Float;
+}
+
+pub fn scene_comp_int(e: &SceneEntity, name: String, field: String, default_value: Int) -> Int {
+    return json_as_int(&json_get_or_null(&scene_component(e, name), field), default_value);
+}
+
+pub fn scene_comp_str(e: &SceneEntity, name: String, field: String, default_value: String) -> String {
+    return json_as_string(&json_get_or_null(&scene_component(e, name), field), default_value);
+}
+
+pub fn scene_comp_bool(e: &SceneEntity, name: String, field: String, default_value: Bool) -> Bool {
+    return json_as_bool(&json_get_or_null(&scene_component(e, name), field), default_value);
+}
+
+// Gives the entry component `name` with `fields` (an object); replaces it when it has one.
+pub fn scene_set_component(e: &SceneEntity, name: String, fields: Json) {
+    if !json_has(&e.data, "components") { json_set(&e.data, "components", json_object()); }
+    json_set(&json_get_or_null(&e.data, "components"), name, fields);
+}
+
+// Takes component `name` off the entry (and the `components` object when it was the last).
+pub fn scene_remove_component(e: &SceneEntity, name: String) {
+    if !json_has(&e.data, "components") { return; }
+    let all = json_get_or_null(&e.data, "components");
+    json_remove(&all, name);
+    if json_keys(&all).length() == 0 { json_remove(&e.data, "components"); }
+}
+
+// The distinct prefab names in the scene that are not in `known`, in order of first appearance (empty when every entry is one you handle).
+pub fn scene_unknown_prefabs(s: &Scene, known: &Vec<String>) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    var i = 0;
+    while i < s.entities.length() {
+        let prefab = s.entities.get(i).prefab;
+        if !known.contains(prefab) && !out.contains(prefab) {
+            out.push(prefab);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// ---- animation ----
+//
+// An ANIMATOR is an entry that changes the numbers of another entry over time, by keys:
+//
+//     { "prefab": "animator", "name": "lift", "target": "platform", "length": 4.0, "mode": "pingpong",
+//       "tracks": { "y": [ { "t": 0.0, "v": 0.0 }, { "t": 2.0, "v": 3.0, "ease": "smooth" }, { "t": 4.0, "v": 0.0 } ],
+//                   "half_x": [ { "t": 0.0, "v": 1.0 }, { "t": 4.0, "v": 2.0 } ] } }
+//
+// `target` is the `name` of the entry it moves (all that have the name; inside a prefab, those of the same instance). A track is named after a number of the
+// target ("x", "y", "z", "half_x", the settings of an emitter, `x` of a prefab instance, which moves everything in it) and lists keys in time order: at `t`
+// seconds the number is `v`, and from one key to the next it goes by the `ease` of the first: "linear" (the default), "in" (slow start), "out" (slow end),
+// "smooth" (both) or "step" (stays until the next key). Before the first key and after the last it keeps their values.
+// `length` is the seconds the keys cover, `mode` what happens after that ("loop" the default, "pingpong" there and back, "once" stops at the end), `speed` a
+// factor on the clock (1 by default) and `offset` seconds added to it.
+//
+// `scene_animated(&entries, clock)` gives the entries as they are `clock` seconds in (a game's own time, or the time on an editor's timeline): the targets
+// are copies with the tracks applied, everything else is as it was. The entries you give are not changed.
+pub fn anim_ease(name: String, t: Float) -> Float {
+    var x = t;
+    if x < 0.0f { x = 0.0f; }
+    if x > 1.0f { x = 1.0f; }
+    if name == "in" { return x * x; }
+    if name == "out" { return 1.0f - (1.0f - x) * (1.0f - x); }
+    if name == "smooth" { return x * x * (3.0f - 2.0f * x); }
+    if name == "step" { if x >= 1.0f { return 1.0f; } return 0.0f; }
+    return x;
+}
+
+fn anim_key_num(track: &Json, i: Int, name: String, default_value: Float) -> Float {
+    match json_at(track, i) {
+        Some { value: key } => { return json_as_double(&json_get_or_null(&key, name), default_value as Double) as Float; }
+        None => { return default_value; }
+    }
+}
+
+fn anim_key_ease(track: &Json, i: Int) -> String {
+    match json_at(track, i) {
+        Some { value: key } => { return json_as_string(&json_get_or_null(&key, "ease"), "linear"); }
+        None => { return "linear"; }
+    }
+}
+
+// The value of a track (a list of keys in time order) `time` seconds in; `fallback` when the track has no keys.
+pub fn anim_track_value(track: &Json, time: Float, fallback: Float) -> Float {
+    let n = json_len(track);
+    if n == 0 { return fallback; }
+    var before = -1;
+    var i = 0;
+    while i < n {
+        if anim_key_num(track, i, "t", 0.0f) <= time { before = i; }
+        i = i + 1;
+    }
+    if before < 0 { return anim_key_num(track, 0, "v", fallback); }
+    if before >= n - 1 { return anim_key_num(track, n - 1, "v", fallback); }
+    let t0 = anim_key_num(track, before, "t", 0.0f);
+    let t1 = anim_key_num(track, before + 1, "t", 0.0f);
+    let v0 = anim_key_num(track, before, "v", fallback);
+    let v1 = anim_key_num(track, before + 1, "v", fallback);
+    if t1 <= t0 { return v1; }
+    let k = anim_ease(anim_key_ease(track, before), (time - t0) / (t1 - t0));
+    return v0 + (v1 - v0) * k;
+}
+
+// Where in its keys an animator is when the clock says `clock` seconds: after its speed and offset, and its mode at the end of the length.
+pub fn anim_time(a: &SceneEntity, clock: Float) -> Float {
+    // an animator with `hold: true` stands at its start until something plays it (see `scene_play_animator`)
+    if scene_bool(a, "hold", false) { return 0.0f; }
+    let length = scene_num(a, "length", 1.0f);
+    var t = clock * scene_num(a, "speed", 1.0f) + scene_num(a, "offset", 0.0f);
+    if length <= 0.0f || t < 0.0f { return 0.0f; }
+    let mode = scene_str(a, "mode", "loop");
+    if mode == "once" {
+        if t > length { return length; }
+        return t;
+    }
+    if mode == "pingpong" {
+        let period = length * 2.0f;
+        let whole = (t / period) as Int;
+        let m = t - (whole as Float) * period;
+        if m > length { return period - m; }
+        return m;
+    }
+    let loops = (t / length) as Int;
+    return t - (loops as Float) * length;
+}
+
+// Starts an animator from its beginning at `clock` seconds (what a `play` action of a trigger does): it stops holding and its clock is set so that it is at 0 now.
+pub fn scene_play_animator(a: &SceneEntity, clock: Float) {
+    json_set(&a.data, "hold", json_bool(false));
+    json_set(&a.data, "offset", json_num((0.0f - clock * scene_num(a, "speed", 1.0f)) as Double));
+}
+
+// The entries as they are `clock` seconds in (see "animation"): entries the animators name are copies with their tracks applied, the rest are the same entries.
+pub fn scene_animated(entities: &Vec<SceneEntity>, clock: Float) -> Vec<SceneEntity> {
+    var out = Vec<SceneEntity> { data: [], len: 0 };
+    var copied = Vec<Bool> { data: [], len: 0 };
+    var i = 0;
+    while i < entities.length() {
+        out.push(entities.get(i));
+        copied.push(false);
+        i = i + 1;
+    }
+    var a = 0;
+    while a < entities.length() {
+        let animator = entities.get(a);
+        if animator.prefab == "animator" {
+            let target = scene_str(&animator, "target", "");
+            let group = scene_str(&animator, "from", "");
+            let local = anim_time(&animator, clock);
+            let tracks = json_get_or_null(&animator.data, "tracks");
+            let props = json_keys(&tracks);
+            if target != "" && props.length() > 0 {
+                var j = 0;
+                while j < out.length() {
+                    let candidate = out.get(j);
+                    if candidate.name == target && candidate.prefab != "animator" && scene_str(&candidate, "from", "") == group {
+                        var data = candidate.data;
+                        if !copied.get(j) {
+                            data = json_copy(&candidate.data);
+                            copied.set(j, true);
+                        }
+                        var p = 0;
+                        while p < props.length() {
+                            let base = json_as_double(&json_get_or_null(&data, props.get(p)), 0.0) as Float;
+                            json_set(&data, props.get(p), json_num(anim_track_value(&json_get_or_null(&tracks, props.get(p)), local, base) as Double));
+                            p = p + 1;
+                        }
+                        out.set(j, SceneEntity { prefab: candidate.prefab, name: candidate.name, data: data });
+                    }
+                    j = j + 1;
+                }
+            }
+        }
+        a = a + 1;
+    }
+    return out;
+}
+
+// ---- triggers ----
+//
+// Triggers: areas in a scene that do something when the player (or anything with a position) goes into them, comes out, or presses the use key inside.
+//
+// A `trigger` entry of a scene file is a box (`x`, `y`, `z` its middle, `half_x`, `half_y`, `half_z`) with a few settings, so a game with no code of its own
+// for it can still have doors that open, pickups that talk and levels that end:
+//
+//   { "prefab": "trigger", "name": "switch", "x": 4, "y": 1, "z": 0, "half_x": 1, "half_y": 1, "half_z": 1,
+//     "on": "interact", "once": true, "action": "disable", "target": "door" }
+//
+//   on      "enter" (the step the point goes in), "leave" (the step it comes out), "interact" (the use key is pressed while it is inside),
+//           "stay" (every step it is inside). Default "enter".
+//   once    true: it works once, then is done until something `enable`s it again. Default false.
+//   enabled false: it does nothing until an action `enable`s it. Default true.
+//   action  what to tell the game to do, one of `trigger_actions()`:
+//             message  show `text`                      sound    play the sound file `sound`
+//             enable / disable / toggle  the entries named `target` (the game decides what that means for each: a model is hidden, a wall stops being there, a
+//                                        trigger stops or starts working)
+//             play     start the animator named `target` from its beginning (an animator with `hold: true` waits for this)
+//             level    go to level number `value` (1 is the first)
+//   target, text, sound, value   the arguments of the action
+//
+// The module only decides WHEN something fires; what each action does is the game's (the `Fired` it gets back says which, with the arguments). A game:
+//
+//   var triggers = triggers_from(&scene.entities);
+//   // every simulation step:
+//   let fired = triggers.update(player_x, player_y, player_z, use_key_pressed);
+//   for each f in fired: match f.action { "message" => show(f.text), "disable" => hide(f.target), ... }
+//   // an action that enables or disables a trigger by name:
+//   triggers.set_enabled("switch", true);
+
+pub struct Trigger {
+    name: String,
+    x: Float,
+    y: Float,
+    z: Float,
+    hx: Float,
+    hy: Float,
+    hz: Float,
+    on: String,
+    once: Bool,
+    enabled: Bool,
+    done: Bool,
+    inside: Bool,
+    action: String,
+    target: String,
+    text: String,
+    sound: String,
+    value: Float,
+}
+
+// What a trigger asks the game to do (see the header for the actions).
+pub struct Fired {
+    trigger: String,
+    action: String,
+    target: String,
+    text: String,
+    sound: String,
+    value: Float,
+}
+
+pub struct TriggerSet {
+    list: Vec<Trigger>,
+}
+
+// The actions a trigger can name, and the moments it can fire on.
+pub fn trigger_actions() -> Vec<String> {
+    var out = vec_of("message");
+    out.push("sound");
+    out.push("enable");
+    out.push("disable");
+    out.push("toggle");
+    out.push("play");
+    out.push("level");
+    return out;
+}
+
+pub fn trigger_moments() -> Vec<String> {
+    var out = vec_of("enter");
+    out.push("leave");
+    out.push("interact");
+    out.push("stay");
+    return out;
+}
+
+// A set of triggers from every `trigger` entry of a list of scene entries (the rest are skipped).
+pub fn triggers_from(entities: &Vec<SceneEntity>) -> TriggerSet {
+    var list = Vec<Trigger> { data: [], len: 0 };
+    var i = 0;
+    while i < entities.length() {
+        let e = entities.get(i);
+        if e.prefab == "trigger" {
+            list.push(Trigger {
+                name: e.name, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 1.0f), z: scene_num(&e, "z", 0.0f),
+                hx: scene_num(&e, "half_x", 1.0f), hy: scene_num(&e, "half_y", 1.0f), hz: scene_num(&e, "half_z", 1.0f),
+                on: scene_str(&e, "on", "enter"), once: scene_bool(&e, "once", false), enabled: scene_bool(&e, "enabled", true), done: false, inside: false,
+                action: scene_str(&e, "action", "message"), target: scene_str(&e, "target", ""), text: scene_str(&e, "text", ""),
+                sound: scene_str(&e, "sound", ""), value: scene_num(&e, "value", 0.0f),
+            });
+        }
+        i = i + 1;
+    }
+    return TriggerSet { list: list };
+}
+
+fn trigger_abs(v: Float) -> Float {
+    if v < 0.0f { return 0.0f - v; }
+    return v;
+}
+
+impl TriggerSet {
+    // Moves time on one step with the point at (x, y, z): the triggers that fire now, in the order they are in the scene. `use_key` is whether the use key was
+    // pressed this step (once per press, not while held).
+    fn update(&mut self, x: Float, y: Float, z: Float, use_key: Bool) -> Vec<Fired> {
+        var out = Vec<Fired> { data: [], len: 0 };
+        var i = 0;
+        while i < self.list.length() {
+            var t = self.list.get(i);
+            let now_inside = trigger_abs(x - t.x) <= t.hx && trigger_abs(y - t.y) <= t.hy && trigger_abs(z - t.z) <= t.hz;
+            var fire = false;
+            if t.enabled && !(t.once && t.done) {
+                if t.on == "enter" { fire = now_inside && !t.inside; }
+                else if t.on == "leave" { fire = !now_inside && t.inside; }
+                else if t.on == "interact" { fire = now_inside && use_key; }
+                else if t.on == "stay" { fire = now_inside; }
+            }
+            t.inside = now_inside;
+            if fire {
+                t.done = true;
+                out.push(Fired { trigger: t.name, action: t.action, target: t.target, text: t.text, sound: t.sound, value: t.value });
+            }
+            self.list.set(i, t);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Turns the triggers named `name` on or off (turning one on lets a `once` trigger work again). True when there was one.
+    fn set_enabled(&mut self, name: String, on: Bool) -> Bool {
+        var found = false;
+        var i = 0;
+        while i < self.list.length() {
+            var t = self.list.get(i);
+            if t.name == name {
+                t.enabled = on;
+                if on { t.done = false; }
+                self.list.set(i, t);
+                found = true;
+            }
+            i = i + 1;
+        }
+        return found;
+    }
+
+    // Whether the triggers named `name` are on now (false when there is none).
+    fn is_enabled(&self, name: String) -> Bool {
+        var i = 0;
+        while i < self.list.length() {
+            if self.list.get(i).name == name { return self.list.get(i).enabled; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn count(&self) -> Int {
+        return self.list.length();
+    }
+}
+
+// ---- kinds: what the game says its entities are ----
+//
+// The editor does not know what a "pickup" or a "door" of your game is until the game's own code says so. A game declares its kinds in a function, with plain calls, and writes them to
+// `assets/kinds.json`, which the editor reads: the kinds are in its Add menu, a new one starts with the numbers you gave, the Inspector shows its fields in this order with the right
+// widget for each (a number, a tick box, a list of choices, a file picked from the folders), and it is drawn as a box of the size and colour you said.
+//
+//     fn declare_kinds() -> Json {
+//         let k = kinds_new();
+//         let pickup = kind_add(&k, "pickup", "things to collect");        // the name is the entity's `prefab`; the second is the heading it is listed under
+//         kind_box(&pickup, 0.3f, 0.3f, 0.3f, 2);                          // drawn as a box with these half sizes (a `half_x`, `half_y` or `half_z` field of the entity wins), colour 0 to 6
+//         kind_int(&pickup, "value", 1);
+//         kind_choice(&pickup, "shape", &vec_of("coin"), "coin");         // (a Vec<String> of the choices)
+//         kind_file(&pickup, "sound", &vec_of(".wav"), "");               // (a Vec<String> of the endings)
+//         return k;
+//     }
+//
+//     fn main() {
+//         if kinds_describe_requested() { kinds_sync(&declare_kinds(), "assets/kinds.json"); return; }     // the editor's "Refresh kinds" starts the game this way
+//         kinds_sync(&declare_kinds(), "assets/kinds.json");                                               // and each start keeps the file up to date
+//         ...
+//     }
+//
+// Every kind has `x`, `y` and `z` without being asked. `kind_float`, `kind_int`, `kind_bool` and `kind_text` add a field of that type with a default.
+
+extern class KindsEnv = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+pub fn kinds_new() -> Json {
+    let k = json_object();
+    json_set(&k, "kinds", json_array());
+    return k;
+}
+
+// Declares a kind named `name` (the `prefab` of its entities), listed under the heading `category`; returns it to add fields to.
+pub fn kind_add(k: &Json, name: String, category: String) -> Json {
+    let kind = json_object();
+    json_set(&kind, "name", json_str(name));
+    json_set(&kind, "category", json_str(category));
+    json_set(&kind, "fields", json_array());
+    let list = json_get_or_null(k, "kinds");
+    json_push(&list, kind);
+    return json_last(&list);
+}
+
+// The last element of the array (the one just pushed; the same object, so what is set on it shows in the array).
+fn json_last(list: &Json) -> Json {
+    match json_at(list, json_len(list) - 1) {
+        Some { value: v } => { return v; }
+        None => { return json_null(); }
+    }
+}
+
+// How the editor draws the kind: a box of half sizes `hx`, `hy`, `hz` in colour `colour` (0 ink, 1 sage, 2 mustard, 3 purple, 4 tomato, 5 lavender, 6 paper).
+// A number as it is written in the file: to a thousandth, so 0.3f is 0.3 and not 0.30000001192092896.
+fn kind_round(v: Float) -> Double {
+    var r = 0.5f;
+    if v < 0.0f { r = -0.5f; }
+    return ((v * 1000.0f + r) as Int) as Double / 1000.0;
+}
+
+pub fn kind_box(kind: &Json, hx: Float, hy: Float, hz: Float, colour: Int) {
+    let b = json_object();
+    json_set(&b, "hx", json_num(kind_round(hx)));
+    json_set(&b, "hy", json_num(kind_round(hy)));
+    json_set(&b, "hz", json_num(kind_round(hz)));
+    json_set(&b, "colour", json_num(colour as Double));
+    json_set(kind, "box", b);
+}
+
+// One box of a shape made of several. Each number is a text that can use the entity's own settings: `kind_part(&door, "x", "y?1", "z", "0.1", "half_y?1", "half_x?0.8", 4)`
+// is a box centred on the entity's place (`y` one up when it has none), 0.1 wide, `half_y` tall (1 when it has none) and `half_x` deep (0.8), in colour 4. `+ - * /`, brackets,
+// `sin cos abs min max floor sqrt if(test, then, else) has(setting)` work in them; see the editor's README. A shape of parts replaces `kind_box`.
+pub fn kind_part(kind: &Json, cx: String, cy: String, cz: String, hx: String, hy: String, hz: String, colour: Int) {
+    if !json_has(kind, "parts") { json_set(kind, "parts", json_array()); }
+    let p = json_object();
+    json_set(&p, "cx", json_str(cx));
+    json_set(&p, "cy", json_str(cy));
+    json_set(&p, "cz", json_str(cz));
+    json_set(&p, "hx", json_str(hx));
+    json_set(&p, "hy", json_str(hy));
+    json_set(&p, "hz", json_str(hz));
+    json_set(&p, "colour", json_num(colour as Double));
+    json_push(&json_get_or_null(kind, "parts"), p);
+}
+
+// A number or integer field whose starting value is worked out when a new one is made, from where it is put (`x`, `z`): `kind_float_expr(&hazard, "x1", "x-2")`. The text is an
+// expression as in `kind_part`.
+pub fn kind_float_expr(kind: &Json, name: String, expr: String) {
+    let f = kind_field(kind, name, "float", json_str(expr));
+}
+
+pub fn kind_int_expr(kind: &Json, name: String, expr: String) {
+    let f = kind_field(kind, name, "int", json_str(expr));
+}
+
+// What a new one is called ("" for no name at all); without this it is called after the kind.
+pub fn kind_default_name(kind: &Json, name: String) {
+    json_set(kind, "default_name", json_str(name));
+}
+
+// The kind is not in the editor's Add menu (it has a button of its own, or is made by other means).
+pub fn kind_hide_in_add_menu(kind: &Json) {
+    json_set(kind, "add", json_bool(false));
+}
+
+// A new one gets no `x` and `z` (it is placed by other settings, like the two ends of a hazard).
+pub fn kind_no_place(kind: &Json) {
+    json_set(kind, "place", json_bool(false));
+}
+
+// How the kind looks on the editor's map (the view from above). The corners of its footprint are expressions; without this it is the place with 0.45 either way.
+pub fn kind_footprint(kind: &Json, x0: String, z0: String, x1: String, z1: String) {
+    let m = kind_map(kind);
+    let fp = json_array();
+    json_push(&fp, json_str(x0)); json_push(&fp, json_str(z0)); json_push(&fp, json_str(x1)); json_push(&fp, json_str(z1));
+    json_set(&m, "footprint", fp);
+}
+
+// The kind is drawn on the map as nothing at all (a number the world keeps, like a song's tempo), not as the plain box a kind without a description gets.
+pub fn kind_map_empty(kind: &Json) {
+    let m = kind_map(kind);
+}
+
+// The kind is not drawn in the 3D view at all.
+pub fn kind_invisible(kind: &Json) {
+    json_set(kind, "draw", json_str("none"));
+}
+
+fn kind_map(kind: &Json) -> Json {
+    if !json_has(kind, "map") {
+        let m = json_object();
+        json_set(&m, "draw", json_array());
+        json_set(kind, "map", m);
+    }
+    return json_get_or_null(kind, "map");
+}
+
+fn kind_map_item(kind: &Json, key: String, four: &Json, round: String, border: String, fill: String, line: String) {
+    let m = kind_map(kind);
+    let item = json_object();
+    json_set(&item, key, json_copy(four));
+    json_set(&item, "round", json_str(round));
+    json_set(&item, "border", json_str(border));
+    json_set(&item, "fill", json_str(fill));
+    json_set(&item, "line", json_str(line));
+    let list = json_get_or_null(&m, "draw");
+    json_push(&list, item);
+}
+
+fn kind_four(a: String, b: String, c: String, d: String) -> Json {
+    let l = json_array();
+    json_push(&l, json_str(a)); json_push(&l, json_str(b)); json_push(&l, json_str(c)); json_push(&l, json_str(d));
+    return l;
+}
+
+// A rectangle on the map, corners in world units (`fx0 fz0 fx1 fz1` are the footprint, `zoom` pixels to a unit); the corner radius and border in pixels, and the toolkit's fill
+// and line colour numbers (0 paper, 1 dim paper, 2 ink, 3 purple, 4 lavender, 5 tomato, 6 mustard, 8 faint ink, 9 sage; a line of -1 is none).
+pub fn kind_map_rect(kind: &Json, x0: String, z0: String, x1: String, z1: String, round: String, border: String, fill: String, line: String) {
+    kind_map_item(kind, "rect", &kind_four(x0, z0, x1, z1), round, border, fill, line);
+}
+
+// A mark on the map of a size in pixels, centred on a point in world units (a small block that shows which way a machine faces).
+pub fn kind_map_mark(kind: &Json, cx: String, cz: String, width: String, height: String, round: String, border: String, fill: String, line: String) {
+    kind_map_item(kind, "mark", &kind_four(cx, cz, width, height), round, border, fill, line);
+}
+
+// A row of dots on the map between two points in world units.
+pub fn kind_map_dots(kind: &Json, x1: String, z1: String, x2: String, z2: String, fill: String) {
+    kind_map_item(kind, "dots", &kind_four(x1, z1, x2, z2), "2", "0", fill, "-1");
+}
+
+// The kind is only a marker (the frame of a trigger, the bulb of a light): the editor does not draw it while a scene is being played.
+pub fn kind_marker(kind: &Json) {
+    json_set(kind, "marker", json_bool(true));
+}
+
+fn kind_field(kind: &Json, name: String, type_name: String, default_value: Json) -> Json {
+    let f = json_object();
+    json_set(&f, "name", json_str(name));
+    json_set(&f, "type", json_str(type_name));
+    json_set(&f, "default", default_value);
+    let list = json_get_or_null(kind, "fields");
+    json_push(&list, f);
+    return json_last(&list);
+}
+
+pub fn kind_float(kind: &Json, name: String, default_value: Float) {
+    let f = kind_field(kind, name, "float", json_num(kind_round(default_value)));
+}
+
+pub fn kind_int(kind: &Json, name: String, default_value: Int) {
+    let f = kind_field(kind, name, "int", json_num(default_value as Double));
+}
+
+pub fn kind_bool(kind: &Json, name: String, default_value: Bool) {
+    let f = kind_field(kind, name, "bool", json_bool(default_value));
+}
+
+pub fn kind_text(kind: &Json, name: String, default_value: String) {
+    let f = kind_field(kind, name, "string", json_str(default_value));
+}
+
+// A text field that is one of `choices` (the editor shows a list).
+pub fn kind_choice(kind: &Json, name: String, choices: &Vec<String>, default_value: String) {
+    let f = kind_field(kind, name, "choice", json_str(default_value));
+    let list = json_array();
+    var i = 0;
+    while i < choices.length() { json_push(&list, json_str(choices.get(i))); i = i + 1; }
+    json_set(&f, "choices", list);
+}
+
+// A path to a file of the project (the editor has a button that opens the file window on the folder, showing only files with these `endings`, like ".wav").
+pub fn kind_file(kind: &Json, name: String, endings: &Vec<String>, default_value: String) {
+    let f = kind_field(kind, name, "file", json_str(default_value));
+    let list = json_array();
+    var i = 0;
+    while i < endings.length() { json_push(&list, json_str(endings.get(i))); i = i + 1; }
+    json_set(&f, "endings", list);
+}
+
+// Whether the editor started the game only to learn its kinds (it sets `HC_DESCRIBE_KINDS`): then the game writes them with `kinds_sync` and ends, before opening a window.
+pub fn kinds_describe_requested() -> Bool {
+    return KindsEnv::getenv("HC_DESCRIBE_KINDS") != null;
+}
+
+// Writes the declared kinds to `path` when the file is not already the same (so the editor, which watches it, only reloads on a real change). True when it was written.
+pub fn kinds_sync(k: &Json, path: String) -> Bool {
+    let text = json_pretty(k, 2);
+    match fs_read_file(path) {
+        Ok { value: old } => { if old == text { return false; } }
+        Err { error: e } => {}
+    }
+    match fs_write_file(path, text) {
+        Ok { value: done } => { return true; }
+        Err { error: e } => { print("kinds: cannot write {path}: {e}"); return false; }
+    }
+}

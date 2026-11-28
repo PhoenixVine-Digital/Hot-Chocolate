@@ -1,0 +1,297 @@
+// Text on screen -- `use text;`. See stdlib/README.md. Depends on `graphics` (and what that needs).
+//
+// A `TextRenderer` draws strings over the 3D scene as flat 2D text: a score, a timer, a debug line, a message. It renders the printable ASCII characters
+// once, at startup, through the JDK's own font support into a texture (a fixed-width font, so every character is the same size), then draws a string
+// by laying one textured square per character in a single call.
+//
+//     let text = TextRenderer::new(20, 800, 600);                     // 20 pixel font, for an 800 x 600 window
+//     ...every frame, after the 3D scene:
+//     text.draw("score {score}", 12.0f, 12.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);       // x, y in pixels from the top left, scale, then red green blue alpha
+//
+// Positions are in window pixels with (0, 0) at the top left, x to the right and y down. `draw` switches blending on and depth testing off for its
+// own draw call and puts depth testing back on afterwards (the normal state for a 3D scene), so call it after everything else is drawn. A newline in
+// the string starts the next line. Characters outside the printable ASCII range show as a question mark.
+
+extern class JObjectTxt = "java.lang.Object" {}
+
+extern class JHintKeyTxt = "java.awt.RenderingHints$Key" {}
+
+extern class JImageTxt = "java.awt.image.BufferedImage" {
+    fn new(width: Int, height: Int, type: Int) -> Self;
+    fn createGraphics(&self) -> JGraphicsTxt;
+}
+
+extern class JGraphicsTxt = "java.awt.Graphics2D" {
+    fn setFont(&self, font: JFontTxt) -> Unit;
+    fn setColor(&self, color: JColorTxt) -> Unit;
+    fn setRenderingHint(&self, key: JHintKeyTxt, value: JObjectTxt) -> Unit;
+    fn getFontMetrics(&self) -> JFontMetricsTxt;
+    fn drawString(&self, text: String, x: Int, y: Int) -> Unit;
+    fn dispose(&self) -> Unit;
+}
+
+extern class JFontTxt = "java.awt.Font" {
+    fn new(name: String, style: Int, size: Int) -> Self;
+}
+
+extern class JColorTxt = "java.awt.Color" {
+    fn new(r: Int, g: Int, b: Int, a: Int) -> Self;
+}
+
+extern class JFillTxt = "java.awt.Graphics2D" {
+    fn fillRect(&self, x: Int, y: Int, width: Int, height: Int) -> Unit;
+}
+
+extern class JFontMetricsTxt = "java.awt.FontMetrics" {
+    fn charWidth(&self, ch: Int) -> Int;
+    fn getAscent(&self) -> Int;
+    fn getDescent(&self) -> Int;
+}
+
+extern class JRenderingHintsTxt = "java.awt.RenderingHints" {
+    static KEY_TEXT_ANTIALIASING: JHintKeyTxt;
+    static VALUE_TEXT_ANTIALIAS_ON: JObjectTxt;
+}
+
+extern class GL11Txt = "org.lwjgl.opengl.GL11" {
+    static GL_BLEND: Int;
+    static GL_SRC_ALPHA: Int;
+    static GL_ONE_MINUS_SRC_ALPHA: Int;
+    static GL_DEPTH_TEST: Int;
+    static fn glEnable(cap: Int) -> Unit;
+    static fn glDisable(cap: Int) -> Unit;
+    static fn glBlendFunc(sfactor: Int, dfactor: Int) -> Unit;
+    static fn glBindTexture(target: Int, texture: Int) -> Unit;
+    static fn glTexParameteri(target: Int, name: Int, value: Int) -> Unit;
+}
+
+// ASCII 32 (space) through 126 (~) plus a solid block (in a row of its own, below the letters): 16 columns by 7 rows of equal cells.
+// The picture of the letters: the characters drawn into an image with the font. Needs no graphics context (only Java's own drawing), so it can be made on
+// another thread while the window is being opened; `TextRenderer::from_atlas` then makes the texture from it.
+@sendable struct TextAtlas {
+    image: JImageTxt,
+    cell_w: Int,
+    cell_h: Int,
+    atlas_w: Int,
+    atlas_h: Int,
+}
+
+pub fn text_atlas(font_px: Int) -> TextAtlas {
+        let font = JFontTxt::new("Monospaced", 1, font_px);
+        // measure with a scratch image first: the cell size depends on the font
+        let probe = JImageTxt::new(4, 4, 2);
+        let probe_g = probe.createGraphics();
+        probe_g.setFont(font);
+        let metrics = probe_g.getFontMetrics();
+        let cell_w = metrics.charWidth(77) + 2;                       // 'M', plus a pixel of padding on each side
+        let cell_h = metrics.getAscent() + metrics.getDescent() + 2;
+        let ascent = metrics.getAscent();
+        probe_g.dispose();
+
+        let atlas_w = cell_w * 16;
+        // (one more row than the characters need: the solid block is in it, away from every letter, so that the edge of a letter, sampled at a fraction of a pixel when text is
+        // drawn at a size or place between pixels, does not pick up a line from the block next to it)
+        let atlas_h = cell_h * 7;
+        let image = JImageTxt::new(atlas_w, atlas_h, 2);              // TYPE_INT_ARGB: transparent until drawn on
+        let g = image.createGraphics();
+        g.setFont(font);
+        g.setRenderingHint(JRenderingHintsTxt::KEY_TEXT_ANTIALIASING, JRenderingHintsTxt::VALUE_TEXT_ANTIALIAS_ON);
+        g.setColor(JColorTxt::new(255, 255, 255, 255));
+        var code = 32;
+        while code <= 126 {
+            let slot = code - 32;
+            let col = slot % 16;
+            let row = slot / 16;
+            g.drawString(JCharTxt::toString(code), col * cell_w + 1, row * cell_h + 1 + ascent);
+            code = code + 1;
+        }
+        // the solid block, which `fill_rect` draws from, in a row of its own
+        (g as JFillTxt).fillRect(15 * cell_w, 6 * cell_h, cell_w, cell_h);
+        g.dispose();
+    return TextAtlas { image: image, cell_w: cell_w, cell_h: cell_h, atlas_w: atlas_w, atlas_h: atlas_h };
+}
+
+pub struct TextRenderer {
+    atlas: Texture,
+    shader: Shader,
+    vao: Int,
+    vbo: Int,
+    cell_w: Int,
+    cell_h: Int,
+    atlas_w: Int,
+    atlas_h: Int,
+    screen_w: Float,
+    screen_h: Float,
+    verts: JFloatBufferGfx,
+}
+
+impl TextRenderer {
+    // A renderer for a window `screen_w` by `screen_h` pixels, with characters about `font_px` pixels tall.
+    static fn new(font_px: Int, screen_w: Int, screen_h: Int) -> TextRenderer {
+        return TextRenderer::from_atlas(&text_atlas(font_px), screen_w, screen_h);
+    }
+
+    // The same from a letter picture already made (`text_atlas`).
+    static fn from_atlas(a: &TextAtlas, screen_w: Int, screen_h: Int) -> TextRenderer {
+        let cell_w = a.cell_w;
+        let cell_h = a.cell_h;
+        let atlas_w = a.atlas_w;
+        let atlas_h = a.atlas_h;
+        let atlas = Texture::from_image(a.image as JBufferedImageTex);
+        // (the picture does not wrap round: a letter of the top row, like "/", would otherwise take what is at the bottom edge of the picture into the top edge of its square)
+        GL11Txt::glBindTexture(3553, atlas.id);
+        GL11Txt::glTexParameteri(3553, 10242, 33071);
+        GL11Txt::glTexParameteri(3553, 10243, 33071);
+
+        let vertex_src = "#version 330 core\nlayout (location = 0) in vec2 aPos;\nlayout (location = 1) in vec2 aUV;\nuniform vec2 uScreen;\nout vec2 vUV;\nvoid main() \{\n    gl_Position = vec4(aPos.x / uScreen.x * 2.0 - 1.0, 1.0 - aPos.y / uScreen.y * 2.0, 0.0, 1.0);\n    vUV = aUV;\n\}\n";
+        let fragment_src = "#version 330 core\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uAtlas;\nuniform vec4 uColor;\nvoid main() \{\n    float a = texture(uAtlas, vUV).a;\n    FragColor = vec4(uColor.rgb, uColor.a * a);\n\}\n";
+        let shader = Shader::compile(vertex_src, fragment_src);
+        shader.use_program();
+        shader.set_int("uAtlas", 0);
+
+        // room for 1024 characters per draw call: 6 vertices of 4 floats each
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        GL20::glVertexAttribPointer(0, 2, GL11::GL_FLOAT, false, 16, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 2, GL11::GL_FLOAT, false, 16, 8 as Long);
+        GL20::glEnableVertexAttribArray(1);
+
+        return TextRenderer {
+            atlas: atlas, shader: shader, vao: vao, vbo: vbo,
+            cell_w: cell_w - 2, cell_h: cell_h, atlas_w: atlas_w, atlas_h: atlas_h,
+            screen_w: screen_w as Float, screen_h: screen_h as Float,
+            verts: BufferUtilsGfx::createFloatBuffer(1024 * 24),
+        };
+    }
+
+    // A filled rectangle with its top left corner at (x, y) pixels, `w` by `h` pixels, in the colour (r, g, b) with opacity a: a panel behind text, a dimming layer
+    // over the whole scene (`fill_rect(0, 0, screen_w, screen_h, 0, 0, 0, 0.5)`). Same state handling as `draw`.
+    fn fill_rect(&self, x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float) {
+        let buf = self.verts;
+        buf.clear();
+        // the middle of the solid cell, so the sample is solid whatever the filtering does at the edges
+        let cell_u = ((self.cell_w + 2) as Float) / (self.atlas_w as Float);
+        let cell_v = (self.cell_h as Float) / (self.atlas_h as Float);
+        let u = 15.0f * cell_u + cell_u * 0.5f;
+        let v = 6.0f * cell_v + cell_v * 0.5f;
+        buf.put(x); buf.put(y); buf.put(u); buf.put(v);
+        buf.put(x + w); buf.put(y); buf.put(u); buf.put(v);
+        buf.put(x + w); buf.put(y + h); buf.put(u); buf.put(v);
+        buf.put(x); buf.put(y); buf.put(u); buf.put(v);
+        buf.put(x + w); buf.put(y + h); buf.put(u); buf.put(v);
+        buf.put(x); buf.put(y + h); buf.put(u); buf.put(v);
+        buf.flip();
+        GL11Txt::glDisable(GL11Txt::GL_DEPTH_TEST);
+        GL11Txt::glEnable(GL11Txt::GL_BLEND);
+        GL11Txt::glBlendFunc(GL11Txt::GL_SRC_ALPHA, GL11Txt::GL_ONE_MINUS_SRC_ALPHA);
+        self.shader.use_program();
+        self.shader.set_vec2("uScreen", self.screen_w, self.screen_h);
+        self.shader.set_vec4("uColor", r, g, b, a);
+        self.atlas.bind();
+        GL30::glBindVertexArray(self.vao);
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, self.vbo);
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, buf, GL15::GL_DYNAMIC_DRAW);
+        GL11::glDrawArrays(GL11::GL_TRIANGLES, 0, 6);
+        buf.clear();
+        GL11Txt::glDisable(GL11Txt::GL_BLEND);
+        GL11Txt::glEnable(GL11Txt::GL_DEPTH_TEST);
+    }
+
+    // Tell the renderer the window changed size.
+    fn set_screen(&mut self, screen_w: Int, screen_h: Int) {
+        self.screen_w = screen_w as Float;
+        self.screen_h = screen_h as Float;
+    }
+
+    // How wide `text` is when drawn at `scale`, in pixels (the widest line, if it has several).
+    fn width(&self, text: String, scale: Float) -> Float {
+        var widest = 0;
+        var line = 0;
+        var i = 0;
+        while i < text.length() {
+            if text.codePointAt(i) == 10 {
+                if line > widest { widest = line; }
+                line = 0;
+            } else {
+                line = line + 1;
+            }
+            i = i + 1;
+        }
+        if line > widest { widest = line; }
+        return (widest * self.cell_w) as Float * scale;
+    }
+
+    // How tall `lines` lines are when drawn at `scale`, in pixels.
+    fn height(&self, lines: Int, scale: Float) -> Float {
+        return (lines * self.cell_h) as Float * scale;
+    }
+
+    // Draws `text` with its top left corner at (x, y) pixels, `scale` times the font size, in the colour (r, g, b) with opacity a, all 0 to 1.
+    // At most 1024 characters per call; the rest are left off.
+    fn draw(&self, text: String, x: Float, y: Float, scale: Float, r: Float, g: Float, b: Float, a: Float) {
+        let buf = self.verts;
+        buf.clear();
+        let step_x = (self.cell_w as Float) * scale;
+        let step_y = (self.cell_h as Float) * scale;
+        let cell_u = ((self.cell_w + 2) as Float) / (self.atlas_w as Float);
+        let cell_v = (self.cell_h as Float) / (self.atlas_h as Float);
+        var pen_x = x;
+        var pen_y = y;
+        var quads = 0;
+        var i = 0;
+        while i < text.length() && quads < 1024 {
+            var code = text.codePointAt(i);
+            if code == 10 {
+                pen_x = x;
+                pen_y = pen_y + step_y;
+            } else {
+                if code < 32 || code > 126 { code = 63; }
+                if code != 32 {
+                    let slot = code - 32;
+                    let u0 = ((slot % 16) as Float) * cell_u;
+                    let v0 = ((slot / 16) as Float) * cell_v;
+                    let u1 = u0 + cell_u;
+                    let v1 = v0 + cell_v;
+                    // the cell includes a pixel of padding on each side, so the quad is that much wider too
+                    let x0 = pen_x - scale;
+                    let x1 = pen_x + step_x + scale;
+                    let y0 = pen_y;
+                    let y1 = pen_y + step_y;
+                    buf.put(x0); buf.put(y0); buf.put(u0); buf.put(v0);
+                    buf.put(x1); buf.put(y0); buf.put(u1); buf.put(v0);
+                    buf.put(x1); buf.put(y1); buf.put(u1); buf.put(v1);
+                    buf.put(x0); buf.put(y0); buf.put(u0); buf.put(v0);
+                    buf.put(x1); buf.put(y1); buf.put(u1); buf.put(v1);
+                    buf.put(x0); buf.put(y1); buf.put(u0); buf.put(v1);
+                    quads = quads + 1;
+                }
+                pen_x = pen_x + step_x;
+            }
+            i = i + 1;
+        }
+        if quads == 0 { return; }
+        buf.flip();
+
+        GL11Txt::glDisable(GL11Txt::GL_DEPTH_TEST);
+        GL11Txt::glEnable(GL11Txt::GL_BLEND);
+        GL11Txt::glBlendFunc(GL11Txt::GL_SRC_ALPHA, GL11Txt::GL_ONE_MINUS_SRC_ALPHA);
+        self.shader.use_program();
+        self.shader.set_vec2("uScreen", self.screen_w, self.screen_h);
+        self.shader.set_vec4("uColor", r, g, b, a);
+        self.atlas.bind();
+        GL30::glBindVertexArray(self.vao);
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, self.vbo);
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, buf, GL15::GL_DYNAMIC_DRAW);
+        GL11::glDrawArrays(GL11::GL_TRIANGLES, 0, quads * 6);
+        buf.clear();
+        GL11Txt::glDisable(GL11Txt::GL_BLEND);
+        GL11Txt::glEnable(GL11Txt::GL_DEPTH_TEST);
+    }
+}
+
+extern class JCharTxt = "java.lang.Character" {
+    static fn toString(codePoint: Int) -> String;
+}

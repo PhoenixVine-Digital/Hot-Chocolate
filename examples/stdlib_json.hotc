@@ -1,0 +1,88 @@
+// `use json;` -- parse, read, build and write JSON. Prints the same lines the comments show.
+use json;
+
+fn show_error(text: String) {
+    match json_parse(text) {
+        Ok { value } => { print("parsed?!"); }
+        Err { error } => { print(error); }
+    }
+}
+
+fn main() {
+    let text = "\{\"name\": \"Ada\", \"age\": 36, \"admin\": true, \"score\": 9.5, \"tags\": [\"x\", \"y\"], \"address\": \{\"city\": \"London\"\}, \"nothing\": null\}";
+    match json_parse(text) {
+        Ok { value } => {
+            print(json_as_string(&json_get_or_null(&value, "name"), "?"));                        // Ada
+            print(json_as_int(&json_get_or_null(&value, "age"), -1));                             // 36
+            print(json_as_bool(&json_get_or_null(&value, "admin"), false));                       // true
+            print(json_as_double(&json_get_or_null(&value, "score"), 0.0));                       // 9.5
+            let tags = json_get_or_null(&value, "tags");
+            let tag_x = json_as_string(&json_get_or_null(&tags, "x"), "-");
+            print("{json_len(&tags)} {tag_x}");   // 2 -
+            match json_at(&tags, 1) {
+                Some { value: second } => { print(json_as_string(&second, "?")); }                // y
+                None => { print("none"); }
+            }
+            let city = json_get_or_null(&json_get_or_null(&value, "address"), "city");
+            print(json_as_string(&city, "?"));                                                    // London
+            print(json_is_null(&json_get_or_null(&value, "nothing")));                            // true
+            print(json_is_null(&json_get_or_null(&value, "missing")));                            // true
+            print(json_as_string(&json_get_or_null(&value, "age"), "not a string"));              // not a string
+            let keys = json_keys(&value);
+            print("{keys.length()} {keys.get(0)} {keys.get(6)}");                                 // 7 name nothing
+            print(json_to_string(&value));
+        }
+        Err { error } => { print(error); }
+    }
+    // {"name":"Ada","age":36,"admin":true,"score":9.5,"tags":["x","y"],"address":{"city":"London"},"nothing":null}
+
+    // building a document
+    let doc = json_object();
+    json_set(&doc, "id", json_int(7));
+    json_set(&doc, "ok", json_bool(true));
+    json_set(&doc, "ratio", json_num(0.25));
+    json_set(&doc, "title", json_str("say \"hi\"\nnow"));
+    let list = json_array();
+    json_push(&list, json_int(1));
+    json_push(&list, json_str("two"));
+    json_push(&list, json_null());
+    json_set(&doc, "list", list);
+    json_set(&doc, "id", json_int(8));
+    print(json_to_string(&doc));
+    // {"id":8,"ok":true,"ratio":0.25,"title":"say \"hi\"\nnow","list":[1,"two",null]}
+    print(json_pretty(&doc, 2));
+    // {
+    //   "id": 8,
+    //   "ok": true,
+    //   "ratio": 0.25,
+    //   "title": "say \"hi\"\nnow",
+    //   "list": [
+    //     1,
+    //     "two",
+    //     null
+    //   ]
+    // }
+
+    // round trip
+    match json_parse(json_to_string(&doc)) {
+        Ok { value } => { print(json_to_string(&value) == json_to_string(&doc)); }                 // true
+        Err { error } => { print(error); }
+    }
+    // escapes and numbers
+    match json_parse("[\"a\\tb\\u0041\\\\\", -12, 1e3, 0.5e-1, \"\"]") {
+        Ok { value } => {
+            print(json_to_string(&value));                                                        // ["a\tbA\\",-12,1000,0.05,""]
+            print(json_len(&value));                                                              // 5
+        }
+        Err { error } => { print(error); }
+    }
+
+    // errors say where
+    show_error("\{\"a\": \}");              // unexpected character at position 6
+    show_error("[1, 2");                  // expected ',' or ']' at position 5
+    show_error("\{\"a\" 1\}");              // expected ':' at position 5
+    show_error("tru");                    // unexpected character at position 0
+    show_error("[1] x");                  // unexpected trailing text at position 4
+    show_error("\"abc");                  // unterminated string at position 4
+    show_error("");                       // unexpected end of input at position 0
+}

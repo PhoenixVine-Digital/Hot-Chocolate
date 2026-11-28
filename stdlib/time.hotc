@@ -1,0 +1,315 @@
+// Clock, durations and calendar dates -- `use time;`. See stdlib/README.md. No dependencies.
+//
+// Times are milliseconds since 1970-01-01T00:00:00Z (`Long`). The calendar is the proleptic Gregorian one in UTC; there
+// are no time zones or daylight saving. Everything is plain Hot Chocolate arithmetic (no `java.time`), so it behaves the
+// same on every JVM.
+
+extern class __TimeSystem = "java.lang.System" {
+    static fn currentTimeMillis() -> Long;
+    static fn nanoTime() -> Long;
+}
+extern class __TimeThread = "java.lang.Thread" {
+    static fn sleep(ms: Long);
+}
+
+// --- clock ---
+
+// The current time, in milliseconds since the epoch.
+pub fn time_now_ms() -> Long {
+    return __TimeSystem::currentTimeMillis();
+}
+
+// A monotonic clock in nanoseconds: only differences between two readings mean anything. Use it to time code.
+pub fn time_now_ns() -> Long {
+    return __TimeSystem::nanoTime();
+}
+
+// Pauses the current thread.
+pub fn time_sleep_ms(ms: Long) {
+    __TimeThread::sleep(ms);
+}
+
+// Measures how long something takes: `let w = stopwatch_start(); ... print(w.elapsed_ms());`.
+pub struct Stopwatch {
+    started_ns: Long,
+}
+
+pub fn stopwatch_start() -> Stopwatch {
+    return Stopwatch { started_ns: __TimeSystem::nanoTime() };
+}
+
+impl Stopwatch {
+    fn elapsed_ns(&self) -> Long {
+        return __TimeSystem::nanoTime() - self.started_ns;
+    }
+
+    fn elapsed_ms(&self) -> Long {
+        return (__TimeSystem::nanoTime() - self.started_ns) / 1000000L;
+    }
+
+    fn restart(&mut self) {
+        self.started_ns = __TimeSystem::nanoTime();
+    }
+}
+
+// --- durations ---
+
+// A duration as text: `"350ms"`, `"7s"`, `"2m 05s"`, `"1h 02m 03s"`, `"3d 04h 00m 00s"`. Sub-second parts are dropped once
+// it reaches a whole second; negative durations get a leading minus.
+pub fn time_format_duration(ms: Long) -> String {
+    var total = ms;
+    var sign = "";
+    if total < 0L {
+        sign = "-";
+        total = -total;
+    }
+    if total < 1000L { return sign + "{total}ms"; }
+    let secs_total = total / 1000L;
+    let days = secs_total / 86400L;
+    let hours = (secs_total % 86400L) / 3600L;
+    let minutes = (secs_total % 3600L) / 60L;
+    let secs = secs_total % 60L;
+    if days > 0L { return sign + "{days}d " + time_two(hours) + "h " + time_two(minutes) + "m " + time_two(secs) + "s"; }
+    if hours > 0L { return sign + "{hours}h " + time_two(minutes) + "m " + time_two(secs) + "s"; }
+    if minutes > 0L { return sign + "{minutes}m " + time_two(secs) + "s"; }
+    return sign + "{secs}s";
+}
+
+fn time_two(n: Long) -> String {
+    if n < 10L { return "0{n}"; }
+    return "{n}";
+}
+
+// --- calendar (UTC) ---
+
+// Floor division and modulus for a positive divisor, correct for negative dividends (times before 1970).
+fn time_floor_div(a: Long, b: Long) -> Long {
+    var q = a / b;
+    if (a % b) < 0L { q = q - 1L; }
+    return q;
+}
+
+fn time_floor_mod(a: Long, b: Long) -> Long {
+    return a - time_floor_div(a, b) * b;
+}
+
+// Year, month (1-12) and day (1-31) of the day containing `ms`, via the days-from-civil algorithm.
+pub struct CivilDate {
+    year: Int,
+    month: Int,
+    day: Int,
+}
+
+pub fn time_civil_date(ms: Long) -> CivilDate {
+    let days = time_floor_div(ms, 86400000L);
+    let z = days + 719468L;
+    let era = time_floor_div(z, 146097L);
+    let doe = z - era * 146097L;
+    let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L;
+    let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L);
+    let mp = (5L * doy + 2L) / 153L;
+    let day = doy - (153L * mp + 2L) / 5L + 1L;
+    var month = mp + 3L;
+    if mp >= 10L { month = mp - 9L; }
+    var year = yoe + era * 400L;
+    if month <= 2L { year = year + 1L; }
+    return CivilDate { year: year as Int, month: month as Int, day: day as Int };
+}
+
+pub fn time_year(ms: Long) -> Int {
+    return time_civil_date(ms).year;
+}
+
+pub fn time_month(ms: Long) -> Int {
+    return time_civil_date(ms).month;
+}
+
+pub fn time_day(ms: Long) -> Int {
+    return time_civil_date(ms).day;
+}
+
+pub fn time_hour(ms: Long) -> Int {
+    return (time_floor_mod(ms, 86400000L) / 3600000L) as Int;
+}
+
+pub fn time_minute(ms: Long) -> Int {
+    return (time_floor_mod(ms, 3600000L) / 60000L) as Int;
+}
+
+pub fn time_second(ms: Long) -> Int {
+    return (time_floor_mod(ms, 60000L) / 1000L) as Int;
+}
+
+pub fn time_millisecond(ms: Long) -> Int {
+    return time_floor_mod(ms, 1000L) as Int;
+}
+
+// 0 = Sunday ... 6 = Saturday.
+pub fn time_weekday(ms: Long) -> Int {
+    return time_floor_mod(time_floor_div(ms, 86400000L) + 4L, 7L) as Int;
+}
+
+// Milliseconds since the epoch of 00:00:00.000 UTC on the given date (month 1-12, day 1-31).
+pub fn time_from_civil(year: Int, month: Int, day: Int) -> Long {
+    var y = year as Long;
+    let m = month as Long;
+    if m <= 2L { y = y - 1L; }
+    let era = time_floor_div(y, 400L);
+    let yoe = y - era * 400L;
+    var mp = m - 3L;
+    if m <= 2L { mp = m + 9L; }
+    let doy = (153L * mp + 2L) / 5L + (day as Long) - 1L;
+    let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy;
+    let days = era * 146097L + doe - 719468L;
+    return days * 86400000L;
+}
+
+fn time_pad(n: Int, width: Int) -> String {
+    var s = "{n}";
+    while s.length() < width {
+        s = "0" + s;
+    }
+    return s;
+}
+
+// Formats `ms` (UTC) by `pattern`, in which these runs of letters are replaced and everything else is copied as is:
+// `yyyy` year, `MM` month, `dd` day, `HH` hour (00-23), `mm` minute, `ss` second, `SSS` millisecond.
+// `time_format_utc(ms, "yyyy-MM-dd HH:mm:ss")` is `"2026-10-14 09:05:03"`.
+pub fn time_format_utc(ms: Long, pattern: String) -> String {
+    let date = time_civil_date(ms);
+    var out = "";
+    var i = 0;
+    while i < pattern.length() {
+        let rest = pattern.substring(i, pattern.length());
+        if time_starts(rest, "yyyy") {
+            out = out + time_pad(date.year, 4);
+            i = i + 4;
+        } else if time_starts(rest, "MM") {
+            out = out + time_pad(date.month, 2);
+            i = i + 2;
+        } else if time_starts(rest, "dd") {
+            out = out + time_pad(date.day, 2);
+            i = i + 2;
+        } else if time_starts(rest, "HH") {
+            out = out + time_pad(time_hour(ms), 2);
+            i = i + 2;
+        } else if time_starts(rest, "mm") {
+            out = out + time_pad(time_minute(ms), 2);
+            i = i + 2;
+        } else if time_starts(rest, "ss") {
+            out = out + time_pad(time_second(ms), 2);
+            i = i + 2;
+        } else if time_starts(rest, "SSS") {
+            out = out + time_pad(time_millisecond(ms), 3);
+            i = i + 3;
+        } else {
+            out = out + pattern.substring(i, i + 1);
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+fn time_starts(s: String, prefix: String) -> Bool {
+    if prefix.length() > s.length() { return false; }
+    return s.substring(0, prefix.length()) == prefix;
+}
+
+// `"2026-10-14T09:05:03Z"`.
+pub fn time_iso_utc(ms: Long) -> String {
+    return time_format_utc(ms, "yyyy-MM-dd") + "T" + time_format_utc(ms, "HH:mm:ss") + "Z";
+}
+
+// --- Duration and Instant: time with units ---
+//
+// A bare `Long` of milliseconds invites mixing it up with seconds. These two types keep the unit in the type: a `Duration` is a
+// length of time, an `Instant` a point on the millisecond clock above, and the operators combine them the only ways that make
+// sense -- `instant - instant` is a `Duration`, `instant + duration` an `Instant`, durations add, subtract, scale by a number and
+// compare (`<`, `<=`, `>`, `>=`, `==`), while `instant + instant` or `duration + 5` are compile errors.
+//
+//     let start = instant_now();
+//     ... work ...
+//     let took = instant_now() - start;                  // Duration
+//     if took > duration_seconds(2L) { print("slow: " + took.format()); }
+//     let deadline = start + duration_minutes(5L);       // Instant
+
+pub struct Duration {
+    ms: Long,
+}
+
+pub fn duration_ms(ms: Long) -> Duration {
+    return Duration { ms: ms };
+}
+
+pub fn duration_seconds(s: Long) -> Duration {
+    return Duration { ms: s * 1000L };
+}
+
+pub fn duration_minutes(m: Long) -> Duration {
+    return Duration { ms: m * 60000L };
+}
+
+pub fn duration_hours(h: Long) -> Duration {
+    return Duration { ms: h * 3600000L };
+}
+
+pub fn duration_days(d: Long) -> Duration {
+    return Duration { ms: d * 86400000L };
+}
+
+impl Duration {
+    fn add(&self, other: &Duration) -> Duration { return Duration { ms: self.ms + other.ms }; }
+    fn sub(&self, other: &Duration) -> Duration { return Duration { ms: self.ms - other.ms }; }
+    // scaled by a plain number: `duration_seconds(2L) * 3L`
+    fn mul(&self, k: Long) -> Duration { return Duration { ms: self.ms * k }; }
+    fn div(&self, k: Long) -> Duration { return Duration { ms: self.ms / k }; }
+    fn eq(&self, other: &Duration) -> Bool { return self.ms == other.ms; }
+    fn lt(&self, other: &Duration) -> Bool { return self.ms < other.ms; }
+    fn le(&self, other: &Duration) -> Bool { return self.ms <= other.ms; }
+    fn gt(&self, other: &Duration) -> Bool { return self.ms > other.ms; }
+    fn ge(&self, other: &Duration) -> Bool { return self.ms >= other.ms; }
+
+    // The length as a bare number, for the rare API that wants one.
+    fn milliseconds(&self) -> Long { return self.ms; }
+    fn whole_seconds(&self) -> Long { return self.ms / 1000L; }
+    fn seconds(&self) -> Double { return (self.ms as Double) / 1000.0; }
+    fn minutes(&self) -> Double { return (self.ms as Double) / 60000.0; }
+    fn is_negative(&self) -> Bool { return self.ms < 0L; }
+
+    // `"1h 02m 03s"`, see `time_format_duration`.
+    fn format(&self) -> String { return time_format_duration(self.ms); }
+}
+
+pub struct Instant {
+    ms: Long,
+}
+
+// The current time.
+pub fn instant_now() -> Instant {
+    return Instant { ms: __TimeSystem::currentTimeMillis() };
+}
+
+// The instant `ms` milliseconds after 1970-01-01T00:00:00Z.
+pub fn instant_from_ms(ms: Long) -> Instant {
+    return Instant { ms: ms };
+}
+
+impl Instant {
+    // `later - earlier` is how long it took
+    fn sub(&self, other: &Instant) -> Duration { return Duration { ms: self.ms - other.ms }; }
+    // `start + duration_seconds(30L)`
+    fn add(&self, d: &Duration) -> Instant { return Instant { ms: self.ms + d.ms }; }
+    fn minus(&self, d: &Duration) -> Instant { return Instant { ms: self.ms - d.ms }; }
+    fn eq(&self, other: &Instant) -> Bool { return self.ms == other.ms; }
+    fn lt(&self, other: &Instant) -> Bool { return self.ms < other.ms; }
+    fn le(&self, other: &Instant) -> Bool { return self.ms <= other.ms; }
+    fn gt(&self, other: &Instant) -> Bool { return self.ms > other.ms; }
+    fn ge(&self, other: &Instant) -> Bool { return self.ms >= other.ms; }
+
+    // Milliseconds since the epoch, for the rare API that wants a bare number.
+    fn epoch_ms(&self) -> Long { return self.ms; }
+    // How long ago this instant was.
+    fn elapsed(&self) -> Duration { return Duration { ms: __TimeSystem::currentTimeMillis() - self.ms }; }
+    // `"2026-10-14T09:05:03Z"`
+    fn iso(&self) -> String { return time_iso_utc(self.ms); }
+}

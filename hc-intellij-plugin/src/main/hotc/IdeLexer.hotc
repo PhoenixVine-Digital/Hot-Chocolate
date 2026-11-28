@@ -1,0 +1,268 @@
+module hc.intellij.front;
+
+// --- The compiler's own lexer, as the IDE's lexer ---
+//
+// `ide_tokenize` runs the compiler's real `Lexer` (the one every build uses) over a source text and returns the
+// tokens the editor needs, so the plugin can no longer disagree with the compiler about what a token is: the
+// keyword set, the soft keywords, the numeric literal forms and the operators are all the compiler's.
+// What an IDE adds on top of a compiler lexer, done here:
+//   * trivia -- the compiler throws whitespace and `//` comments away; the editor needs every character
+//     covered, so the gaps between tokens are emitted as WHITE_SPACE / LINE_COMMENT;
+//   * error tolerance -- a build stops at the first lexical error; an editor must keep going while the user
+//     types (unterminated string ...), so a token that fails to lex becomes one BAD token up to the end of
+//     the line and lexing resumes after it;
+//   * interpolated strings with real offsets -- the compiler lexes `"a {x} b"` through a sub-lexer on the
+//     embedded text (so those tokens have offsets relative to the snippet); here the literal is walked
+//     directly and the embedded expression is lexed recursively with the right base offset, giving
+//     ISTRING_BEGIN / ISTRING_PART / LBRACE <expression tokens> RBRACE / ISTRING_END.
+// The result is a flat `[String]`, one entry per token: "<CATEGORY> <start> <end>" (offsets into `src`). The
+// categories are the plugin's own token-type names; the category of every compiler token kind comes from the
+// exhaustive `tok_category` match below -- a new `TokType` variant is a COMPILE ERROR here until classified.
+
+fn tok_category(k: TokType) -> String {
+    match k {
+        INT => { return "INT"; }
+        LONG => { return "LONG"; }
+        FLOAT => { return "FLOAT"; }
+        DOUBLE => { return "DOUBLE"; }
+        STRING => { return "STRING"; }
+        IDENT => { return "IDENT"; }
+        CHAR => { return "CHAR"; }
+        ISTRING_BEGIN => { return "ISTRING_BEGIN"; }
+        ISTRING_PART => { return "ISTRING_PART"; }
+        ISTRING_END => { return "ISTRING_END"; }
+        FN => { return "KEYWORD"; }
+        STRUCT => { return "KEYWORD"; }
+        LET => { return "KEYWORD"; }
+        VAR => { return "KEYWORD"; }
+        IF => { return "KEYWORD"; }
+        ELSE => { return "KEYWORD"; }
+        WHILE => { return "KEYWORD"; }
+        FOR => { return "KEYWORD"; }
+        IN => { return "KEYWORD"; }
+        RETURN => { return "KEYWORD"; }
+        TRUE => { return "TRUE"; }
+        FALSE => { return "FALSE"; }
+        IMPL => { return "KEYWORD"; }
+        MUT => { return "KEYWORD"; }
+        ARENA => { return "KEYWORD"; }
+        INTERFACE => { return "KEYWORD"; }
+        DYN => { return "KEYWORD"; }
+        ENUM => { return "KEYWORD"; }
+        MATCH => { return "KEYWORD"; }
+        BY => { return "KEYWORD"; }
+        SEALED => { return "KEYWORD"; }
+        EXTERN => { return "KEYWORD"; }
+        CLASS => { return "KEYWORD"; }
+        MODULE => { return "KEYWORD"; }
+        PUB => { return "KEYWORD"; }
+        PRIV => { return "KEYWORD"; }
+        OPEN => { return "KEYWORD"; }
+        EXTEND => { return "KEYWORD"; }
+        STATIC => { return "KEYWORD"; }
+        AS => { return "KEYWORD"; }
+        TRY => { return "KEYWORD"; }
+        CATCH => { return "KEYWORD"; }
+        THROW => { return "KEYWORD"; }
+        EXTENDS => { return "KEYWORD"; }
+        OVERRIDE => { return "KEYWORD"; }
+        NULL => { return "NULL"; }
+        IS => { return "KEYWORD"; }
+        USE => { return "KEYWORD"; }
+        FINALLY => { return "KEYWORD"; }
+        BREAK => { return "KEYWORD"; }
+        CONTINUE => { return "KEYWORD"; }
+        DEV => { return "KEYWORD"; }
+        PARALLEL => { return "KEYWORD"; }
+        SEQUENCE => { return "KEYWORD"; }
+        COMPONENT => { return "KEYWORD"; }
+        SYSTEM => { return "KEYWORD"; }
+        RESOURCE => { return "KEYWORD"; }
+        UNIT => { return "KEYWORD"; }
+        TYPESTATE => { return "KEYWORD"; }
+        STATE => { return "KEYWORD"; }
+        EVENT => { return "KEYWORD"; }
+        HANDLE => { return "KEYWORD"; }
+        CONST => { return "KEYWORD"; }
+        MACRO => { return "KEYWORD"; }
+        DEFER => { return "KEYWORD"; }
+        USING => { return "KEYWORD"; }
+        LPAREN => { return "LPAREN"; }
+        RPAREN => { return "RPAREN"; }
+        LBRACE => { return "LBRACE"; }
+        RBRACE => { return "RBRACE"; }
+        LBRACKET => { return "LBRACKET"; }
+        RBRACKET => { return "RBRACKET"; }
+        COMMA => { return "COMMA"; }
+        COLON => { return "COLON"; }
+        COLONCOLON => { return "COLONCOLON"; }
+        ARROW => { return "ARROW"; }
+        FATARROW => { return "FATARROW"; }
+        SEMI => { return "SEMI"; }
+        DOT => { return "DOT"; }
+        DOTDOT => { return "DOTDOT"; }
+        DOTDOTEQ => { return "DOTDOTEQ"; }
+        PLUS => { return "OPERATOR"; }
+        MINUS => { return "OPERATOR"; }
+        STAR => { return "OPERATOR"; }
+        SLASH => { return "OPERATOR"; }
+        PERCENT => { return "OPERATOR"; }
+        EQ => { return "OPERATOR"; }
+        EQEQ => { return "OPERATOR"; }
+        BANGEQ => { return "OPERATOR"; }
+        LT => { return "OPERATOR"; }
+        LTEQ => { return "OPERATOR"; }
+        GT => { return "OPERATOR"; }
+        GTEQ => { return "OPERATOR"; }
+        BANG => { return "OPERATOR"; }
+        AMP => { return "OPERATOR"; }
+        AMPAMP => { return "OPERATOR"; }
+        PIPE => { return "OPERATOR"; }
+        PIPEPIPE => { return "OPERATOR"; }
+        PIPEGT => { return "OPERATOR"; }
+        QUESTION => { return "OPERATOR"; }
+        AT => { return "AT"; }
+        CARET => { return "OPERATOR"; }
+        LTLT => { return "OPERATOR"; }
+        DOC_COMMENT => { return "DOC_COMMENT"; }
+        EOF => { return "EOF"; }
+    }
+}
+
+fn ide_emit(out: &mut Vec<String>, cat: String, base: Int, start: Int, end: Int) {
+    let s = base + start;
+    let e = base + end;
+    out.push("{cat} {s} {e}");
+}
+
+// Whitespace and `//` comments between two tokens.
+fn ide_gap(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
+    var i = a;
+    while i < b {
+        if src.codePointAt(i) == 47 && i + 1 < b && src.codePointAt(i + 1) == 47 {
+            var j = i;
+            while j < b && src.codePointAt(j) != 10 {
+                j = j + 1;
+            }
+            ide_emit(out, "LINE_COMMENT", base, i, j);
+            i = j;
+        } else {
+            var k = i;
+            while k < b && !(src.codePointAt(k) == 47 && k + 1 < b && src.codePointAt(k + 1) == 47) {
+                k = k + 1;
+            }
+            ide_emit(out, "WHITE_SPACE", base, i, k);
+            i = k;
+        }
+    }
+}
+
+// Index of the `}` matching an already-opened `{` whose body starts at `from`, scanning no further than `limit`.
+fn ide_match_brace(src: String, from: Int, limit: Int) -> Int {
+    var depth = 1;
+    var i = from;
+    while i < limit {
+        let c = src.codePointAt(i);
+        if c == 92 {
+            i = i + 2;
+        } else if c == 34 {
+            i = i + 1;
+            while i < limit && src.codePointAt(i) != 34 {
+                if src.codePointAt(i) == 92 { i = i + 1; }
+                i = i + 1;
+            }
+            i = i + 1;
+        } else if c == 123 {
+            depth = depth + 1;
+            i = i + 1;
+        } else if c == 125 {
+            depth = depth - 1;
+            if depth == 0 { return i; }
+            i = i + 1;
+        } else {
+            i = i + 1;
+        }
+    }
+    return limit;
+}
+
+// `src[a..b)` is a whole string literal containing `{...}` interpolation (a and b-1 are the quotes).
+fn ide_istring(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
+    ide_emit(out, "ISTRING_BEGIN", base, a, a + 1);
+    var seg = a + 1;
+    var i = a + 1;
+    while i < b - 1 {
+        let c = src.codePointAt(i);
+        if c == 92 {
+            i = i + 2;
+        } else if c == 123 {
+            if i > seg { ide_emit(out, "ISTRING_PART", base, seg, i); }
+            ide_emit(out, "LBRACE", base, i, i + 1);
+            let close = ide_match_brace(src, i + 1, b - 1);
+            ide_collect(src.substring(i + 1, close), base + i + 1, out);
+            if close < b - 1 { ide_emit(out, "RBRACE", base, close, close + 1); }
+            i = close + 1;
+            seg = i;
+        } else {
+            i = i + 1;
+        }
+    }
+    if b - 1 > seg { ide_emit(out, "ISTRING_PART", base, seg, b - 1); }
+    ide_emit(out, "ISTRING_END", base, b - 1, b);
+}
+
+fn ide_collect(src: String, base: Int, out: &mut Vec<String>) {
+    var lex = lexer_new(src);
+    var done = false;
+    while !done {
+        let gap_start = lex.pos;
+        lex.skip_trivia();
+        if lex.pos > gap_start { ide_gap(src, gap_start, lex.pos, base, out); }
+        if lex.is_at_end() {
+            done = true;
+        } else {
+            let tok_start = lex.pos;
+            var toks = lexer_new("").tokenize();
+            var ok = false;
+            try {
+                toks = lex.next_token();
+                ok = true;
+            } catch (e: JRuntimeExceptionWatchCli) {
+                ok = false;
+            }
+            if ok && lex.pos > tok_start {
+                if toks.length() == 1 {
+                    ide_emit(out, tok_category(toks.get(0).kind), base, tok_start, lex.pos);
+                } else {
+                    ide_istring(src, tok_start, lex.pos, base, out);
+                }
+            } else {
+                // Could not lex this token: one BAD token to the end of the line, then carry on.
+                var end = tok_start + 1;
+                while end < src.length() && src.codePointAt(end) != 10 {
+                    end = end + 1;
+                }
+                // An unterminated string literal (the user is mid-typing) is still a string to the editor, so
+                // quote auto-closing and string highlighting keep working; anything else is a BAD token.
+                if src.codePointAt(tok_start) == 34 {
+                    ide_emit(out, "STRING", base, tok_start, end);
+                } else {
+                    ide_emit(out, "BAD_CHARACTER", base, tok_start, end);
+                }
+                lex.pos = end;
+            }
+        }
+    }
+}
+
+pub fn ide_tokenize(src: String) -> [String] {
+    var out = vec_of("");
+    ide_collect(src, 0, &mut out);
+    var arr = [""; out.length() - 1];
+    var i = 1;
+    while i < out.length() {
+        arr[i - 1] = out.get(i);
+        i = i + 1;
+    }
+    return arr;
+}

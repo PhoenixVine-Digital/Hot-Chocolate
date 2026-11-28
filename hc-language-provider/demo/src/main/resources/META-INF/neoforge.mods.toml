@@ -1,0 +1,21 @@
+modLoader = "hotchocolate"
+loaderVersion = "[0.1,)"
+license = "MIT"
+
+[[mods]]
+modId = "hc_loader_demo"
+version = "0.1.0"
+displayName = "Hot Chocolate loader demo"
+description = '''A mod with no Java entry class: the Hot Chocolate language provider calls its mod_construct function.'''
+
+# the class the Hot Chocolate compiler wrote (it holds the top-level functions); the provider calls its mod_construct,
+# client_construct and server_construct functions
+[modproperties.hc_loader_demo]
+entry = "digital.phoenixvine.hcdemo.hc.hcCompileMerged1"
+
+[[dependencies.hc_loader_demo]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "BOTH"

@@ -1,0 +1,49 @@
+// `@item("name", "RetType", "CastType")` -- a real, decoupled logic test (no Forge/Minecraft
+// classpath needed at all, same "fake stand-in types" style `hotc-mc`'s own `region.hc` logic
+// test already used) proving the directive's own desugaring actually runs and produces the right
+// real behavior, not just that it compiles. `FakeItems`/`FakeSupplier`/`FakeObj` stand in for
+// `hotc-mc`'s own `DeferredRegisterItem`/`JSupplierItem`/`JObjectItem` -- the compiler never
+// references any of THOSE real names anywhere, only the fixed `ITEMS` convention and whatever
+// type names this file's own `@item(...)` calls pass as string arguments.
+
+extern class FakeObj = "java.lang.Object" {}
+
+extern interface FakeSupplier = "java.util.function.Supplier" {
+    fn get(&self) -> FakeObj;
+}
+
+struct FakeItem {
+    id: Int,
+}
+
+struct FakeItems {
+    tag: Int,
+}
+impl FakeItems {
+    // Real proof the lambda actually gets INVOKED (not just built and discarded): calls
+    // `supplier.get()` for real and folds the object's own identity into the returned string,
+    // so `main`'s own assertion below can tell "the supplier ran" apart from "it didn't."
+    fn register(&self, name: String, supplier: &dyn FakeSupplier) -> String {
+        let obj = supplier.get();
+        var ran = "no";
+        if obj != null { ran = "yes"; }
+        return "registered:" + name + ":ran=" + ran;
+    }
+}
+
+static ITEMS: FakeItems = FakeItems { tag: 0 };
+
+@item("copy_tool", "String", "FakeObj")
+pub fn copy_tool() -> FakeItem {
+    return FakeItem { id: 7 };
+}
+
+pub fn main(args: [String]) {
+    let result = copy_tool();
+    print(result);
+    if result == "registered:copy_tool:ran=yes" {
+        print("PASS");
+    } else {
+        print("FAIL");
+    }
+}

@@ -1,0 +1,88 @@
+// `@serializable("TargetType")` -- see IDEAS.md/HOTC_MC_IDEAS.md's own "Typed NBT serialization"
+// entry and `ARCHITECTURE.md`'s own `@serializable` section for the full design: a real,
+// parameterized port of the retired Kotlin compiler's own directive (never shipped in `selfhost/`
+// until now). `TestBuf` here is a plain HC struct (no Java classpath needed at all) providing the
+// fixed `write<Type>`/`read<Type>` convention the compiler always targets -- proving the
+// synthesized `encode`/`decode` fns call the right methods, in the right order, with the right
+// values, completely decoupled from any real Minecraft/Java buffer type.
+struct TestBuf {
+    ints: [Int],
+    bools: [Bool],
+    strs: [String],
+    int_pos: Int,
+    bool_pos: Int,
+    str_pos: Int,
+}
+
+impl TestBuf {
+    static fn new() -> TestBuf {
+        return TestBuf { ints: [0; 4], bools: [false; 4], strs: [""; 4], int_pos: 0, bool_pos: 0, str_pos: 0 };
+    }
+
+    fn writeInt(&mut self, v: Int) {
+        self.ints[self.int_pos] = v;
+        self.int_pos = self.int_pos + 1;
+    }
+
+    fn readInt(&mut self) -> Int {
+        let v = self.ints[self.int_pos];
+        self.int_pos = self.int_pos + 1;
+        return v;
+    }
+
+    fn writeBool(&mut self, v: Bool) {
+        self.bools[self.bool_pos] = v;
+        self.bool_pos = self.bool_pos + 1;
+    }
+
+    fn readBool(&mut self) -> Bool {
+        let v = self.bools[self.bool_pos];
+        self.bool_pos = self.bool_pos + 1;
+        return v;
+    }
+
+    fn writeString(&mut self, v: String) {
+        self.strs[self.str_pos] = v;
+        self.str_pos = self.str_pos + 1;
+    }
+
+    fn readString(&mut self) -> String {
+        let v = self.strs[self.str_pos];
+        self.str_pos = self.str_pos + 1;
+        return v;
+    }
+}
+
+@serializable("TestBuf")
+struct PlayerStats {
+    level: Int,
+    score: Int,
+    is_active: Bool,
+    name: String,
+}
+
+extern class JIntSer = "java.lang.Integer" {
+    static fn toString(i: Int) -> String;
+}
+
+extern class JBoolSer = "java.lang.Boolean" {
+    static fn toString(b: Bool) -> String;
+}
+
+fn main() {
+    let original = PlayerStats { level: 42, score: 9950, is_active: true, name: "Rin" };
+    var buf = TestBuf::new();
+    // Reset each read-position field's own write-position counterpart back to 0 before reading --
+    // `int_pos`/`bool_pos`/`str_pos` track BOTH write and read in this simple test buffer, so
+    // encode() advances them to "after the last write" and decode() needs to restart from 0.
+    encode(&original, &mut buf);
+    buf.int_pos = 0;
+    buf.bool_pos = 0;
+    buf.str_pos = 0;
+    let restored = decode(&mut buf);
+    print("level match (expect true): " + JBoolSer::toString(restored.level == original.level));
+    print("score match (expect true): " + JBoolSer::toString(restored.score == original.score));
+    print("is_active match (expect true): " + JBoolSer::toString(restored.is_active == original.is_active));
+    print("name match (expect true): " + JBoolSer::toString(restored.name == original.name));
+    print("restored: " + restored.name + " (Level " + JIntSer::toString(restored.level) + ", Score: " + JIntSer::toString(restored.score) + ")");
+}

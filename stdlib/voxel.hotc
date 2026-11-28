@@ -1,0 +1,1367 @@
+// Endless block worlds -- `use voxel;`. See stdlib/README.md. Depends on `vec`, `graphics`, `noise` and `terrain` (it builds its blocks from the terrain's
+// island shapes), and on `phoenix` (the background task pool).
+//
+// Background work: `world.enable_threads(n)` makes the world generate its columns and build its meshes on `n` worker threads. `world.preload(x, z)` then loads
+// everything round a point at once, in parallel (what a game does at start, and after a teleport), and `world.update(x, z, columns, meshes)` streams as before, but
+// it only hands out work and collects what is finished (at most `columns` column jobs and `meshes` mesh jobs in flight at once): the frame loop never waits for the
+// terrain. Call `world.shutdown()` when done (the pool's threads would keep the program from exiting). Edits (`set`) are meshed in the background too, so a dug
+// block shows a frame or two later; a result made before a later edit is thrown away and made again.
+//
+// A `VoxelWorld` is an endless sky of floating islands made of blocks. Every block is a number (`voxel_block_name` names them): 0 air, 1 grass, 2 dirt,
+// 3 stone, 4 brassite, 5 resonite, 6 chimeite (the last three are ores, found in the stone). A block at (x, y, z) fills the cube from (x, y, z) to
+// (x + 1, y + 1, z + 1); y is up and runs from 0 to 64. Like `terrain`, the world exists wherever you look at it, made from a seed, and only the columns
+// (16 by 16 blocks, 64 tall) within `radius` of the player are kept, streamed in a few at a time as the player moves.
+//
+//     var world = voxel_world_new(1234, 6);               // seed, radius in columns
+//     world.update(px, pz, 100000, 100000);               // the first time: make everything around (px, pz) now
+//     ...each frame, with the shader and the block atlas bound:
+//     world.update(px, pz, 2, 3);                         // up to 2 columns and 3 meshes, nearest first
+//     world.draw();
+//
+// Meshes show only the faces that touch air, with ambient occlusion baked into the corners (draw them with `lit_ao_shader()`). The texture coordinate is a lookup into an atlas of 8 by 4 square tiles: tile (block - 1) * 3 is the block's top,
+// + 1 its sides, + 2 its bottom (see `voxel_tile`).
+//
+// Editing: `set(x, y, z, block)` changes a block and marks the pieces of mesh around it for rebuilding; `raycast` finds the block a ray hits and which face it
+// hit, for breaking and placing. Edits survive a column being reused (the difference from the generated world is remembered); `edited_columns`,
+// `column_edits` and `load_edit` let a program save them, `reset_edits` throws them away.
+
+extern class __VoxClock = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+pub fn voxel_block_name(id: Int) -> String {
+    if id == 1 { return "grass"; }
+    if id == 2 { return "dirt"; }
+    if id == 3 { return "stone"; }
+    if id == 4 { return "brassite"; }
+    if id == 5 { return "resonite"; }
+    if id == 6 { return "chimeite"; }
+    if id == 7 { return "sand"; }
+    if id == 8 { return "snow"; }
+    if id == 9 { return "wood"; }
+    if id == 10 { return "leaves"; }
+    if id == 11 { return "water"; }
+    return "air";
+}
+
+// The kind of land at (x, z): 0 meadow (grass, with trees), 1 sand, 2 frost. Broad regions, so a few islands in a row share one.
+pub fn voxel_biome(x: Int, z: Int, seed: Int) -> Int {
+    let v = noise2((x as Float) * 0.02f + 5.3f, (z as Float) * 0.02f + 9.1f, seed + 900);
+    if v < 0.38f { return 1; }
+    if v > 0.62f { return 2; }
+    return 0;
+}
+
+// Which atlas tile a block shows on a face: `face` 0 is the top, 1 the bottom, 2 to 5 the sides.
+pub fn voxel_tile(id: Int, face: Int) -> Int {
+    if id == 11 { return 30; }
+    var kind = 1;
+    if face == 0 { kind = 0; }
+    if face == 1 { kind = 2; }
+    return (id - 1) * 3 + kind;
+}
+
+// The sea: every cell from the seabed up to this height that holds no block is water (block 11, which you walk and swim through, not on).
+pub fn voxel_sea_level() -> Int { return 9; }
+
+// The height of the seabed at (x, z): 1 to 12 blocks or so, so the highest parts stand out of the water as sandbars.
+pub fn voxel_seabed(x: Int, z: Int, seed: Int) -> Int {
+    let a = noise2((x as Float) * 0.045f + 11.7f, (z as Float) * 0.045f + 3.9f, seed + 1500);
+    let b = noise2((x as Float) * 0.13f + 2.1f, (z as Float) * 0.13f + 8.8f, seed + 1501);
+    return 1 + ((a * 0.8f + b * 0.2f) * 10.5f) as Int;
+}
+
+// Ore in the stone under the sea: the same veins as on the islands, a little richer.
+fn voxel_sea_ore(wx: Int, wz: Int, y: Int, seed: Int) -> Int {
+    let hv = noise_hash(terrain_floor_div16(wx * 5), terrain_floor_div16(wz * 5) + y / 3 * 977, seed + 1777);
+    if hv > 0.88f {
+        let h = noise_hash(wx + y * 31, wz - y * 7, seed + 1778);
+        if h > 0.3f { return 4 + ((hv * 1000.0f) as Int) % 3; }
+    }
+    return 0;
+}
+
+// ---- the generated world ----
+
+// A column's 16 x 64 x 16 blocks (index (y * 16 + z) * 16 + x), as the seed makes them: solid where the island shapes say so, grass on anything with air above,
+// dirt under it for three blocks, stone below, and ore scattered in the stone.
+fn voxel_base(ci: Int, ck: Int, seed: Int) -> [Int] {
+    var blocks = [0; 16 * 64 * 16];
+    let x0 = (ci * 16) as Float;
+    let z0 = (ck * 16) as Float;
+    let shapes = terrain_shapes_near(seed, x0, z0, x0 + 16.0f, z0 + 16.0f);
+    var z = 0;
+    while z < 16 {
+        var x = 0;
+        while x < 16 {
+            var depth = 0;
+            var y = 63;
+            while y >= 0 {
+                if terrain_eval(&shapes, x0 + (x as Float) + 0.5f, (y as Float) + 0.5f, z0 + (z as Float) + 0.5f, seed) > 0.0f {
+                    var id = 3;
+                    let biome = voxel_biome(ci * 16 + x, ck * 16 + z, seed);
+                    if depth == 0 {
+                        id = 1;
+                        if biome == 1 { id = 7; }
+                        if biome == 2 { id = 8; }
+                    } else if depth <= 3 {
+                        id = 2;
+                        if biome == 1 { id = 7; }
+                    } else {
+                        // ore comes in veins: about one 3-block cell in twelve holds a kind of ore, and most blocks of that cell are it
+                        let wx = ci * 16 + x;
+                        let wz = ck * 16 + z;
+                        let hv = noise_hash(terrain_floor_div16(wx * 5) , terrain_floor_div16(wz * 5) + y / 3 * 977, seed + 777);
+                        if hv > 0.92f {
+                            let h = noise_hash(wx + y * 31, wz - y * 7, seed + 778);
+                            if h > 0.3f {
+                                // each kind of land favours one ore: brassite in the sand, chimeite in the frost
+                                let r = ((hv * 1000.0f) as Int) % 10;
+                                id = 4 + r % 3;
+                                if biome == 1 { if r < 5 { id = 4; } else if r < 8 { id = 5; } else { id = 6; } }
+                                if biome == 2 { if r < 5 { id = 6; } else if r < 8 { id = 5; } else { id = 4; } }
+                            }
+                        }
+                    }
+                    blocks[(y * 16 + z) * 16 + x] = id;
+                    depth = depth + 1;
+                } else {
+                    depth = 0;
+                }
+                y = y - 1;
+            }
+            x = x + 1;
+        }
+        z = z + 1;
+    }
+    // the sea floor, and the water above it
+    var sz = 0;
+    while sz < 16 {
+        var sx = 0;
+        while sx < 16 {
+            let wx = ci * 16 + sx;
+            let wz = ck * 16 + sz;
+            let hb = voxel_seabed(wx, wz, seed);
+            var sy = 0;
+            while sy <= voxel_sea_level() || sy < hb {
+                if blocks[(sy * 16 + sz) * 16 + sx] == 0 {
+                    if sy < hb {
+                        var sid = 3;
+                        if sy >= hb - 2 {
+                            sid = 7;
+                        } else {
+                            let o = voxel_sea_ore(wx, wz, sy, seed);
+                            if o > 0 { sid = o; }
+                        }
+                        blocks[(sy * 16 + sz) * 16 + sx] = sid;
+                    } else {
+                        blocks[(sy * 16 + sz) * 16 + sx] = 11;
+                    }
+                }
+                sy = sy + 1;
+            }
+            sx = sx + 1;
+        }
+        sz = sz + 1;
+    }
+    // trees on the meadows: a trunk of wood with a ball of leaves, kept well inside the column so no tree is cut by a column's edge
+    var t = 0;
+    while t < 2 {
+        let th = noise_hash(ci * 31 + t * 7, ck * 17 + t * 3, seed + 4242);
+        let tx = 3 + ((th * 1000.0f) as Int) % 10;
+        let tz = 3 + ((th * 100000.0f) as Int) % 10;
+        if th > 0.35f && voxel_biome(ci * 16 + tx, ck * 16 + tz, seed) == 0 {
+            var gy = 63;
+            while gy > 0 && blocks[(gy * 16 + tz) * 16 + tx] == 0 { gy = gy - 1; }
+            if blocks[(gy * 16 + tz) * 16 + tx] == 1 && gy < 56 {
+                let height = 3 + ((th * 7000.0f) as Int) % 2;
+                var ty = gy + 1;
+                while ty <= gy + height {
+                    blocks[(ty * 16 + tz) * 16 + tx] = 9;
+                    ty = ty + 1;
+                }
+                var ly = gy + height - 1;
+                while ly <= gy + height + 1 {
+                    var lz = tz - 2;
+                    while lz <= tz + 2 {
+                        var lx = tx - 2;
+                        while lx <= tx + 2 {
+                            var far = voxel_abs(lx - tx) + voxel_abs(lz - tz) + voxel_abs(ly - (gy + height));
+                            if far <= 3 && blocks[(ly * 16 + lz) * 16 + lx] == 0 { blocks[(ly * 16 + lz) * 16 + lx] = 10; }
+                            lx = lx + 1;
+                        }
+                        lz = lz + 1;
+                    }
+                    ly = ly + 1;
+                }
+            }
+        }
+        t = t + 1;
+    }
+    return blocks;
+}
+
+fn voxel_abs(v: Int) -> Int {
+    if v < 0 { return 0 - v; }
+    return v;
+}
+
+// ---- the world ----
+
+pub struct VColumn {
+    ci: Int,
+    ck: Int,
+    loaded: Bool,
+    edited: Bool,
+    // counts every change to the column's blocks (and to the pieces round it that need a new mesh): a mesh made in the background is only used if the number is the
+    // same as when its job was handed out
+    version: Int,
+    // a mesh job for this column is running
+    busy: Bool,
+    blocks: [Int],
+    // per 16-block-tall piece of the column (4 of them): needs a new mesh, has a mesh to draw
+    dirty: [Bool],
+    has_mesh: [Bool],
+    meshes: Vec<Mesh>,
+    // the water of each piece
+    has_water: [Bool],
+    wmeshes: Vec<Mesh>,
+}
+
+// Which block a ray hits: `hit`, the block's cell (`x`, `y`, `z`), the direction of the face it entered through (`nx`, `ny`, `nz`: the cell the ray was in
+// just before is the block plus this) and how far along the ray it was (`t`).
+pub struct VoxelHit {
+    hit: Bool,
+    x: Int,
+    y: Int,
+    z: Int,
+    nx: Int,
+    ny: Int,
+    nz: Int,
+    t: Float,
+}
+
+// The changes made to one column: the index of each changed block and what it was changed to.
+pub struct VoxelEdits {
+    index: Vec<Int>,
+    id: Vec<Int>,
+}
+
+// The blocks of a column and the eight round it (48 by 64 by 48), copied, for meshing on another thread.
+@sendable struct VLocal {
+    blocks: [Int],
+}
+
+// The corners and triangles of one piece of mesh, ready to be sent to the graphics card.
+@sendable struct VGeo {
+    verts: [Float],
+    idx: [Int],
+    // the water of the piece: its own mesh, drawn after everything solid with blending (`VoxelWorld::draw_water`)
+    wverts: [Float],
+    widx: [Int],
+}
+
+@sendable struct ColumnJob {
+    ci: Int,
+    ck: Int,
+    seed: Int,
+}
+
+@sendable struct ColumnDone {
+    ci: Int,
+    ck: Int,
+    blocks: [Int],
+}
+
+@sendable struct MeshJob {
+    slot: Int,
+    ci: Int,
+    ck: Int,
+    version: Int,
+    // which of the four pieces to build (bits 0 to 3)
+    mask: Int,
+    loc: VLocal,
+}
+
+@sendable struct MeshDone {
+    slot: Int,
+    ci: Int,
+    ck: Int,
+    version: Int,
+    mask: Int,
+    g0: VGeo,
+    g1: VGeo,
+    g2: VGeo,
+    g3: VGeo,
+}
+
+pub struct VoxelWorld {
+    seed: Int,
+    // the background workers (0 threads: everything is done on the caller's thread), and the jobs handed out and not yet collected
+    threads: Int,
+    // how long (milliseconds) one `update` may spend putting finished columns and meshes into the world (the rest wait for the next frame, so a crowd of them finishing
+    // at once is spread over frames instead of making one slow frame); 0 for no limit. `deadline_ns` is the clock time the current `update` must stop at.
+    budget_ms: Float,
+    deadline_ns: Long,
+    // how many finished results were left for a later frame because the time was up, in all
+    deferred: Int,
+    pool: PhoenixPool,
+    col_tasks: Vec<PhoenixTask>,
+    col_ci: Vec<Int>,
+    col_ck: Vec<Int>,
+    mesh_tasks: Vec<PhoenixTask>,
+    radius: Int,
+    w: Int,
+    cols: Vec<VColumn>,
+    // (dx, dz) pairs of every column offset within `radius + 1`, nearest first
+    order: Vec<Int>,
+    // the remembered edits of columns that are not loaded: column key, block index, block
+    stored_key: Vec<Int>,
+    stored_index: Vec<Int>,
+    stored_id: Vec<Int>,
+}
+
+pub fn voxel_world_new(seed: Int, radius: Int) -> VoxelWorld {
+    let w = 2 * radius + 3;
+    var cols = Vec<VColumn> { data: [], len: 0 };
+    var n = 0;
+    while n < w * w {
+        var meshes = Vec<Mesh> { data: [], len: 0 };
+        var wmeshes = Vec<Mesh> { data: [], len: 0 };
+        var m = 0;
+        while m < 4 {
+            meshes.push(Mesh { vao: 0, vertex_count: 0, index_count: 0, vbo: 0, ebo: 0 });
+            wmeshes.push(Mesh { vao: 0, vertex_count: 0, index_count: 0, vbo: 0, ebo: 0 });
+            m = m + 1;
+        }
+        cols.push(VColumn { ci: 0, ck: 0, loaded: false, edited: false, version: 0, busy: false, blocks: [0; 16 * 64 * 16], dirty: [false; 4], has_mesh: [false; 4], meshes: meshes, has_water: [false; 4], wmeshes: wmeshes });
+        n = n + 1;
+    }
+    var all = Vec<Int> { data: [], len: 0 };
+    var dz = 0 - radius - 1;
+    while dz <= radius + 1 {
+        var dx = 0 - radius - 1;
+        while dx <= radius + 1 {
+            if dx * dx + dz * dz <= (radius + 1) * (radius + 1) { all.push(dx); all.push(dz); }
+            dx = dx + 1;
+        }
+        dz = dz + 1;
+    }
+    var order = Vec<Int> { data: [], len: 0 };
+    while all.length() > 0 {
+        var best = 0;
+        var best_d = 1000000;
+        var e = 0;
+        while e < all.length() / 2 {
+            let d = all.get(e * 2) * all.get(e * 2) + all.get(e * 2 + 1) * all.get(e * 2 + 1);
+            if d < best_d { best_d = d; best = e; }
+            e = e + 1;
+        }
+        order.push(all.get(best * 2));
+        order.push(all.get(best * 2 + 1));
+        all.remove(best * 2 + 1);
+        all.remove(best * 2);
+    }
+    return VoxelWorld {
+        threads: 0, budget_ms: 3.0f, deadline_ns: 0L, deferred: 0, pool: PhoenixPool::new(1), col_tasks: Vec<PhoenixTask> { data: [], len: 0 }, col_ci: Vec<Int> { data: [], len: 0 }, col_ck: Vec<Int> { data: [], len: 0 },
+        mesh_tasks: Vec<PhoenixTask> { data: [], len: 0 },
+        seed: seed, radius: radius, w: w, cols: cols, order: order,
+        stored_key: Vec<Int> { data: [], len: 0 }, stored_index: Vec<Int> { data: [], len: 0 }, stored_id: Vec<Int> { data: [], len: 0 },
+    };
+}
+
+fn voxel_floats(v: &Vec<Float>) -> [Float] {
+    var out = [0.0f; v.length()];
+    var i = 0;
+    while i < v.length() {
+        out[i] = v.get(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn voxel_ints(v: &Vec<Int>) -> [Int] {
+    var out = [0; v.length()];
+    var i = 0;
+    while i < v.length() {
+        out[i] = v.get(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+// The six faces: for each, the four corner offsets (x, y, z) in drawing order and then the outward normal (15 numbers). Faces: +y, -y, +x, -x, +z, -z.
+fn voxel_face_table() -> [Int] {
+    return [
+        0, 1, 0,  1, 1, 0,  1, 1, 1,  0, 1, 1,   0, 1, 0,
+        0, 0, 1,  1, 0, 1,  1, 0, 0,  0, 0, 0,   0, -1, 0,
+        1, 0, 1,  1, 0, 0,  1, 1, 0,  1, 1, 1,   1, 0, 0,
+        0, 0, 0,  0, 0, 1,  0, 1, 1,  0, 1, 0,   -1, 0, 0,
+        0, 0, 1,  1, 0, 1,  1, 1, 1,  0, 1, 1,   0, 0, 1,
+        0, 0, 0,  1, 0, 0,  1, 1, 0,  0, 1, 0,   0, 0, -1,
+    ];
+}
+
+// The block at world cell (x, y, z) in a copy of the 3 by 3 columns round the one at (wox, woz): air outside it.
+fn vl_get(local: &VLocal, wox: Int, woz: Int, x: Int, y: Int, z: Int) -> Int {
+    let lx = x - wox + 16;
+    let lz = z - woz + 16;
+    if y < 0 || y >= 64 || lx < 0 || lx >= 48 || lz < 0 || lz >= 48 { return 0; }
+    return local.blocks[(y * 48 + lz) * 48 + lx];
+}
+
+fn vl_solid(local: &VLocal, wox: Int, woz: Int, x: Int, y: Int, z: Int) -> Bool {
+    let id = vl_get(local, wox, woz, x, y, z);
+    return id != 0 && id != 11;
+}
+
+// The mesh of piece `cj` (0 to 3, bottom to top) of the column at world offset (wox, woz) (16 times its numbers): a quad for every block face that touches air, with
+// the shaded corners. It reads only `local` and makes only new arrays, so any thread can run it.
+fn voxel_piece_geometry(local: &VLocal, wox: Int, woz: Int, cj: Int) -> VGeo {
+    var verts = Vec<Float> { data: [], len: 0 };
+    var idx = Vec<Int> { data: [], len: 0 };
+    var wverts = Vec<Float> { data: [], len: 0 };
+    var widx = Vec<Int> { data: [], len: 0 };
+        let faces = voxel_face_table();
+        let ox = wox;
+        let oz = woz;
+        var ly = 0;
+        while ly < 16 {
+            let y = cj * 16 + ly;
+            var lz = 0;
+            while lz < 16 {
+                var lx = 0;
+                while lx < 16 {
+                    let id = local.blocks[(y * 48 + lz + 16) * 48 + lx + 16];
+                    if id != 0 {
+                        let x = ox + lx;
+                        let z = oz + lz;
+                        var f = 0;
+                        while f < 6 {
+                            let base = f * 15;
+                            let beside = vl_get(local, wox, woz, x + faces[base + 12], y + faces[base + 13], z + faces[base + 14]);
+                            if id == 11 && beside == 0 {
+                                // water: a face against air goes in the water mesh; the surface sits a little below the top of the block when nothing is above it
+                                let wtile = voxel_tile(id, f);
+                                let wu0 = ((wtile % 8) as Float) * 0.125f + 0.004f;
+                                let wv0 = ((wtile / 8) as Float) * 0.25f + 0.008f;
+                                let wfirst = wverts.length() / 9;
+                                let open_above = vl_get(local, wox, woz, x, y + 1, z) == 0;
+                                var wk = 0;
+                                while wk < 4 {
+                                    var py = (y + faces[base + wk * 3 + 1]) as Float;
+                                    if open_above && faces[base + wk * 3 + 1] == 1 { py = py - 0.12f; }
+                                    wverts.push((x + faces[base + wk * 3]) as Float);
+                                    wverts.push(py);
+                                    wverts.push((z + faces[base + wk * 3 + 2]) as Float);
+                                    wverts.push(faces[base + 12] as Float);
+                                    wverts.push(faces[base + 13] as Float);
+                                    wverts.push(faces[base + 14] as Float);
+                                    var wcu = wu0;
+                                    var wcv = wv0;
+                                    if wk == 1 || wk == 2 { wcu = wu0 + 0.117f; }
+                                    if wk == 2 || wk == 3 { wcv = wv0 + 0.234f; }
+                                    wverts.push(wcu);
+                                    wverts.push(wcv);
+                                    wverts.push(1.0f);
+                                    wk = wk + 1;
+                                }
+                                widx.push(wfirst); widx.push(wfirst + 1); widx.push(wfirst + 2);
+                                widx.push(wfirst + 2); widx.push(wfirst + 3); widx.push(wfirst);
+                            } else if id != 11 && (beside == 0 || beside == 11) {
+                                let tile = voxel_tile(id, f);
+                                let u0 = ((tile % 8) as Float) * 0.125f + 0.004f;
+                                let v0 = ((tile / 8) as Float) * 0.25f + 0.008f;
+                                let first = verts.length() / 9;
+                                // ambient occlusion: each corner of the face is darker the more solid blocks touch it from the side the face looks out of
+                                // (the two blocks beside it and the one diagonal to it): 3 means open, 0 means boxed in
+                                var occlusion = [3; 4];
+                                var k = 0;
+                                while k < 4 {
+                                    let ox = faces[base + k * 3];
+                                    let oy = faces[base + k * 3 + 1];
+                                    let oz = faces[base + k * 3 + 2];
+                                    let nx = faces[base + 12];
+                                    let ny = faces[base + 13];
+                                    let nz = faces[base + 14];
+                                    // the two directions along the face from this corner (towards the side it is on), and the cell the face looks into
+                                    var t1x = 0; var t1y = 0; var t1z = 0;
+                                    var t2x = 0; var t2y = 0; var t2z = 0;
+                                    if nx != 0 {
+                                        t1y = oy * 2 - 1;
+                                        t2z = oz * 2 - 1;
+                                    } else if ny != 0 {
+                                        t1x = ox * 2 - 1;
+                                        t2z = oz * 2 - 1;
+                                    } else {
+                                        t1x = ox * 2 - 1;
+                                        t2y = oy * 2 - 1;
+                                    }
+                                    let ax = x + nx;
+                                    let ay = y + ny;
+                                    let az = z + nz;
+                                    var side1 = 0;
+                                    var side2 = 0;
+                                    var corner = 0;
+                                    if vl_solid(local, wox, woz, ax + t1x, ay + t1y, az + t1z) { side1 = 1; }
+                                    if vl_solid(local, wox, woz, ax + t2x, ay + t2y, az + t2z) { side2 = 1; }
+                                    if vl_solid(local, wox, woz, ax + t1x + t2x, ay + t1y + t2y, az + t1z + t2z) { corner = 1; }
+                                    if side1 == 1 && side2 == 1 { occlusion[k] = 0; } else { occlusion[k] = 3 - side1 - side2 - corner; }
+                                    k = k + 1;
+                                }
+                                k = 0;
+                                while k < 4 {
+                                    verts.push((x + faces[base + k * 3]) as Float);
+                                    verts.push((y + faces[base + k * 3 + 1]) as Float);
+                                    verts.push((z + faces[base + k * 3 + 2]) as Float);
+                                    verts.push(faces[base + 12] as Float);
+                                    verts.push(faces[base + 13] as Float);
+                                    verts.push(faces[base + 14] as Float);
+                                    var cu = u0;
+                                    var cv = v0;
+                                    if k == 1 || k == 2 { cu = u0 + 0.117f; }
+                                    if k == 2 || k == 3 { cv = v0 + 0.234f; }
+                                    verts.push(cu);
+                                    verts.push(cv);
+                                    verts.push(0.32f + (occlusion[k] as Float) * 0.227f);
+                                    k = k + 1;
+                                }
+                                // split the quad along the diagonal whose ends are brighter together, so the shading does not show a seam across it
+                                if occlusion[0] + occlusion[2] > occlusion[1] + occlusion[3] {
+                                    idx.push(first); idx.push(first + 1); idx.push(first + 2);
+                                    idx.push(first + 2); idx.push(first + 3); idx.push(first);
+                                } else {
+                                    idx.push(first + 1); idx.push(first + 2); idx.push(first + 3);
+                                    idx.push(first + 3); idx.push(first); idx.push(first + 1);
+                                }
+                            }
+                            f = f + 1;
+                        }
+                    }
+                    lx = lx + 1;
+                }
+                lz = lz + 1;
+            }
+            ly = ly + 1;
+        }
+    return VGeo { verts: voxel_floats(&verts), idx: voxel_ints(&idx), wverts: voxel_floats(&wverts), widx: voxel_ints(&widx) };
+}
+
+// The work of one job on another thread: all the generated blocks of a column.
+fn voxel_column_job(job: ColumnJob) -> ColumnDone {
+    return ColumnDone { ci: job.ci, ck: job.ck, blocks: voxel_base(job.ci, job.ck, job.seed) };
+}
+
+// The work of one job on another thread: the pieces asked for.
+fn voxel_mesh_job(job: MeshJob) -> MeshDone {
+    let wox = job.ci * 16;
+    let woz = job.ck * 16;
+    var g0 = VGeo { verts: [0.0f; 0], idx: [0; 0], wverts: [0.0f; 0], widx: [0; 0] };
+    var g1 = VGeo { verts: [0.0f; 0], idx: [0; 0], wverts: [0.0f; 0], widx: [0; 0] };
+    var g2 = VGeo { verts: [0.0f; 0], idx: [0; 0], wverts: [0.0f; 0], widx: [0; 0] };
+    var g3 = VGeo { verts: [0.0f; 0], idx: [0; 0], wverts: [0.0f; 0], widx: [0; 0] };
+    if (job.mask & 1) != 0 { g0 = voxel_piece_geometry(&job.loc, wox, woz, 0); }
+    if (job.mask & 2) != 0 { g1 = voxel_piece_geometry(&job.loc, wox, woz, 1); }
+    if (job.mask & 4) != 0 { g2 = voxel_piece_geometry(&job.loc, wox, woz, 2); }
+    if (job.mask & 8) != 0 { g3 = voxel_piece_geometry(&job.loc, wox, woz, 3); }
+    return MeshDone { slot: job.slot, ci: job.ci, ck: job.ck, version: job.version, mask: job.mask, g0: g0, g1: g1, g2: g2, g3: g3 };
+}
+
+// Whether any of the 16-block box of piece `cj` of column (ci, ck) can be seen through `view_projection` (false when it lies wholly outside one side).
+fn voxel_box_visible(view_projection: &Mat4, ci: Int, cj: Int, ck: Int) -> Bool {
+    var left = 0; var right = 0; var below = 0; var above = 0; var behind = 0; var beyond = 0;
+    var k = 0;
+    while k < 8 {
+        let x = ((ci + (k & 1)) * 16) as Float;
+        let y = ((cj + ((k >> 1) & 1)) * 16) as Float;
+        let z = ((ck + ((k >> 2) & 1)) * 16) as Float;
+        let cx = view_projection.m00 * x + view_projection.m01 * y + view_projection.m02 * z + view_projection.m03;
+        let cy = view_projection.m10 * x + view_projection.m11 * y + view_projection.m12 * z + view_projection.m13;
+        let cz = view_projection.m20 * x + view_projection.m21 * y + view_projection.m22 * z + view_projection.m23;
+        let cw = view_projection.m30 * x + view_projection.m31 * y + view_projection.m32 * z + view_projection.m33;
+        if cx < 0.0f - cw { left = left + 1; }
+        if cx > cw { right = right + 1; }
+        if cy < 0.0f - cw { below = below + 1; }
+        if cy > cw { above = above + 1; }
+        if cz < 0.0f - cw { behind = behind + 1; }
+        if cz > cw { beyond = beyond + 1; }
+        k = k + 1;
+    }
+    return left < 8 && right < 8 && below < 8 && above < 8 && behind < 8 && beyond < 8;
+}
+
+impl VoxelWorld {
+    // The slot of column (ci, ck) if it is loaded, else -1.
+    fn find(&self, ci: Int, ck: Int) -> Int {
+        let slot = terrain_mod(ci, self.w) * self.w + terrain_mod(ck, self.w);
+        let c = self.cols.get(slot);
+        if c.loaded && c.ci == ci && c.ck == ck { return slot; }
+        return 0 - 1;
+    }
+
+    // The block at (x, y, z): air above and below the world. A block in a column that is not loaded is worked out from the seed on the spot (slow, without edits).
+    fn get(&self, x: Int, y: Int, z: Int) -> Int {
+        if y < 0 || y >= 64 { return 0; }
+        let ci = terrain_floor_div16(x);
+        let ck = terrain_floor_div16(z);
+        let slot = self.find(ci, ck);
+        if slot >= 0 {
+            return self.cols.get(slot).blocks[(y * 16 + (z - ck * 16)) * 16 + (x - ci * 16)];
+        }
+        let base = voxel_base(ci, ck, self.seed);
+        return base[(y * 16 + (z - ck * 16)) * 16 + (x - ci * 16)];
+    }
+
+    // Whether a block stops you: anything but air and water.
+    fn is_solid(&self, x: Int, y: Int, z: Int) -> Bool {
+        let id = self.get(x, y, z);
+        return id != 0 && id != 11;
+    }
+
+    // The y of the lowest air block above the highest solid one in the column (x, z), or -1 for a column of air.
+    fn surface_y(&self, x: Int, z: Int) -> Int {
+        var y = 63;
+        while y >= 0 {
+            if self.is_solid(x, y, z) { return y + 1; }
+            y = y - 1;
+        }
+        return 0 - 1;
+    }
+
+    // Marks the piece of mesh holding block (x, y, z) for rebuilding, and the neighbouring pieces when the block is on an edge of its piece (their faces
+    // look at it).
+    fn mark_dirty_block(&mut self, x: Int, y: Int, z: Int) {
+        var dx = -1;
+        while dx <= 1 {
+            var dz = -1;
+            while dz <= 1 {
+                var dy = -1;
+                while dy <= 1 {
+                    let nx = x + dx;
+                    let ny = y + dy;
+                    let nz = z + dz;
+                    if ny >= 0 && ny < 64 {
+                        let slot = self.find(terrain_floor_div16(nx), terrain_floor_div16(nz));
+                        if slot >= 0 {
+                            var c = self.cols.get(slot);
+                            c.dirty[ny / 16] = true;
+                            c.version = c.version + 1;
+                        }
+                    }
+                    dy = dy + 1;
+                }
+                dz = dz + 1;
+            }
+            dx = dx + 1;
+        }
+    }
+
+    // Changes a block (ignored outside the world or in a column that is not loaded) and marks what needs a new mesh.
+    fn set(&mut self, x: Int, y: Int, z: Int, id: Int) {
+        if y < 0 || y >= 64 { return; }
+        let ci = terrain_floor_div16(x);
+        let ck = terrain_floor_div16(z);
+        let slot = self.find(ci, ck);
+        if slot < 0 { return; }
+        var c = self.cols.get(slot);
+        c.blocks[(y * 16 + (z - ck * 16)) * 16 + (x - ci * 16)] = id;
+        c.edited = true;
+        self.mark_dirty_block(x, y, z);
+    }
+
+    // The first block a ray hits: from (ox, oy, oz) along (dx, dy, dz) (any length, not zero) for up to `max_dist` units. The classic voxel walk: step from cell to
+    // cell along the ray, always across the nearest cell face.
+    fn raycast(&self, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, max_dist: Float) -> VoxelHit {
+        var len = __TerrainMath::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float;
+        if len < 0.000001f { return VoxelHit { hit: false, x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, t: 0.0f }; }
+        let rx = dx / len;
+        let ry = dy / len;
+        let rz = dz / len;
+        var cx = __TerrainMath::floor(ox as Double) as Int;
+        var cy = __TerrainMath::floor(oy as Double) as Int;
+        var cz = __TerrainMath::floor(oz as Double) as Int;
+        var step_x = 1;
+        var step_y = 1;
+        var step_z = 1;
+        if rx < 0.0f { step_x = -1; }
+        if ry < 0.0f { step_y = -1; }
+        if rz < 0.0f { step_z = -1; }
+        let big = 1000000.0f;
+        var t_max_x = big;
+        var t_max_y = big;
+        var t_max_z = big;
+        var t_delta_x = big;
+        var t_delta_y = big;
+        var t_delta_z = big;
+        if rx != 0.0f {
+            var edge = (cx + 1) as Float;
+            if step_x < 0 { edge = cx as Float; }
+            t_max_x = (edge - ox) / rx;
+            var abs_rx = rx;
+            if abs_rx < 0.0f { abs_rx = 0.0f - abs_rx; }
+            t_delta_x = 1.0f / abs_rx;
+        }
+        if ry != 0.0f {
+            var edge = (cy + 1) as Float;
+            if step_y < 0 { edge = cy as Float; }
+            t_max_y = (edge - oy) / ry;
+            var abs_ry = ry;
+            if abs_ry < 0.0f { abs_ry = 0.0f - abs_ry; }
+            t_delta_y = 1.0f / abs_ry;
+        }
+        if rz != 0.0f {
+            var edge = (cz + 1) as Float;
+            if step_z < 0 { edge = cz as Float; }
+            t_max_z = (edge - oz) / rz;
+            var abs_rz = rz;
+            if abs_rz < 0.0f { abs_rz = 0.0f - abs_rz; }
+            t_delta_z = 1.0f / abs_rz;
+        }
+        var nx = 0;
+        var ny = 0;
+        var nz = 0;
+        var t = 0.0f;
+        var guard = 0;
+        while t <= max_dist && guard < 400 {
+            if self.is_solid(cx, cy, cz) {
+                return VoxelHit { hit: true, x: cx, y: cy, z: cz, nx: nx, ny: ny, nz: nz, t: t };
+            }
+            if t_max_x < t_max_y && t_max_x < t_max_z {
+                cx = cx + step_x;
+                t = t_max_x;
+                t_max_x = t_max_x + t_delta_x;
+                nx = 0 - step_x; ny = 0; nz = 0;
+            } else if t_max_y < t_max_z {
+                cy = cy + step_y;
+                t = t_max_y;
+                t_max_y = t_max_y + t_delta_y;
+                nx = 0; ny = 0 - step_y; nz = 0;
+            } else {
+                cz = cz + step_z;
+                t = t_max_z;
+                t_max_z = t_max_z + t_delta_z;
+                nx = 0; ny = 0; nz = 0 - step_z;
+            }
+            guard = guard + 1;
+        }
+        return VoxelHit { hit: false, x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, t: 0.0f };
+    }
+
+    // ---- saving edits ----
+
+    fn edited_columns(&self) -> Vec<Int> {
+        var keys = Vec<Int> { data: [], len: 0 };
+        var s = 0;
+        while s < self.cols.length() {
+            let c = self.cols.get(s);
+            if c.loaded && c.edited { keys.push(terrain_column_key(c.ci, c.ck)); }
+            s = s + 1;
+        }
+        var e = 0;
+        while e < self.stored_key.length() {
+            let key = self.stored_key.get(e);
+            if !keys.contains(key) { keys.push(key); }
+            e = e + 1;
+        }
+        return keys;
+    }
+
+    // The edits of the column with this key: every block that differs from what the seed generates.
+    fn column_edits(&self, key: Int) -> VoxelEdits {
+        var out = VoxelEdits { index: Vec<Int> { data: [], len: 0 }, id: Vec<Int> { data: [], len: 0 } };
+        let ci = terrain_key_ci(key);
+        let ck = terrain_key_ck(key);
+        let slot = self.find(ci, ck);
+        if slot >= 0 {
+            let c = self.cols.get(slot);
+            let base = voxel_base(ci, ck, self.seed);
+            var i = 0;
+            while i < 16 * 64 * 16 {
+                if c.blocks[i] != base[i] {
+                    out.index.push(i);
+                    out.id.push(c.blocks[i]);
+                }
+                i = i + 1;
+            }
+            return out;
+        }
+        var e = 0;
+        while e < self.stored_key.length() {
+            if self.stored_key.get(e) == key {
+                out.index.push(self.stored_index.get(e));
+                out.id.push(self.stored_id.get(e));
+            }
+            e = e + 1;
+        }
+        return out;
+    }
+
+    // Remembers one saved edit (block `index` of the column with this key is `id`); applied when the column is loaded, or at once if it is.
+    fn load_edit(&mut self, key: Int, index: Int, id: Int) {
+        if index < 0 || index >= 16 * 64 * 16 { return; }
+        self.stored_key.push(key);
+        self.stored_index.push(index);
+        self.stored_id.push(id);
+        let slot = self.find(terrain_key_ci(key), terrain_key_ck(key));
+        if slot >= 0 {
+            var c = self.cols.get(slot);
+            c.blocks[index] = id;
+            c.edited = true;
+            var cj = 0;
+            while cj < 4 {
+                c.dirty[cj] = true;
+                cj = cj + 1;
+            }
+        }
+    }
+
+    // Forgets every edit: the world is as the seed makes it again.
+    fn reset_edits(&mut self) {
+        self.stored_key.clear();
+        self.stored_index.clear();
+        self.stored_id.clear();
+        var s = 0;
+        while s < self.cols.length() {
+            var c = self.cols.get(s);
+            c.loaded = false;
+            c.edited = false;
+            var cj = 0;
+            while cj < 4 {
+                c.has_mesh[cj] = false;
+                cj = cj + 1;
+            }
+            s = s + 1;
+        }
+    }
+
+    // ---- streaming ----
+
+    fn drop_stored(&mut self, key: Int) {
+        var keys = Vec<Int> { data: [], len: 0 };
+        var idx = Vec<Int> { data: [], len: 0 };
+        var ids = Vec<Int> { data: [], len: 0 };
+        var e = 0;
+        while e < self.stored_key.length() {
+            if self.stored_key.get(e) != key {
+                keys.push(self.stored_key.get(e));
+                idx.push(self.stored_index.get(e));
+                ids.push(self.stored_id.get(e));
+            }
+            e = e + 1;
+        }
+        self.stored_key = keys;
+        self.stored_index = idx;
+        self.stored_id = ids;
+    }
+
+    // Makes column (ci, ck) in its slot: the seed's world, then the remembered edits for it. The column that was there is let go (its edits remembered).
+    fn load_column(&mut self, ci: Int, ck: Int) {
+        self.install_column(ci, ck, voxel_base(ci, ck, self.seed));
+    }
+
+    // Puts the blocks `blocks` (as `voxel_base` made them) in column (ci, ck)'s slot, with the remembered edits for it.
+    fn install_column(&mut self, ci: Int, ck: Int, blocks: [Int]) {
+        let slot = terrain_mod(ci, self.w) * self.w + terrain_mod(ck, self.w);
+        var c = self.cols.get(slot);
+        if c.loaded && c.edited {
+            let old_key = terrain_column_key(c.ci, c.ck);
+            let edits = self.column_edits(old_key);
+            self.drop_stored(old_key);
+            var e = 0;
+            while e < edits.index.length() {
+                self.stored_key.push(old_key);
+                self.stored_index.push(edits.index.get(e));
+                self.stored_id.push(edits.id.get(e));
+                e = e + 1;
+            }
+        }
+        c.blocks = blocks;
+        c.version = c.version + 1;
+        c.ci = ci;
+        c.ck = ck;
+        c.loaded = true;
+        c.edited = false;
+        let key = terrain_column_key(ci, ck);
+        var e = 0;
+        while e < self.stored_key.length() {
+            if self.stored_key.get(e) == key {
+                c.blocks[self.stored_index.get(e)] = self.stored_id.get(e);
+                c.edited = true;
+            }
+            e = e + 1;
+        }
+        var cj = 0;
+        while cj < 4 {
+            c.dirty[cj] = true;
+            c.has_mesh[cj] = false;
+            c.has_water[cj] = false;
+            cj = cj + 1;
+        }
+        self.cols.set(slot, c);
+    }
+
+    // The blocks of column (ci, ck) and the eight round it, copied (air where a column is not loaded), for the heights from `y0` to `y1` only (a piece of mesh
+    // looks two blocks past its own 16: a face one block out and the corner shading beside it): the rest is left as air.
+    fn local_snapshot(&self, ci: Int, ck: Int, y_from: Int, y_to: Int) -> VLocal {
+        var b = [0; 48 * 64 * 48];
+        var dz = -1;
+        while dz <= 1 {
+            var dx = -1;
+            while dx <= 1 {
+                let slot = self.find(ci + dx, ck + dz);
+                if slot >= 0 {
+                    let c = self.cols.get(slot);
+                    let ox = (dx + 1) * 16;
+                    let oz = (dz + 1) * 16;
+                    // the column itself in full; a neighbour only the two rows of blocks beside the shared edge (a mesh never looks further than that)
+                    var x_from = 0; var x_to = 15;
+                    if dx == -1 { x_from = 14; }
+                    if dx == 1 { x_to = 1; }
+                    var z_from = 0; var z_to = 15;
+                    if dz == -1 { z_from = 14; }
+                    if dz == 1 { z_to = 1; }
+                    var y = y_from;
+                    if y < 0 { y = 0; }
+                    var y_end = y_to + 1;
+                    if y_end > 64 { y_end = 64; }
+                    while y < y_end {
+                        var z = z_from;
+                        while z <= z_to {
+                            let src = (y * 16 + z) * 16;
+                            let dst = (y * 48 + oz + z) * 48 + ox;
+                            var x = x_from;
+                            while x <= x_to {
+                                b[dst + x] = c.blocks[src + x];
+                                x = x + 1;
+                            }
+                            z = z + 1;
+                        }
+                        y = y + 1;
+                    }
+                }
+                dx = dx + 1;
+            }
+            dz = dz + 1;
+        }
+        return VLocal { blocks: b };
+    }
+
+    // Sends a piece's finished corners and triangles to the graphics card (a new mesh, or the old one refilled).
+    fn upload_piece(&mut self, slot: Int, cj: Int, geo: VGeo) {
+        var c = self.cols.get(slot);
+        if geo.idx.length > 0 {
+            var mesh = c.meshes.get(cj);
+            if mesh.vao == 0 {
+                mesh = Mesh::from_indexed_lit_ao(geo.verts, geo.idx);
+            } else {
+                mesh.update_indexed_lit(geo.verts, geo.idx);
+            }
+            c.meshes.set(cj, mesh);
+            c.has_mesh[cj] = true;
+        } else {
+            c.has_mesh[cj] = false;
+        }
+        if geo.widx.length > 0 {
+            var wmesh = c.wmeshes.get(cj);
+            if wmesh.vao == 0 {
+                wmesh = Mesh::from_indexed_lit_ao(geo.wverts, geo.widx);
+            } else {
+                wmesh.update_indexed_lit(geo.wverts, geo.widx);
+            }
+            c.wmeshes.set(cj, wmesh);
+            c.has_water[cj] = true;
+        } else {
+            c.has_water[cj] = false;
+        }
+        c.dirty[cj] = false;
+        self.cols.set(slot, c);
+    }
+
+    // Builds the mesh of piece `cj` (0 to 3, bottom to top) of the column in `slot` now, on this thread.
+    fn build_piece(&mut self, slot: Int, cj: Int) {
+        let c = self.cols.get(slot);
+        let geo = voxel_piece_geometry(&self.local_snapshot(c.ci, c.ck, cj * 16 - 2, cj * 16 + 17), c.ci * 16, c.ck * 16, cj);
+        self.upload_piece(slot, cj, geo);
+    }
+
+    // ---- background work ----
+
+    // Starts `n` worker threads for generating columns and building meshes (call once; 0 goes back to doing everything on the caller's thread).
+    fn enable_threads(&mut self, n: Int) {
+        if n > 0 {
+            self.pool = PhoenixPool::new(n);
+        }
+        self.threads = n;
+    }
+
+    // Stops the workers (after the jobs already handed out finish). Call when the program is done with the world.
+    fn shutdown(&mut self) {
+        self.pool.shutdown();
+        self.threads = 0;
+    }
+
+    fn column_pending(&self, ci: Int, ck: Int) -> Bool {
+        var i = 0;
+        while i < self.col_ci.length() {
+            if self.col_ci.get(i) == ci && self.col_ck.get(i) == ck { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // Whether the time for putting results into the world this frame is not used up yet (see `budget_ms`; the first result of a kind is always taken, so a tiny budget
+    // slows loading down but never stops it). Each time the time runs out `deferred` goes up by one.
+    fn time_left(&mut self) -> Bool {
+        if self.deadline_ns == 0L { return true; }
+        if __VoxClock::nanoTime() < self.deadline_ns { return true; }
+        self.deferred = self.deferred + 1;
+        return false;
+    }
+
+    // Collects the column jobs that are finished (all of them, waiting if `wait`) and installs the columns still wanted round (ci0, ck0). Returns how many.
+    fn harvest_columns(&mut self, ci0: Int, ck0: Int, wait: Bool) -> Int {
+        var got = 0;
+        var i = 0;
+        while i < self.col_tasks.length() && (wait || got == 0 || self.time_left()) {
+            let task = self.col_tasks.get(i);
+            if wait || task.is_done() {
+                let done = task.join() as ColumnDone;
+                let ci = self.col_ci.get(i);
+                let ck = self.col_ck.get(i);
+                self.col_tasks.remove(i);
+                self.col_ci.remove(i);
+                self.col_ck.remove(i);
+                // (the player may have gone on since it was asked for)
+                let dx = ci - ci0;
+                let dz = ck - ck0;
+                if dx * dx + dz * dz <= (self.radius + 1) * (self.radius + 1) {
+                    self.install_column(done.ci, done.ck, done.blocks);
+                    got = got + 1;
+                }
+            } else {
+                i = i + 1;
+            }
+        }
+        return got;
+    }
+
+    // Hands out jobs for the columns near (ci0, ck0) that are not loaded or on their way, nearest first, until `cap` are in flight.
+    fn submit_columns(&mut self, ci0: Int, ck0: Int, cap: Int) {
+        var n = 0;
+        while n < self.order.length() / 2 && self.col_tasks.length() < cap {
+            let ci = ci0 + self.order.get(n * 2);
+            let ck = ck0 + self.order.get(n * 2 + 1);
+            if self.find(ci, ck) < 0 && !self.column_pending(ci, ck) {
+                let job = ColumnJob { ci: ci, ck: ck, seed: self.seed };
+                let task = self.pool.spawn(|| voxel_column_job(job) as PhoenixObject);
+                self.col_tasks.push(task);
+                self.col_ci.push(ci);
+                self.col_ck.push(ck);
+            }
+            n = n + 1;
+        }
+    }
+
+    // Collects the mesh jobs that are finished (all, waiting, if `wait`) and uploads their pieces. Returns how many.
+    fn harvest_meshes(&mut self, wait: Bool) -> Int {
+        var got = 0;
+        var i = 0;
+        while i < self.mesh_tasks.length() && (wait || got == 0 || self.time_left()) {
+            let task = self.mesh_tasks.get(i);
+            if wait || task.is_done() {
+                let done = task.join() as MeshDone;
+                self.mesh_tasks.remove(i);
+                var c = self.cols.get(done.slot);
+                c.busy = false;
+                // only if the column is still the one asked about and nothing has changed since
+                if c.loaded && c.ci == done.ci && c.ck == done.ck && c.version == done.version {
+                    if (done.mask & 1) != 0 { self.upload_piece(done.slot, 0, done.g0); }
+                    if (done.mask & 2) != 0 { self.upload_piece(done.slot, 1, done.g1); }
+                    if (done.mask & 4) != 0 { self.upload_piece(done.slot, 2, done.g2); }
+                    if (done.mask & 8) != 0 { self.upload_piece(done.slot, 3, done.g3); }
+                    got = got + 1;
+                }
+            } else {
+                i = i + 1;
+            }
+        }
+        return got;
+    }
+
+    // Hands out mesh jobs for the columns within `radius` of (ci0, ck0) that have pieces needing one, nearest first, until `cap` are in flight.
+    fn submit_meshes(&mut self, ci0: Int, ck0: Int, cap: Int) {
+        var n = 0;
+        while n < self.order.length() / 2 && self.mesh_tasks.length() < cap {
+            let dx = self.order.get(n * 2);
+            let dz = self.order.get(n * 2 + 1);
+            if dx * dx + dz * dz <= self.radius * self.radius {
+                let ci = ci0 + dx;
+                let ck = ck0 + dz;
+                let slot = self.find(ci, ck);
+                if slot >= 0 && !self.cols.get(slot).busy && self.neighbours_loaded(ci, ck) {
+                    let c = self.cols.get(slot);
+                    var mask = 0;
+                    if c.dirty[0] { mask = mask | 1; }
+                    if c.dirty[1] { mask = mask | 2; }
+                    if c.dirty[2] { mask = mask | 4; }
+                    if c.dirty[3] { mask = mask | 8; }
+                    if mask != 0 {
+                        // the heights the pieces asked for look at
+                        var lo = 0;
+                        while lo < 3 && (mask & (1 << lo)) == 0 { lo = lo + 1; }
+                        var hi = 3;
+                        while hi > 0 && (mask & (1 << hi)) == 0 { hi = hi - 1; }
+                        let job = MeshJob { slot: slot, ci: ci, ck: ck, version: c.version, mask: mask, loc: self.local_snapshot(ci, ck, lo * 16 - 2, hi * 16 + 17) };
+                        let task = self.pool.spawn(|| voxel_mesh_job(job) as PhoenixObject);
+                        self.mesh_tasks.push(task);
+                        var cc = self.cols.get(slot);
+                        cc.busy = true;
+                    }
+                }
+            }
+            n = n + 1;
+        }
+    }
+
+    // How much of the world round (px, pz) is made, from 0 to 1: every column within the radius loaded (half of its share) and, for those whose meshes are wanted,
+    // with nothing left to mesh (the other half). A game shows a loading screen until this reaches 1.
+    fn loading_progress(&self, px: Float, pz: Float) -> Float {
+        let ci0 = terrain_floor_div(px, 16.0f);
+        let ck0 = terrain_floor_div(pz, 16.0f);
+        var total = 0.0f;
+        var done = 0.0f;
+        var n = 0;
+        while n < self.order.length() / 2 {
+            let dx = self.order.get(n * 2);
+            let dz = self.order.get(n * 2 + 1);
+            total = total + 1.0f;
+            let slot = self.find(ci0 + dx, ck0 + dz);
+            if slot >= 0 {
+                done = done + 0.5f;
+                if dx * dx + dz * dz <= self.radius * self.radius && self.neighbours_loaded(ci0 + dx, ck0 + dz) {
+                    let c = self.cols.get(slot);
+                    if !c.dirty[0] && !c.dirty[1] && !c.dirty[2] && !c.dirty[3] && !c.busy { done = done + 0.5f; }
+                } else {
+                    // (a column at the edge of the circle has no neighbours loaded all round, so is never meshed: nothing to wait for)
+                    done = done + 0.5f;
+                }
+            }
+            n = n + 1;
+        }
+        if total <= 0.0f { return 1.0f; }
+        return done / total;
+    }
+
+    // Loads everything within the radius of (px, pz) now: with workers, in parallel (columns first, then their meshes), and waits for it; without, as `update` with
+    // no limits. What a game calls once at the start, and after moving the player somewhere new.
+    fn preload(&mut self, px: Float, pz: Float) {
+        if self.threads <= 0 {
+            let made = self.update(px, pz, 100000, 100000);
+            return;
+        }
+        let ci0 = terrain_floor_div(px, 16.0f);
+        let ck0 = terrain_floor_div(pz, 16.0f);
+        self.submit_columns(ci0, ck0, 100000);
+        let columns = self.harvest_columns(ci0, ck0, true);
+        self.submit_meshes(ci0, ck0, 100000);
+        let meshes = self.harvest_meshes(true);
+    }
+
+    fn neighbours_loaded(&self, ci: Int, ck: Int) -> Bool {
+        var dz = -1;
+        while dz <= 1 {
+            var dx = -1;
+            while dx <= 1 {
+                if self.find(ci + dx, ck + dz) < 0 { return false; }
+                dx = dx + 1;
+            }
+            dz = dz + 1;
+        }
+        return true;
+    }
+
+    // Keeps the world around (px, pz) up to date: makes the columns within `radius + 1` that are not loaded yet, nearest first, up to `max_columns` of them, then
+    // builds meshes for the pieces within `radius` that need one, up to `max_meshes`. Returns how many it made.
+    fn update(&mut self, px: Float, pz: Float, max_columns: Int, max_meshes: Int) -> Int {
+        let ci0 = terrain_floor_div(px, 16.0f);
+        let ck0 = terrain_floor_div(pz, 16.0f);
+        if self.threads > 0 {
+            // with workers the two numbers are how many jobs may be running at once: collect what is done, hand out more
+            self.deadline_ns = 0L;
+            if self.budget_ms > 0.0f { self.deadline_ns = __VoxClock::nanoTime() + ((self.budget_ms * 1000000.0f) as Long); }
+            var got = self.harvest_columns(ci0, ck0, false);
+            self.submit_columns(ci0, ck0, max_columns);
+            got = got + self.harvest_meshes(false);
+            self.submit_meshes(ci0, ck0, max_meshes);
+            return got;
+        }
+        var made = 0;
+        var n = 0;
+        while n < self.order.length() / 2 && made < max_columns {
+            let ci = ci0 + self.order.get(n * 2);
+            let ck = ck0 + self.order.get(n * 2 + 1);
+            if self.find(ci, ck) < 0 {
+                self.load_column(ci, ck);
+                made = made + 1;
+            }
+            n = n + 1;
+        }
+        var meshed = 0;
+        n = 0;
+        while n < self.order.length() / 2 && meshed < max_meshes {
+            let dx = self.order.get(n * 2);
+            let dz = self.order.get(n * 2 + 1);
+            if dx * dx + dz * dz <= self.radius * self.radius {
+                let ci = ci0 + dx;
+                let ck = ck0 + dz;
+                let slot = self.find(ci, ck);
+                if slot >= 0 && self.neighbours_loaded(ci, ck) {
+                    var cj = 0;
+                    while cj < 4 && meshed < max_meshes {
+                        if self.cols.get(slot).dirty[cj] {
+                            self.build_piece(slot, cj);
+                            meshed = meshed + 1;
+                        }
+                        cj = cj + 1;
+                    }
+                }
+            }
+            n = n + 1;
+        }
+        return made + meshed;
+    }
+
+    // Draws every piece that has a mesh (the caller has bound the shader and the block atlas and set the model matrix to the identity).
+    fn draw(&self) {
+        var s = 0;
+        while s < self.cols.length() {
+            let c = self.cols.get(s);
+            if c.loaded {
+                var cj = 0;
+                while cj < 4 {
+                    if c.has_mesh[cj] { c.meshes.get(cj).draw(); }
+                    cj = cj + 1;
+                }
+            }
+            s = s + 1;
+        }
+    }
+
+    // Like `draw`, but only the pieces the camera can see: `view_projection` is the camera's projection times its view (what the shader's `uMVP` is given for
+    // the world). A piece whose 16-block box lies wholly outside one side of the camera's view is skipped. Returns how many pieces were drawn.
+    fn draw_visible(&self, view_projection: &Mat4) -> Int {
+
+        var drawn = 0;
+        var s = 0;
+        while s < self.cols.length() {
+            let c = self.cols.get(s);
+            if c.loaded {
+                var cj = 0;
+                while cj < 4 {
+                    if c.has_mesh[cj] {
+                        // how many of the box's 8 corners are beyond each of the 6 sides of the view
+                        var left = 0; var right = 0; var below = 0; var above = 0; var behind = 0; var beyond = 0;
+                        var k = 0;
+                        while k < 8 {
+                            let x = ((c.ci + (k & 1)) * 16) as Float;
+                            let y = ((cj + ((k >> 1) & 1)) * 16) as Float;
+                            let z = ((c.ck + ((k >> 2) & 1)) * 16) as Float;
+                            let cx = view_projection.m00 * x + view_projection.m01 * y + view_projection.m02 * z + view_projection.m03;
+                            let cy = view_projection.m10 * x + view_projection.m11 * y + view_projection.m12 * z + view_projection.m13;
+                            let cz = view_projection.m20 * x + view_projection.m21 * y + view_projection.m22 * z + view_projection.m23;
+                            let cw = view_projection.m30 * x + view_projection.m31 * y + view_projection.m32 * z + view_projection.m33;
+                            if cx < 0.0f - cw { left = left + 1; }
+                            if cx > cw { right = right + 1; }
+                            if cy < 0.0f - cw { below = below + 1; }
+                            if cy > cw { above = above + 1; }
+                            if cz < 0.0f - cw { behind = behind + 1; }
+                            if cz > cw { beyond = beyond + 1; }
+                            k = k + 1;
+                        }
+                        if left < 8 && right < 8 && below < 8 && above < 8 && behind < 8 && beyond < 8 {
+                            c.meshes.get(cj).draw();
+                            drawn = drawn + 1;
+                        }
+                    }
+                    cj = cj + 1;
+                }
+            }
+            s = s + 1;
+        }
+        return drawn;
+    }
+
+    // Draws the water of the pieces the camera can see (`view_projection` as for `draw_visible`; `eye_x`, `eye_z` the camera's place), the farthest columns first
+    // so the water in front blends over the water behind. Call it inside `Engine::begin_blend` (after everything solid is drawn) with the block shader bound and
+    // `eng.alpha` set; the water of a piece is a mesh of its own, nothing but faces against air, the surface a little below the top of its blocks. Returns how many
+    // pieces were drawn.
+    fn draw_water(&self, view_projection: &Mat4, eye_x: Float, eye_z: Float) -> Int {
+        // the columns that have water, farthest first
+        var order = Vec<Int> { data: [], len: 0 };
+        var dist = Vec<Float> { data: [], len: 0 };
+        var s = 0;
+        while s < self.cols.length() {
+            let c = self.cols.get(s);
+            if c.loaded && (c.has_water[0] || c.has_water[1] || c.has_water[2] || c.has_water[3]) {
+                let dx = ((c.ci * 16 + 8) as Float) - eye_x;
+                let dz = ((c.ck * 16 + 8) as Float) - eye_z;
+                let d = dx * dx + dz * dz;
+                var at = order.length();
+                while at > 0 && dist.get(at - 1) < d { at = at - 1; }
+                order.insert(at, s);
+                dist.insert(at, d);
+            }
+            s = s + 1;
+        }
+        var drawn = 0;
+        var o = 0;
+        while o < order.length() {
+            let c = self.cols.get(order.get(o));
+            var cj = 0;
+            while cj < 4 {
+                if c.has_water[cj] && voxel_box_visible(view_projection, c.ci, cj, c.ck) {
+                    c.wmeshes.get(cj).draw();
+                    drawn = drawn + 1;
+                }
+                cj = cj + 1;
+            }
+            o = o + 1;
+        }
+        return drawn;
+    }
+
+    // How many pieces have a mesh (what `draw` draws).
+    fn piece_count(&self) -> Int {
+        var n = 0;
+        var s = 0;
+        while s < self.cols.length() {
+            let c = self.cols.get(s);
+            if c.loaded {
+                var cj = 0;
+                while cj < 4 {
+                    if c.has_mesh[cj] { n = n + 1; }
+                    cj = cj + 1;
+                }
+            }
+            s = s + 1;
+        }
+        return n;
+    }
+
+    fn triangle_count(&self) -> Int {
+        var n = 0;
+        var s = 0;
+        while s < self.cols.length() {
+            let c = self.cols.get(s);
+            if c.loaded {
+                var cj = 0;
+                while cj < 4 {
+                    if c.has_mesh[cj] { n = n + c.meshes.get(cj).index_count / 3; }
+                    cj = cj + 1;
+                }
+            }
+            s = s + 1;
+        }
+        return n;
+    }
+}

@@ -1,0 +1,379 @@
+// Files and paths -- `use fs;`. See stdlib/README.md.
+//
+// Reading and writing are whole-file and UTF-8. Anything that can fail for a reason the caller cares about returns a
+// `Result<_, String>` whose error is the Java exception's message; simple questions (`fs_exists`, `fs_is_dir`) just
+// answer. Paths may use `/` or `\` -- the path helpers accept either and join with `/`, which every JVM accepts on
+// every OS.
+//
+// Depends on `vec`, `option`, `result` and `strings` (directory listings come back sorted).
+
+extern class __FsFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn exists(&self) -> Bool;
+    fn isDirectory(&self) -> Bool;
+    fn isFile(&self) -> Bool;
+    fn list(&self) -> [String];
+    fn length(&self) -> Long;
+    fn delete(&self) -> Bool;
+    fn mkdirs(&self) -> Bool;
+    fn getCanonicalPath(&self) -> String;
+    fn getParent(&self) -> String;
+}
+extern class __FsPath = "java.nio.file.Path" {}
+extern class __FsPaths = "java.nio.file.Paths" {
+    static fn get(first: String, more: [String]) -> __FsPath;
+}
+extern class __FsFiles = "java.nio.file.Files" {
+    static fn readString(p: __FsPath) -> String;
+    static fn readAllBytes(p: __FsPath) -> [Byte];
+    static fn newBufferedReader(p: __FsPath, cs: __FsCharset) -> __FsReader;
+    static fn isSymbolicLink(p: __FsPath) -> Bool;
+}
+extern class __FsCharset = "java.nio.charset.Charset" {
+    static fn forName(name: String) -> Self;
+}
+extern class __FsWriter = "java.io.FileWriter" {
+    fn new(path: String, cs: __FsCharset) -> Self;
+    fn write(&self, s: String);
+    fn close(&self);
+}
+extern class __FsAppendWriter = "java.io.FileWriter" {
+    fn new(path: String, cs: __FsCharset, append: Bool) -> Self;
+    fn write(&self, s: String);
+    fn close(&self);
+}
+extern class __FsReader = "java.io.BufferedReader" {
+    fn readLine(&self) -> String;
+    fn close(&self);
+}
+extern class __FsOut = "java.io.FileOutputStream" {
+    fn new(path: String, append: Bool) -> Self;
+    fn write(&self, data: [Byte]);
+    fn close(&self);
+}
+extern class __FsException = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+// --- questions about a path ---
+
+pub fn fs_exists(path: String) -> Bool {
+    return __FsFile::new(path).exists();
+}
+
+pub fn fs_is_file(path: String) -> Bool {
+    return __FsFile::new(path).isFile();
+}
+
+pub fn fs_is_dir(path: String) -> Bool {
+    return __FsFile::new(path).isDirectory();
+}
+
+// Size in bytes (0 for a missing file or a directory).
+pub fn fs_file_size(path: String) -> Long {
+    return __FsFile::new(path).length();
+}
+
+// --- reading and writing ---
+
+// The whole file as text, or the reason it could not be read.
+pub fn fs_read_file(path: String) -> Result<String, String> {
+    try {
+        let text = __FsFiles::readString(__FsPaths::get(path, ["x"; 0]));
+        return Result<String, String>::Ok { value: text };
+    } catch (e: __FsException) {
+        return Result<String, String>::Err { error: e.getMessage() };
+    }
+}
+
+// The file's lines, without their line endings (both `\n` and `\r\n` count; a final line ending does not add an
+// empty last line). `None` when the file cannot be read -- use `fs_read_file` when you need the reason.
+pub fn fs_read_lines(path: String) -> Option<Vec<String>> {
+    try {
+        let text = __FsFiles::readString(__FsPaths::get(path, ["x"; 0]));
+        var lines = str_split(str_replace(text, "\r\n", "\n"), "\n");
+        if lines.length() > 0 && lines.get(lines.length() - 1).length() == 0 {
+            lines.pop();
+        }
+        return Some { value: lines };
+    } catch (e: __FsException) {
+        return None;
+    }
+}
+
+// Writes `lines` to the file, each followed by a newline (replacing the file's contents). `Ok(true)` on success.
+pub fn fs_write_lines(path: String, lines: &Vec<String>) -> Result<Bool, String> {
+    var text = "";
+    var i = 0;
+    while i < lines.length() {
+        text = text + lines.get(i) + "\n";
+        i = i + 1;
+    }
+    return fs_write_file(path, text);
+}
+
+// Replaces the file's contents (creating it if needed). `Ok(true)` on success.
+pub fn fs_write_file(path: String, content: String) -> Result<Bool, String> {
+    try {
+        let w = __FsWriter::new(path, __FsCharset::forName("UTF-8"));
+        w.write(content);
+        w.close();
+        return Result<Bool, String>::Ok { value: true };
+    } catch (e: __FsException) {
+        return Result<Bool, String>::Err { error: e.getMessage() };
+    }
+}
+
+// Adds `content` to the end of the file (creating it if needed). `Ok(true)` on success.
+pub fn fs_append_file(path: String, content: String) -> Result<Bool, String> {
+    try {
+        let w = __FsAppendWriter::new(path, __FsCharset::forName("UTF-8"), true);
+        w.write(content);
+        w.close();
+        return Result<Bool, String>::Ok { value: true };
+    } catch (e: __FsException) {
+        return Result<Bool, String>::Err { error: e.getMessage() };
+    }
+}
+
+// --- bytes ---
+//
+// Binary data is a `Vec<Int>` of byte values 0..255.
+
+// The whole file as bytes, or the reason it could not be read.
+pub fn fs_read_bytes(path: String) -> Result<Vec<Int>, String> {
+    try {
+        let raw = __FsFiles::readAllBytes(__FsPaths::get(path, ["x"; 0]));
+        var out = vec_of(0);
+        out.clear();
+        var i = 0;
+        while i < raw.length {
+            out.push((raw[i] as Int) & 255);
+            i = i + 1;
+        }
+        return Ok { value: out };
+    } catch (e: __FsException) {
+        return Err { error: e.getMessage() };
+    }
+}
+
+fn fs_write_bytes_mode(path: String, bytes: &Vec<Int>, append: Bool) -> Result<Bool, String> {
+    try {
+        var data = [0 as Byte; bytes.length()];
+        var i = 0;
+        while i < bytes.length() {
+            data[i] = bytes.get(i) as Byte;
+            i = i + 1;
+        }
+        let out = __FsOut::new(path, append);
+        out.write(data);
+        out.close();
+        return Result<Bool, String>::Ok { value: true };
+    } catch (e: __FsException) {
+        return Result<Bool, String>::Err { error: e.getMessage() };
+    }
+}
+
+// Replaces the file's contents with `bytes` (each taken modulo 256). `Ok(true)` on success.
+pub fn fs_write_bytes(path: String, bytes: &Vec<Int>) -> Result<Bool, String> {
+    return fs_write_bytes_mode(path, bytes, false);
+}
+
+// Adds `bytes` to the end of the file (creating it if needed). `Ok(true)` on success.
+pub fn fs_append_bytes(path: String, bytes: &Vec<Int>) -> Result<Bool, String> {
+    return fs_write_bytes_mode(path, bytes, true);
+}
+
+// --- streaming lines ---
+//
+// For files too big to hold in memory, or output produced a line at a time. Always `close` when done:
+//
+//     match fs_open_lines("big.log") {
+//         Ok { value: reader } => {
+//             while true {
+//                 match reader.next() {
+//                     Some { value: line } => { ... }
+//                     None => { break; }
+//                 }
+//             }
+//             reader.close();
+//         }
+//         Err { error } => { print(error); }
+//     }
+
+pub struct LineReader {
+    reader: __FsReader,
+}
+
+pub fn fs_open_lines(path: String) -> Result<LineReader, String> {
+    try {
+        let r = __FsFiles::newBufferedReader(__FsPaths::get(path, ["x"; 0]), __FsCharset::forName("UTF-8"));
+        return Result<LineReader, String>::Ok { value: LineReader { reader: r } };
+    } catch (e: __FsException) {
+        return Result<LineReader, String>::Err { error: e.getMessage() };
+    }
+}
+
+// The next line without its line ending, or `None` at the end of the file.
+pub fn linereader_next(r: &LineReader) -> Option<String> {
+    try {
+        let line = r.reader.readLine();
+        if line == null { return None; }
+        return Some { value: line };
+    } catch (e: __FsException) {
+        return None;
+    }
+}
+
+pub fn linereader_close(r: &LineReader) {
+    try {
+        r.reader.close();
+    } catch (e: __FsException) {
+    }
+}
+
+pub struct LineWriter {
+    writer: __FsAppendWriter,
+}
+
+fn fs_open_writer_mode(path: String, append: Bool) -> Result<LineWriter, String> {
+    try {
+        let w = __FsAppendWriter::new(path, __FsCharset::forName("UTF-8"), append);
+        return Result<LineWriter, String>::Ok { value: LineWriter { writer: w } };
+    } catch (e: __FsException) {
+        return Result<LineWriter, String>::Err { error: e.getMessage() };
+    }
+}
+
+// Opens `path` for writing lines, replacing its contents.
+pub fn fs_create_lines(path: String) -> Result<LineWriter, String> {
+    return fs_open_writer_mode(path, false);
+}
+
+// Opens `path` for writing lines after its current contents.
+pub fn fs_append_lines(path: String) -> Result<LineWriter, String> {
+    return fs_open_writer_mode(path, true);
+}
+
+// Writes `line` followed by a newline.
+pub fn linewriter_write(w: &LineWriter, line: String) {
+    try {
+        w.writer.write(line + "\n");
+    } catch (e: __FsException) {
+    }
+}
+
+pub fn linewriter_close(w: &LineWriter) {
+    try {
+        w.writer.close();
+    } catch (e: __FsException) {
+    }
+}
+
+// --- directories ---
+
+// The names (not full paths) of the entries of directory `path`, sorted; empty when `path` is not a directory.
+pub fn fs_list_dir(path: String) -> Vec<String> {
+    var names = vec_of("");
+    names.clear();
+    let found = __FsFile::new(path).list();
+    if found == null { return names; }
+    var i = 0;
+    while i < found.length {
+        names.push(found[i]);
+        i = i + 1;
+    }
+    return str_sort(names);
+}
+
+// Creates `path` and any missing parents. True when the directory exists afterwards.
+pub fn fs_create_dirs(path: String) -> Bool {
+    let dir = __FsFile::new(path);
+    if dir.isDirectory() { return true; }
+    dir.mkdirs();
+    return dir.isDirectory();
+}
+
+// Deletes one file or one empty directory (see `fs_delete_all` for a whole tree). True when something was deleted.
+pub fn fs_delete(path: String) -> Bool {
+    return __FsFile::new(path).delete();
+}
+
+// Deletes `path` and everything under it. A symbolic link is removed as a link -- what it points at is never followed or
+// touched -- and a file system root (`/`, `C:\`) is refused. True when `path` existed and is gone afterwards.
+pub fn fs_delete_all(path: String) -> Bool {
+    let target = __FsFile::new(path);
+    if !target.exists() { return false; }
+    let canonical = __FsFile::new(target.getCanonicalPath());
+    if canonical.getParent() == null { return false; }
+    let is_link = __FsFiles::isSymbolicLink(__FsPaths::get(path, ["x"; 0]));
+    if target.isDirectory() && !is_link {
+        let names = target.list();
+        if names != null {
+            var i = 0;
+            while i < names.length {
+                fs_delete_all(path_join(path, names[i]));
+                i = i + 1;
+            }
+        }
+    }
+    return target.delete();
+}
+
+// --- path strings (no file system access) ---
+
+fn path_is_sep(c: Int) -> Bool {
+    return c == 47 || c == 92;
+}
+
+// Index of the last `/` or `\`, or -1.
+fn path_last_sep(p: String) -> Int {
+    var i = p.length() - 1;
+    while i >= 0 {
+        if path_is_sep(p.codePointAt(i)) { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+
+// `a` and `b` with exactly one `/` between them (`path_join("src/", "main")` and `path_join("src", "main")` are both
+// `"src/main"`). An empty side returns the other one.
+pub fn path_join(a: String, b: String) -> String {
+    if a.length() == 0 { return b; }
+    if b.length() == 0 { return a; }
+    if path_is_sep(a.codePointAt(a.length() - 1)) { return a + b; }
+    return a + "/" + b;
+}
+
+// The last component: `path_file_name("a/b/c.txt")` is `"c.txt"`.
+pub fn path_file_name(p: String) -> String {
+    let at = path_last_sep(p);
+    return p.substring(at + 1, p.length());
+}
+
+// Everything before the last component, without the trailing separator (`""` when there is none).
+pub fn path_parent(p: String) -> String {
+    let at = path_last_sep(p);
+    if at <= 0 { return ""; }
+    return p.substring(0, at);
+}
+
+// The extension of the last component without the dot (`"txt"`), or `""`. A leading dot (`.gitignore`) is not an
+// extension.
+pub fn path_extension(p: String) -> String {
+    let name = path_file_name(p);
+    var dot = name.length() - 1;
+    while dot > 0 {
+        if name.codePointAt(dot) == 46 { return name.substring(dot + 1, name.length()); }
+        dot = dot - 1;
+    }
+    return "";
+}
+
+// The last component without its extension: `path_stem("a/b/c.txt")` is `"c"`.
+pub fn path_stem(p: String) -> String {
+    let name = path_file_name(p);
+    let ext = path_extension(p);
+    if ext.length() == 0 { return name; }
+    return name.substring(0, name.length() - ext.length() - 1);
+}

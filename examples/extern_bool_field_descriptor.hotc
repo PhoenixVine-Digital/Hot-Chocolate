@@ -1,0 +1,19 @@
+// Regression: a `Bool` extern FIELD must be emitted with the real JVM boolean descriptor `Z`, not
+// HC's own internal `Bool -> I`. Found porting PhoenixEssentials' /hcgod + /hcfly:
+// `Abilities.invulnerable` (a real public `boolean`) was emitted as `getfield ...:I`, which cannot
+// resolve at runtime (silent failure inside a Brigadier command). Extern METHODS already had the
+// correct mapping; only the field path used the plain descriptor. Compile-only check -- inspect the
+// emitted class with `javap -c` and confirm `...:Z` appears for both the read and the write.
+extern class FlagHolder = "hc.test.FlagHolder" {
+    enabled: Bool;
+}
+
+fn flip(h: FlagHolder) {
+    var holder = h;
+    let next = !holder.enabled;
+    holder.enabled = next;
+}
+
+fn main() {
+    print("compiled extern Bool field read+write");
+}

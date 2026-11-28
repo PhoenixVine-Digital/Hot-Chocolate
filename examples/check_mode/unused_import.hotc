@@ -1,0 +1,7 @@
+// `check` mode: a `use` of a library topic whose names the file never mentions is a warning ("unused import 'json'").
+use json;
+use strings;
+
+fn main() {
+    print(str_starts_with("hello", "he"));
+}

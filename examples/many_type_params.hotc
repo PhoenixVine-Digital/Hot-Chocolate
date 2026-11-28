@@ -1,0 +1,73 @@
+// Generic declarations with any number of type parameters: structs, enums, functions, interfaces and methods.
+use vec;
+
+struct Triple<A, B, C> {
+    first: A,
+    second: B,
+    third: C,
+}
+
+struct Quad<A, B, C, D> {
+    a: A,
+    b: B,
+    c: C,
+    d: D,
+}
+
+enum Either3<A, B, C> {
+    First { value: A },
+    Second { value: B },
+    Third { value: C },
+}
+
+interface Fn3<A, B, C, R> {
+    fn call(&self, a: A, b: B, c: C) -> R;
+}
+
+impl Triple<A, B, C> {
+    fn describe(&self) -> String {
+        return "triple";
+    }
+
+    fn rotate(&self) -> Triple<B, C, A> {
+        return Triple<B, C, A> { first: self.second, second: self.third, third: self.first };
+    }
+
+    fn with_extra<D>(&self, extra: D) -> Quad<A, B, C, D> {
+        return Quad<A, B, C, D> { a: self.first, b: self.second, c: self.third, d: extra };
+    }
+}
+
+fn triple_of<A, B, C>(a: A, b: B, c: C) -> Triple<A, B, C> {
+    return Triple<A, B, C> { first: a, second: b, third: c };
+}
+
+fn apply3<A, B, C, R>(f: &dyn Fn3<A, B, C, R>, a: A, b: B, c: C) -> R {
+    return f.call(a, b, c);
+}
+
+fn describe(e: &Either3<Int, String, Bool>) -> String {
+    match e {
+        First { value } => { return "int {value}"; }
+        Second { value } => { return "string {value}"; }
+        Third { value } => { return "bool {value}"; }
+    }
+}
+
+fn main() {
+    let t = triple_of(1, "two", true);
+    print("{t.first} {t.second} {t.third}");                            // 1 two true
+    let r = t.rotate();
+    print("{r.first} {r.second} {r.third}");                            // two true 1
+    let q = t.with_extra(2.5);
+    print("{q.a} {q.b} {q.c} {q.d}");                                   // 1 two true 2.5
+    print(t.describe());                                                // triple
+
+    let words: Either3<Int, String, Bool> = Either3<Int, String, Bool>::Second { value: "hi" };
+    print(describe(&words));                                            // string hi
+
+    let total = apply3(&|a, b, c| a + b + c, 1, 2, 3);
+    print(total);                                                       // 6
+    let label = apply3(&|a, b, c| "{a}-{b}-{c}", 1, "x", true);
+    print(label);                                                       // 1-x-true
+}

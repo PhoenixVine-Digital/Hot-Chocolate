@@ -1,0 +1,142 @@
+// A small physics step for boxes -- `use physics;`. See stdlib/README.md. Depends on `collision` (and `vec`).
+//
+// A `Body` is a box with a position, a velocity and a mass. Each simulation step you `integrate` it (gravity and movement) and then resolve it
+// against what it touches: `collide_static` against a box that does not move (a floor, a wall, a platform) and `collide_body` against another body.
+// Resolving a contact does two things: moves the body out of the overlap, and changes its velocity so it stops going into the surface (bouncing back
+// by `bounce`, and losing some sideways speed to `friction`).
+//
+//     var crate = Body::new(0.0f, 5.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);     // centre, half sizes, mass
+//     let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);
+//     while running {
+//         crate.integrate(-18.0f, step);                                  // gravity (negative y is down) and one step of movement
+//         crate.collide_static(&floor, 0.3f, 0.2f);                        // lands on the floor, bounces a little
+//     }
+//
+// Meant for a fixed timestep (see `gameloop`): `dt` should be the same every step. It is a simple solver, good for crates, pickups and debris, not a
+// stacking-stable rigid-body engine: bodies are boxes that never rotate, contacts are resolved one at a time, and a body only knows another one's box.
+//
+// Mass 0 (or less) makes a body immovable: `integrate` leaves it alone and a contact moves only the other body.
+
+pub struct Body {
+    x: Float,
+    y: Float,
+    z: Float,
+    vx: Float,
+    vy: Float,
+    vz: Float,
+    hx: Float,
+    hy: Float,
+    hz: Float,
+    inv_mass: Float,
+    grounded: Bool,
+}
+
+impl Body {
+    // A body centred on (x, y, z) reaching `hx`, `hy`, `hz` to each side, at rest. `mass` of 0 or less makes it immovable.
+    static fn new(x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float, mass: Float) -> Body {
+        var inv = 0.0f;
+        if mass > 0.0f { inv = 1.0f / mass; }
+        return Body { x: x, y: y, z: z, vx: 0.0f, vy: 0.0f, vz: 0.0f, hx: hx, hy: hy, hz: hz, inv_mass: inv, grounded: false };
+    }
+
+    fn aabb(&self) -> Aabb {
+        return aabb_from_center(self.x, self.y, self.z, self.hx, self.hy, self.hz);
+    }
+
+    // One step of `dt` seconds: gravity (`gravity_y`, negative for down) changes the velocity, then the velocity moves the body. `grounded` is
+    // cleared here and set again by the contacts of this step that push the body up.
+    fn integrate(&mut self, gravity_y: Float, dt: Float) {
+        self.grounded = false;
+        if self.inv_mass == 0.0f { return; }
+        self.vy = self.vy + gravity_y * dt;
+        self.x = self.x + self.vx * dt;
+        self.y = self.y + self.vy * dt;
+        self.z = self.z + self.vz * dt;
+    }
+
+    // Resolves a contact whose normal (`nx, ny, nz`, pointing out of the thing hit) and `depth` are known; `share` is how much of the separation
+    // this body does (1 for something immovable). Returns nothing: the body is changed.
+    fn respond(&mut self, nx: Float, ny: Float, nz: Float, depth: Float, share: Float, bounce: Float, friction: Float) {
+        self.x = self.x + nx * depth * share;
+        self.y = self.y + ny * depth * share;
+        self.z = self.z + nz * depth * share;
+        let vn = self.vx * nx + self.vy * ny + self.vz * nz;
+        if vn < 0.0f {
+            // heading into the surface: cancel that part of the velocity, and give back `bounce` of it unless it is a gentle settling
+            // (bouncing a body that is just resting would make it jitter forever)
+            var e = bounce;
+            if 0.0f - vn < 1.0f { e = 0.0f; }
+            let k = (1.0f + e) * vn;
+            self.vx = self.vx - k * nx;
+            self.vy = self.vy - k * ny;
+            self.vz = self.vz - k * nz;
+            // friction: some of the sideways speed is lost to the surface
+            let tx = self.vx - (self.vx * nx + self.vy * ny + self.vz * nz) * nx;
+            let ty = self.vy - (self.vx * nx + self.vy * ny + self.vz * nz) * ny;
+            let tz = self.vz - (self.vx * nx + self.vy * ny + self.vz * nz) * nz;
+            var f = friction;
+            if f < 0.0f { f = 0.0f; }
+            if f > 1.0f { f = 1.0f; }
+            self.vx = self.vx - tx * f;
+            self.vy = self.vy - ty * f;
+            self.vz = self.vz - tz * f;
+        }
+        if ny > 0.5f { self.grounded = true; }
+    }
+
+    // Resolves this body against a box that does not move. `bounce` (0 = dead stop, 1 = perfectly springy) and `friction` (0 = ice, 1 = grips fully)
+    // describe the contact. Returns true when they touched.
+    fn collide_static(&mut self, other: &Aabb, bounce: Float, friction: Float) -> Bool {
+        if self.inv_mass == 0.0f { return false; }
+        let mine = self.aabb();
+        let c = aabb_contact(&mine, other);
+        if !c.hit { return false; }
+        self.respond(c.nx, c.ny, c.nz, c.depth, 1.0f, bounce, friction);
+        return true;
+    }
+
+    // Like `collide_static`, but the box belongs to something that also gives way: `share` is the part of the separation this body takes (0.5 when
+    // the two are alike). The other body is not changed -- resolve it from its own side the same way.
+    fn collide_box(&mut self, other: &Aabb, share: Float, bounce: Float, friction: Float) -> Bool {
+        if self.inv_mass == 0.0f { return false; }
+        let mine = self.aabb();
+        let c = aabb_contact(&mine, other);
+        if !c.hit { return false; }
+        self.respond(c.nx, c.ny, c.nz, c.depth, share, bounce, friction);
+        return true;
+    }
+
+    // Resolves two bodies against each other with an impulse: they are pushed apart in proportion to how light each is, and the approach speed along
+    // the contact is exchanged so the heavier one is changed less. `bounce` is how springy the collision is. Returns true when they touched.
+    fn collide_body(&mut self, other: &mut Body, bounce: Float) -> Bool {
+        let total = self.inv_mass + other.inv_mass;
+        if total == 0.0f { return false; }
+        let mine = self.aabb();
+        let theirs = other.aabb();
+        let c = aabb_contact(&mine, &theirs);
+        if !c.hit { return false; }
+        let mine_share = self.inv_mass / total;
+        let their_share = other.inv_mass / total;
+        self.x = self.x + c.nx * c.depth * mine_share;
+        self.y = self.y + c.ny * c.depth * mine_share;
+        self.z = self.z + c.nz * c.depth * mine_share;
+        other.x = other.x - c.nx * c.depth * their_share;
+        other.y = other.y - c.ny * c.depth * their_share;
+        other.z = other.z - c.nz * c.depth * their_share;
+        let rel = (self.vx - other.vx) * c.nx + (self.vy - other.vy) * c.ny + (self.vz - other.vz) * c.nz;
+        if rel < 0.0f {
+            var e = bounce;
+            if 0.0f - rel < 1.0f { e = 0.0f; }
+            let j = (0.0f - (1.0f + e)) * rel / total;
+            self.vx = self.vx + j * self.inv_mass * c.nx;
+            self.vy = self.vy + j * self.inv_mass * c.ny;
+            self.vz = self.vz + j * self.inv_mass * c.nz;
+            other.vx = other.vx - j * other.inv_mass * c.nx;
+            other.vy = other.vy - j * other.inv_mass * c.ny;
+            other.vz = other.vz - j * other.inv_mass * c.nz;
+        }
+        if c.ny > 0.5f { self.grounded = true; }
+        if c.ny < 0.0f - 0.5f { other.grounded = true; }
+        return true;
+    }
+}

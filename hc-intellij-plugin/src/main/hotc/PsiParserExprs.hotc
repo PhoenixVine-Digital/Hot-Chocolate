@@ -1,0 +1,695 @@
+module hc.intellij.front;
+
+// Expressions. See PsiParserCore.hotc for what this parser is and how it is checked.
+//
+// Binary operators are one precedence-climbing routine over numbered levels (lowest binding first):
+//   0 `||`   1 `&&`   2 `|`   3 `^`   4 `&`   5 `==` `!=`   6 `<` `<=` `>` `>=`   [shift]   7 `+` `-`
+//   8 `*` `/` `%`   [cast: `as` / `is`]   then unary, postfix `?`, calls / members / indexing, primary.
+// Each level wraps its operands in a BINARY_EXPR, left-associative (via `Marker.precede`).
+
+// True while parsing an `if` / `while` / `for` / `match` header: there a `{` after `x.name` starts the BODY, not a
+// trailing-block lambda (the same ambiguity the compiler's own `no_struct_lit` guards against).
+static pp_in_header: Bool = false;
+
+fn pp_expression(b: &PbBuilder) {
+    pp_assignment(b);
+}
+
+// An expression in a statement header (`if <cond> {`, `while <cond> {`, `for x in <iter> {`, `match <subject> {`).
+fn pp_header_expression(b: &PbBuilder) {
+    let saved = pp_in_header;
+    pp_in_header = true;
+    pp_assignment(b);
+    pp_in_header = saved;
+}
+
+fn pp_assignment(b: &PbBuilder) {
+    let m = b.mark();
+    pp_pipe(b);
+    if pp_at_op(b, "=") {
+        b.advanceLexer();
+        pp_assignment(b);
+        m.done(El::ASSIGN_EXPR);
+    } else {
+        m.drop();
+    }
+}
+
+// `a |> f(b) |> g()` -- left-associative.
+fn pp_pipe(b: &PbBuilder) {
+    var marker = b.mark();
+    pp_elvis(b);
+    while pp_at_op(b, "|>") {
+        b.advanceLexer();
+        pp_elvis(b);
+        let precede = marker.precede();
+        marker.done(El::BINARY_EXPR);
+        marker = precede;
+    }
+    marker.drop();
+}
+
+// `a ?: b` -- right-associative.
+fn pp_elvis(b: &PbBuilder) {
+    let m = b.mark();
+    pp_binary(b, 0);
+    if pp_at_op(b, "?") && pp_la(b, 1, Tk::COLON) {
+        b.advanceLexer(); // ?
+        b.advanceLexer(); // :
+        pp_elvis(b);
+        m.done(El::ELVIS_EXPR);
+    } else {
+        m.drop();
+    }
+}
+
+// Is the current token one of the operators of binary `level`?
+fn pp_is_binop(b: &PbBuilder, level: Int) -> Bool {
+    if !pp_at(b, Tk::OPERATOR) { return false; }
+    let t = pp_text(b);
+    if level == 0 { return t == "||"; }
+    if level == 1 { return t == "&&"; }
+    if level == 2 { return t == "|"; }
+    if level == 3 { return t == "^"; }
+    if level == 4 { return t == "&"; }
+    if level == 5 { return t == "==" || t == "!="; }
+    if level == 6 { return t == "<" || t == "<=" || t == ">" || t == ">="; }
+    if level == 7 { return t == "+" || t == "-"; }
+    if level == 8 { return t == "*" || t == "/" || t == "%"; }
+    return false;
+}
+
+// The operand parser one level tighter than `level`.
+fn pp_next_level(b: &PbBuilder, level: Int) {
+    if level == 6 {
+        pp_shift(b);
+    } else {
+        if level == 8 {
+            pp_cast(b);
+        } else {
+            pp_binary(b, level + 1);
+        }
+    }
+}
+
+fn pp_binary(b: &PbBuilder, level: Int) {
+    var marker = b.mark();
+    pp_next_level(b, level);
+    while pp_is_binop(b, level) {
+        b.advanceLexer();
+        pp_next_level(b, level);
+        let precede = marker.precede();
+        marker.done(El::BINARY_EXPR);
+        marker = precede;
+    }
+    marker.drop();
+}
+
+// `<<`, and `>>` / `>>>` spelled as adjacent `>` tokens (a single `>` must stay free to close generics).
+fn pp_shift(b: &PbBuilder) {
+    var marker = b.mark();
+    pp_binary(b, 7);
+    var going = true;
+    while going {
+        var token_count = 0;
+        if pp_at_op(b, "<<") {
+            token_count = 1;
+        } else {
+            if pp_at_op(b, ">") && pp_la_is_op(b, 1, ">") && pp_la_is_op(b, 2, ">") {
+                token_count = 3;
+            } else {
+                if pp_at_op(b, ">") && pp_la_is_op(b, 1, ">") {
+                    token_count = 2;
+                }
+            }
+        }
+        if token_count == 0 {
+            going = false;
+        } else {
+            var i = 0;
+            while i < token_count {
+                b.advanceLexer();
+                i = i + 1;
+            }
+            pp_binary(b, 7);
+            let precede = marker.precede();
+            marker.done(El::BINARY_EXPR);
+            marker = precede;
+        }
+    }
+    marker.drop();
+}
+
+// `x as T` (CAST_EXPR) and `x is T` (INSTANCE_OF_EXPR)
+fn pp_cast(b: &PbBuilder) {
+    var marker = b.mark();
+    pp_unary(b);
+    while pp_at_kw(b, "as") || pp_at_kw(b, "is") {
+        let is_cast = pp_at_kw(b, "as");
+        b.advanceLexer();
+        pp_type_ref(b);
+        let precede = marker.precede();
+        if is_cast { marker.done(El::CAST_EXPR); } else { marker.done(El::INSTANCE_OF_EXPR); }
+        marker = precede;
+    }
+    marker.drop();
+}
+
+fn pp_unary(b: &PbBuilder) {
+    if pp_at_op(b, "!") || pp_at_op(b, "-") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_unary(b);
+        m.done(El::UNARY_EXPR);
+        return;
+    }
+    if pp_at_op(b, "&") {
+        let m = b.mark();
+        b.advanceLexer();
+        if pp_at_kw(b, "mut") { b.advanceLexer(); }
+        pp_unary(b);
+        m.done(El::BORROW_EXPR);
+        return;
+    }
+    pp_try_postfix(b);
+}
+
+// `expr?` -- the try operator (not to be confused with `?:` elvis, which has a `:` right after).
+fn pp_try_postfix(b: &PbBuilder) {
+    var marker = b.mark();
+    pp_call_or_primary(b);
+    while pp_at_op(b, "?") && !pp_la(b, 1, Tk::COLON) {
+        b.advanceLexer();
+        let precede = marker.precede();
+        marker.done(El::TRY_OP_EXPR);
+        marker = precede;
+    }
+    marker.drop();
+}
+
+// A primary followed by any number of calls, member accesses, indexing, slicing and safe-navigation.
+fn pp_call_or_primary(b: &PbBuilder) {
+    if pp_at(b, Tk::IDENT) && pp_la_is_op(b, 1, "!") && pp_la(b, 2, Tk::LPAREN) {
+        pp_macro_invocation(b);
+        return;
+    }
+    var marker = b.mark();
+    let started_as_ident = pp_at(b, Tk::IDENT);
+    var is_bare_ident = started_as_ident;
+    pp_primary(b);
+    if started_as_ident && pp_at(b, Tk::LPAREN) {
+        pp_arg_list(b);
+        let precede = marker.precede();
+        marker.done(El::CALL_EXPR);
+        marker = precede;
+        is_bare_ident = false;
+    }
+    var going = true;
+    while going {
+        if pp_at(b, Tk::DOT) && pp_la_is_kw(b, 1, "class") {
+            // `Type.class`
+            if !is_bare_ident { b.error("'.class' can only follow a bare type name"); }
+            b.advanceLexer(); // .
+            b.advanceLexer(); // class
+            let precede = marker.precede();
+            marker.done(El::CLASS_LIT_EXPR);
+            marker = precede;
+            is_bare_ident = false;
+        } else {
+            if pp_at(b, Tk::DOT) {
+                b.advanceLexer();
+                pp_member_name(b, "a field/method name");
+                if pp_at(b, Tk::COLONCOLON) && pp_la_is_op(b, 1, "<") { pp_explicit_type_args(b); } // `recv.map::<Int>(f)`
+                var is_call = pp_at(b, Tk::LPAREN);
+                if is_call { pp_arg_list(b); }
+                // Trailing-block sugar: `recv.method(args) { stmts }` / `recv.method { stmts }` -- a zero-parameter
+                // lambda appended as the last argument (the compiler allows it on this `.method` path only, and not
+                // in a statement header where the `{` is the body).
+                if pp_at(b, Tk::LBRACE) && !pp_in_header {
+                    pp_block(b);
+                    is_call = true;
+                }
+                let precede = marker.precede();
+                if is_call { marker.done(El::METHOD_CALL_EXPR); } else { marker.done(El::FIELD_ACCESS_EXPR); }
+                marker = precede;
+                is_bare_ident = false;
+            } else {
+                if pp_at(b, Tk::LBRACKET) {
+                    b.advanceLexer();
+                    pp_expression(b);
+                    let is_slice = pp_at(b, Tk::DOTDOT) || pp_at(b, Tk::DOTDOTEQ);
+                    if is_slice {
+                        b.advanceLexer();
+                        pp_expression(b);
+                    }
+                    pp_expect(b, Tk::RBRACKET, "']'");
+                    let precede = marker.precede();
+                    if is_slice { marker.done(El::SLICE_EXPR); } else { marker.done(El::INDEX_EXPR); }
+                    marker = precede;
+                    is_bare_ident = false;
+                } else {
+                    if pp_at_op(b, "?") && pp_la(b, 1, Tk::DOT) {
+                        // `a?.b` / `a?.b()`
+                        b.advanceLexer(); // ?
+                        b.advanceLexer(); // .
+                        pp_member_name(b, "a field/method name");
+                        let is_call = pp_at(b, Tk::LPAREN);
+                        if is_call { pp_arg_list(b); }
+                        let precede = marker.precede();
+                        if is_call { marker.done(El::SAFE_CALL_EXPR); } else { marker.done(El::SAFE_FIELD_ACCESS_EXPR); }
+                        marker = precede;
+                        is_bare_ident = false;
+                    } else {
+                        marker.drop();
+                        going = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pp_arg_list(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect(b, Tk::LPAREN, "'('");
+    var going = true;
+    while going && !pp_at(b, Tk::RPAREN) && !b.eof() {
+        let before = b.getCurrentOffset();
+        pp_expression(b);
+        if !pp_at(b, Tk::RPAREN) {
+            if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { going = false; }
+        }
+        if going { pp_stuck(b, before, "unexpected token"); }
+    }
+    pp_expect(b, Tk::RPAREN, "')'");
+    m.done(El::ARG_LIST);
+}
+
+fn pp_primary(b: &PbBuilder) {
+    if pp_at_literal(b) {
+        let m = b.mark();
+        b.advanceLexer();
+        m.done(El::LITERAL_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::ISTRING_BEGIN) { pp_interpolated_string(b); return; }
+    if pp_at(b, Tk::LPAREN) {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expression(b);
+        pp_expect(b, Tk::RPAREN, "')'");
+        m.done(El::PAREN_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::LBRACKET) { pp_array_literal(b); return; }
+    if pp_at_kw(b, "arena") {
+        // `arena Name[count]` array allocation
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "an arena struct name");
+        pp_expect(b, Tk::LBRACKET, "'['");
+        pp_expression(b);
+        pp_expect(b, Tk::RBRACKET, "']'");
+        m.done(El::CALL_EXPR);
+        return;
+    }
+    if pp_at_kw(b, "if") {
+        // `if cond { a } else { b }` used as an expression
+        let m = b.mark();
+        b.advanceLexer();
+        pp_header_expression(b);
+        pp_block(b);
+        if pp_at_kw(b, "else") {
+            b.advanceLexer();
+            if pp_at_kw(b, "if") { pp_primary(b); } else { pp_block(b); }
+        } else {
+            b.error("an 'if' used as an expression needs an 'else'");
+        }
+        m.done(El::IF_EXPR);
+        return;
+    }
+    if pp_at_kw(b, "match") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_header_expression(b);
+        pp_expect(b, Tk::LBRACE, "'\{'");
+        while !pp_at(b, Tk::RBRACE) && !b.eof() {
+            let before = b.getCurrentOffset();
+            pp_match_arm(b);
+            pp_stuck(b, before, "expected a match arm");
+        }
+        pp_expect(b, Tk::RBRACE, "'\}'");
+        m.done(El::MATCH_EXPR);
+        return;
+    }
+    if pp_at_op(b, "||") {
+        // zero-parameter lambda
+        let m = b.mark();
+        b.advanceLexer();
+        if pp_at(b, Tk::LBRACE) { pp_block(b); } else { pp_expression(b); }
+        m.done(El::LAMBDA_EXPR);
+        return;
+    }
+    if pp_at_op(b, "|") {
+        let m = b.mark();
+        b.advanceLexer();
+        var going = true;
+        while going && !pp_at_op(b, "|") && !b.eof() {
+            pp_expect(b, Tk::IDENT, "a lambda parameter name");
+            if !pp_at_op(b, "|") {
+                if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { going = false; }
+            }
+        }
+        if pp_at_op(b, "|") { b.advanceLexer(); } else { b.error("expected '|'"); }
+        if pp_at(b, Tk::LBRACE) { pp_block(b); } else { pp_expression(b); }
+        m.done(El::LAMBDA_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::IDENT) { pp_ident_led(b); return; }
+    if pp_at_kw(b, "class") {
+        // annotation value `class("binary.Name")`
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::LPAREN, "'('");
+        pp_expect(b, Tk::STRING, "a class binary name");
+        pp_expect(b, Tk::RPAREN, "')'");
+        m.done(El::ANN_CLASS_VALUE);
+        return;
+    }
+    if pp_at_kw(b, "enum") {
+        // annotation value `enum("binary.Name", "CONSTANT")`
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::LPAREN, "'('");
+        pp_expect(b, Tk::STRING, "an enum binary name");
+        pp_expect(b, Tk::COMMA, "','");
+        pp_expect(b, Tk::STRING, "an enum constant name");
+        pp_expect(b, Tk::RPAREN, "')'");
+        m.done(El::ANN_ENUM_VALUE);
+        return;
+    }
+    if pp_at(b, Tk::AT) {
+        // a nested annotation value
+        pp_one_annotation(b);
+        return;
+    }
+    b.error("expected an expression");
+}
+
+// `"a {x} b"` -- ISTRING_BEGIN, text parts, `{ expr }` pairs, ISTRING_END
+fn pp_interpolated_string(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect(b, Tk::ISTRING_BEGIN, "the start of an interpolated string");
+    if pp_at(b, Tk::ISTRING_PART) { b.advanceLexer(); }
+    while !pp_at(b, Tk::ISTRING_END) && !b.eof() {
+        let before = b.getCurrentOffset();
+        pp_expect(b, Tk::LBRACE, "'\{'");
+        pp_expression(b);
+        pp_expect(b, Tk::RBRACE, "'\}'");
+        if pp_at(b, Tk::ISTRING_PART) { b.advanceLexer(); }
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::ISTRING_END, "the end of an interpolated string");
+    m.done(El::STRING_INTERP_EXPR);
+}
+
+// `[]`, `[a, b]`, `[value; count]`, `[expr for x in xs if cond]`
+fn pp_array_literal(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer(); // [
+    if pp_at(b, Tk::RBRACKET) {
+        b.advanceLexer();
+        m.done(El::ARRAY_LIT_EXPR);
+        return;
+    }
+    pp_expression(b);
+    var is_comprehension = false;
+    if pp_at(b, Tk::SEMI) {
+        b.advanceLexer();
+        pp_expression(b);
+    } else {
+        if pp_at_kw(b, "for") {
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "a loop variable name");
+            pp_expect_kw(b, "in");
+            pp_expression(b);
+            if pp_at_kw(b, "if") {
+                b.advanceLexer();
+                pp_expression(b);
+            }
+            is_comprehension = true;
+        } else {
+            var going = true;
+            while going && pp_at(b, Tk::COMMA) {
+                b.advanceLexer();
+                if pp_at(b, Tk::RBRACKET) {
+                    going = false;
+                } else {
+                    pp_expression(b);
+                }
+            }
+        }
+    }
+    pp_expect(b, Tk::RBRACKET, "']'");
+    if is_comprehension { m.done(El::COMPREHENSION_EXPR); } else { m.done(El::ARRAY_LIT_EXPR); }
+}
+
+// At `{` after a name: is it a struct literal (`{ }` or `{ field: ...`) rather than a block?
+fn pp_looks_like_struct_literal(b: &PbBuilder) -> Bool {
+    if pp_la(b, 1, Tk::RBRACE) { return true; }
+    return pp_la(b, 1, Tk::IDENT) && pp_la(b, 2, Tk::COLON);
+}
+
+// At `::`: `::Variant { ... }`
+fn pp_looks_like_variant_struct_literal(b: &PbBuilder) -> Bool {
+    if !pp_la(b, 1, Tk::IDENT) || !pp_la(b, 2, Tk::LBRACE) { return false; }
+    if pp_la(b, 3, Tk::RBRACE) { return true; }
+    return pp_la(b, 3, Tk::IDENT) && pp_la(b, 4, Tk::COLON);
+}
+
+fn pp_struct_lit_fields(b: &PbBuilder) {
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    var going = true;
+    while going && !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        let fm = b.mark();
+        pp_expect(b, Tk::IDENT, "a field name");
+        pp_expect(b, Tk::COLON, "':'");
+        pp_expression(b);
+        fm.done(El::FIELD_INIT);
+        if !pp_at(b, Tk::RBRACE) {
+            if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { going = false; }
+        }
+        if going { pp_stuck(b, before, "unexpected token"); }
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+}
+
+// At an outer `<` of `Name<Inner<..>> { ... }`: does a type argument followed by `> {` follow?
+fn pp_looks_like_nested_generic_lit(b: &PbBuilder) -> Bool {
+    let m = b.mark();
+    b.advanceLexer(); // outer '<'
+    pp_type_ref(b);
+    var matched = false;
+    if pp_at_op(b, ">") {
+        b.advanceLexer();
+        matched = pp_at(b, Tk::LBRACE);
+    }
+    m.rollbackTo();
+    return matched;
+}
+
+// At `::<A, B>` -- explicit type arguments on a call.
+fn pp_explicit_type_args(b: &PbBuilder) {
+    b.advanceLexer(); // ::
+    b.advanceLexer(); // <
+    pp_type_ref(b);
+    while pp_at(b, Tk::COMMA) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    pp_expect_op(b, ">");
+}
+
+// At the `<` of `Name<A, Vec<T>> { ... }`: two type arguments, at least one generic, followed by `> {`.
+fn pp_looks_like_generic_lit_general(b: &PbBuilder) -> Bool {
+    let m = b.mark();
+    b.advanceLexer(); // '<'
+    pp_type_ref(b);
+    var matched = false;
+    if pp_at(b, Tk::COMMA) {
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_type_ref(b);
+        }
+        if pp_at_op(b, ">") {
+            b.advanceLexer();
+            matched = pp_at(b, Tk::LBRACE);
+        }
+    }
+    m.rollbackTo();
+    return matched;
+}
+
+// `<Vec<Int>, String>::` -- generic type arguments, nested or not, followed by `::` (a generic enum variant literal such as
+// `Result<Vec<Int>, String>::Ok { ... }`). A real speculative parse of one or two type arguments, then rolled back.
+fn pp_looks_like_generic_variant_general(b: &PbBuilder) -> Bool {
+    let m = b.mark();
+    b.advanceLexer(); // '<'
+    pp_type_ref(b);
+    while pp_at(b, Tk::COMMA) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    var matched = false;
+    if pp_at_op(b, ">") {
+        b.advanceLexer();
+        matched = pp_at(b, Tk::COLONCOLON);
+    }
+    m.rollbackTo();
+    return matched;
+}
+
+// An identifier-led primary: a struct literal (plain, generic, or enum-variant), a static call or field
+// (`Type::name`), or just a name reference.
+fn pp_ident_led(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer(); // the identifier itself
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_la_is_op(b, 2, ">") && pp_la(b, 3, Tk::LBRACE) {
+        // `Name<T> { ... }`
+        b.advanceLexer(); // <
+        pp_expect(b, Tk::IDENT, "a type argument");
+        pp_expect_op(b, ">");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_la(b, 2, Tk::COMMA) && pp_la(b, 3, Tk::IDENT)
+            && pp_la_is_op(b, 4, ">") && pp_la(b, 5, Tk::LBRACE) {
+        // `Name<A, B> { ... }`
+        b.advanceLexer(); // <
+        pp_expect(b, Tk::IDENT, "a type argument");
+        pp_expect(b, Tk::COMMA, "','");
+        pp_expect(b, Tk::IDENT, "a type argument");
+        pp_expect_op(b, ">");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_la_is_op(b, 2, "<") && pp_looks_like_nested_generic_lit(b) {
+        // `Name<Inner<T>> { ... }`
+        b.advanceLexer(); // <
+        pp_type_ref(b);
+        pp_expect_op(b, ">");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && (pp_la_is_op(b, 2, "<") || pp_la(b, 2, Tk::COMMA)) && pp_looks_like_generic_lit_general(b) {
+        // `Name<A, Vec<T>> { ... }` / `Name<A, B, C> { ... }` -- several type arguments, one of them generic or more than two
+        b.advanceLexer(); // <
+        pp_type_ref(b);
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_type_ref(b);
+        }
+        pp_expect_op(b, ">");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_la_is_op(b, 2, ">") && pp_la(b, 3, Tk::COLONCOLON)
+            && pp_la(b, 4, Tk::IDENT) && pp_la(b, 5, Tk::LBRACE) {
+        // `Name<T>::Variant { ... }`
+        b.advanceLexer(); // <
+        pp_expect(b, Tk::IDENT, "a type argument");
+        pp_expect_op(b, ">");
+        pp_expect(b, Tk::COLONCOLON, "'::'");
+        pp_expect(b, Tk::IDENT, "a variant name");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_la(b, 2, Tk::COMMA) && pp_la(b, 3, Tk::IDENT)
+            && pp_la_is_op(b, 4, ">") && pp_la(b, 5, Tk::COLONCOLON) && pp_la(b, 6, Tk::IDENT) && pp_la(b, 7, Tk::LBRACE) {
+        // `Name<A, B>::Variant { ... }`
+        b.advanceLexer(); // <
+        pp_expect(b, Tk::IDENT, "a type argument");
+        pp_expect(b, Tk::COMMA, "','");
+        pp_expect(b, Tk::IDENT, "a type argument");
+        pp_expect_op(b, ">");
+        pp_expect(b, Tk::COLONCOLON, "'::'");
+        pp_expect(b, Tk::IDENT, "a variant name");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_looks_like_generic_variant_general(b) {
+        // `Name<Vec<T>, U>::Variant { ... }` -- type arguments that are generic themselves, any number
+        b.advanceLexer(); // <
+        pp_type_ref(b);
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_type_ref(b);
+        }
+        pp_expect_op(b, ">");
+        pp_expect(b, Tk::COLONCOLON, "'::'");
+        pp_expect(b, Tk::IDENT, "a variant name");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::COLONCOLON) && pp_looks_like_variant_struct_literal(b) {
+        // `Enum::Variant { ... }`
+        b.advanceLexer(); // ::
+        pp_expect(b, Tk::IDENT, "a variant name");
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::COLONCOLON) && pp_la_is_op(b, 1, "<") {
+        // `f::<Int, String>(...)` -- explicit type arguments; the call itself is wrapped by the postfix loop
+        pp_explicit_type_args(b);
+        if pp_at(b, Tk::COLONCOLON) && !pp_la_is_op(b, 1, "<") {
+            // `Box::<Int>::wrap(5)` -- the arguments belong to the type, a static call follows
+            b.advanceLexer(); // ::
+            pp_member_name(b, "a method name");
+            if pp_at(b, Tk::COLONCOLON) && pp_la_is_op(b, 1, "<") { pp_explicit_type_args(b); }
+            pp_arg_list(b);
+            m.done(El::STATIC_CALL_EXPR);
+            return;
+        }
+        m.done(El::REF_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::COLONCOLON) && pp_la(b, 2, Tk::COLONCOLON) && pp_la_is_op(b, 3, "<") {
+        // `Box::wrap::<U>(5)`
+        b.advanceLexer(); // ::
+        pp_member_name(b, "a method name");
+        pp_explicit_type_args(b);
+        pp_arg_list(b);
+        m.done(El::STATIC_CALL_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::COLONCOLON) && pp_la(b, 2, Tk::LPAREN) {
+        // `Type::method(...)`
+        b.advanceLexer(); // ::
+        pp_member_name(b, "a method/constructor name");
+        pp_arg_list(b);
+        m.done(El::STATIC_CALL_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::COLONCOLON) {
+        // `Type::FIELD`
+        b.advanceLexer(); // ::
+        pp_expect(b, Tk::IDENT, "a static field name");
+        m.done(El::FIELD_ACCESS_EXPR);
+        return;
+    }
+    if pp_at(b, Tk::LBRACE) && pp_looks_like_struct_literal(b) {
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    m.done(El::REF_EXPR);
+}

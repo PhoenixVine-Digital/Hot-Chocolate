@@ -1,0 +1,16 @@
+// "class(...)" as a general expression -- see IDEAS.md's own "Class literals as a general
+// expression" entry (found chasing hotc-mc's own networking bindings: SimpleChannel::
+// registerMessage needs a real java.lang.Class value, and this used to only exist inside an
+// annotation's own arguments). Real usage against java.lang.Class itself -- getName()/
+// getSimpleName() confirm the produced value is a genuinely real, usable Class object, not just
+// something that compiles.
+extern class JClassLit = "java.lang.Class" {
+    fn getName(&self) -> String;
+    fn getSimpleName(&self) -> String;
+}
+
+fn main() {
+    let c = class("java.lang.String") as JClassLit;
+    print("getName: " + c.getName());
+    print("getSimpleName: " + c.getSimpleName());
+}

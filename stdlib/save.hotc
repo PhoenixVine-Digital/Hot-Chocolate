@@ -1,0 +1,204 @@
+// save: save files that survive crashes, bad disks and new versions of the game -- `use save;` (needs `json` and `fs`).
+//
+//     save_write("saves/world1.json", "harmonic-foundry", 3, &data, 3);     // game name, the version of the layout of `data`, how many older saves to keep
+//     let doc = save_read("saves/world1.json", "harmonic-foundry");
+//     if doc.ok { ... doc.version, doc.data ... }
+//
+// What it does for a game:
+//   * a save is written to a temporary file first and moved into place when it is complete, so a crash or a full disk while saving leaves the old save as it was;
+//   * the save before it is kept as `world1.json.bak1`, the one before that as `.bak2`, and so on up to the number asked for;
+//   * a file has a header line (the game's name, the version, the time, the length of the data and a checksum of it), so a file that is cut short or changed by
+//     accident is noticed when it is read, and `save_read` falls back to the newest backup that is good (`doc.from_backup` says so);
+//   * the version number is the game's own: when the layout of the data changes the game raises it and brings older saves up to date with its own migration steps
+//     (`while doc.version < 3 { ... doc.version = doc.version + 1; }`). A file written before this existed (plain JSON with no header) reads as version 0 with
+//     `doc.legacy` true, and the next `save_write` gives it a header.
+//   * a save made by a different game (or a newer version of this one: `doc.version` above what the game knows) is left for the game to refuse.
+
+use vec;
+use option;
+use result;
+use strings;
+use json;
+use fs;
+
+extern class JFileSave = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn renameTo(&self, target: JFileSave) -> Bool;
+    fn exists(&self) -> Bool;
+}
+
+extern class JSystemSave = "java.lang.System" {
+    static fn currentTimeMillis() -> Long;
+}
+
+// One save read back. `ok` is false when no usable file was found (`error` says why); `version` is the game's own number for the layout of `data`; `legacy` means it
+// was an old plain-JSON file with no header; `from_backup` means the newest file was bad and this is an older one; `saved_at` is the time it was written
+// (milliseconds since 1970).
+pub struct SaveDoc {
+    ok: Bool,
+    version: Int,
+    game: String,
+    saved_at: Long,
+    data: Json,
+    legacy: Bool,
+    from_backup: Bool,
+    error: String,
+}
+
+fn save_failed(why: String) -> SaveDoc {
+    return SaveDoc { ok: false, version: 0, game: "", saved_at: 0L, data: json_null(), legacy: false, from_backup: false, error: why };
+}
+
+// A checksum of a text (a polynomial hash over its characters).
+pub fn save_checksum(text: String) -> Int {
+    var h = 7;
+    var i = 0;
+    let n = text.length();
+    while i < n {
+        h = (h * 31 + text.codePointAt(i)) & 1073741823;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn save_backup_path(path: String, n: Int) -> String {
+    return "{path}.bak{n}";
+}
+
+// Writes `data` as the save at `path`, keeping `keep` older saves as backups. Returns false (and leaves what was there alone) if it could not be written.
+pub fn save_write(path: String, game: String, version: Int, data: &Json, keep: Int) -> Bool {
+    let body = json_to_string(data);
+    var header = json_object();
+    json_set(&header, "game", json_str(game));
+    json_set(&header, "version", json_int(version));
+    json_set(&header, "saved_at", json_num(JSystemSave::currentTimeMillis() as Double));
+    json_set(&header, "length", json_int(body.length()));
+    json_set(&header, "check", json_int(save_checksum(body)));
+    let text = json_to_string(&header) + "\n" + body;
+    let tmp = "{path}.tmp";
+    let parent = path_parent(path);
+    if parent.length() > 0 { fs_create_dirs(parent); }
+    match fs_write_file(tmp, text) {
+        Ok { value: done } => {}
+        Err { error: why } => {
+            print("save: could not write {tmp}: {why}");
+            return false;
+        }
+    }
+    // what was written must read back whole before it replaces anything
+    match fs_read_file(tmp) {
+        Ok { value: back } => {
+            if back != text {
+                print("save: {tmp} did not read back the same; the old save is kept");
+                fs_delete(tmp);
+                return false;
+            }
+        }
+        Err { error: why } => {
+            print("save: could not read {tmp} back: {why}");
+            return false;
+        }
+    }
+    // the older saves move up one place: bak(keep) is dropped, bak(keep-1) becomes bak(keep) ..., the current one becomes bak1
+    if keep > 0 && fs_is_file(path) {
+        fs_delete(save_backup_path(path, keep));
+        var n = keep - 1;
+        while n >= 1 {
+            if fs_is_file(save_backup_path(path, n)) {
+                JFileSave::new(save_backup_path(path, n)).renameTo(JFileSave::new(save_backup_path(path, n + 1)));
+            }
+            n = n - 1;
+        }
+        JFileSave::new(path).renameTo(JFileSave::new(save_backup_path(path, 1)));
+    } else if fs_is_file(path) {
+        fs_delete(path);
+    }
+    if !JFileSave::new(tmp).renameTo(JFileSave::new(path)) {
+        print("save: could not move {tmp} into place");
+        return false;
+    }
+    return true;
+}
+
+// Reads one file: a good new-format save, a legacy plain-JSON one, or a failure.
+fn save_read_file(path: String, game: String) -> SaveDoc {
+    if !fs_is_file(path) { return save_failed("no file {path}"); }
+    var text = "";
+    match fs_read_file(path) {
+        Ok { value: t } => { text = t; }
+        Err { error: why } => { return save_failed("could not read {path}: {why}"); }
+    }
+    let nl = text.indexOf("\n");
+    if nl > 0 {
+        match json_parse(text.substring(0, nl)) {
+            Ok { value: header } => {
+                if json_has(&header, "check") && json_has(&header, "length") && json_has(&header, "version") {
+                    let body = text.substring(nl + 1, text.length());
+                    if body.length() != json_as_int(&json_get_or_null(&header, "length"), 0 - 1) {
+                        return save_failed("{path} is cut short or changed (its length is not what was saved)");
+                    }
+                    if save_checksum(body) != json_as_int(&json_get_or_null(&header, "check"), 0 - 1) {
+                        return save_failed("{path} is damaged (its checksum is wrong)");
+                    }
+                    let saved_game = json_as_string(&json_get_or_null(&header, "game"), "");
+                    if game.length() > 0 && saved_game != game {
+                        return save_failed("{path} is a save of {saved_game}, not {game}");
+                    }
+                    match json_parse(body) {
+                        Ok { value: data } => {
+                            return SaveDoc { ok: true, version: json_as_int(&json_get_or_null(&header, "version"), 0), game: saved_game,
+                                saved_at: json_as_double(&json_get_or_null(&header, "saved_at"), 0.0) as Long, data: data, legacy: false, from_backup: false, error: "" };
+                        }
+                        Err { error: why } => { return save_failed("{path} has data that is not JSON: {why}"); }
+                    }
+                }
+            }
+            Err { error: why } => {}
+        }
+    }
+    // no header: a plain JSON file from before saves had one
+    match json_parse(text) {
+        Ok { value: data } => {
+            return SaveDoc { ok: true, version: 0, game: game, saved_at: 0L, data: data, legacy: true, from_backup: false, error: "" };
+        }
+        Err { error: why } => { return save_failed("{path} is not a save: {why}"); }
+    }
+}
+
+// Reads the save at `path` (pass the game's name, or "" to accept any): the file itself if it is good, otherwise the newest backup that is.
+pub fn save_read(path: String, game: String) -> SaveDoc {
+    let first = save_read_file(path, game);
+    if first.ok { return first; }
+    var why = first.error;
+    var n = 1;
+    while n <= 20 {
+        let backup = save_backup_path(path, n);
+        if fs_is_file(backup) {
+            var doc = save_read_file(backup, game);
+            if doc.ok {
+                print("save: {path} could not be used ({first.error}): reading {backup} instead");
+                doc.from_backup = true;
+                return doc;
+            }
+            why = why + "; " + doc.error;
+        }
+        n = n + 1;
+    }
+    return save_failed(why);
+}
+
+// Whether any save (or backup of one) exists at `path`.
+pub fn save_exists(path: String) -> Bool {
+    return fs_is_file(path) || fs_is_file(save_backup_path(path, 1));
+}
+
+// Deletes a save and its backups.
+pub fn save_delete(path: String) {
+    fs_delete(path);
+    fs_delete("{path}.tmp");
+    var n = 1;
+    while n <= 20 {
+        fs_delete(save_backup_path(path, n));
+        n = n + 1;
+    }
+}

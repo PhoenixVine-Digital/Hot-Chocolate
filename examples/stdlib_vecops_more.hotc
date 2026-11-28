@@ -1,0 +1,52 @@
+// `use vecops;` -- fold, find, count, take, skip, flat_map, zip, partition, chunks, group_by, distinct_by, min_by and max_by on a Vec of any element type.
+use vecops;
+
+struct Item {
+    name: String,
+    price: Int,
+}
+
+fn main() {
+    var items = vec_of(Item { name: "pear", price: 30 });
+    items.push(Item { name: "fig", price: 5 });
+    items.push(Item { name: "apple", price: 12 });
+    items.push(Item { name: "kiwi", price: 12 });
+
+    print(vec_fold(&items, 0, |sum, item| sum + item.price));                     // 59
+    print(vec_count(&items, |item| item.price == 12));                              // 2
+    if let Some { value: found } = vec_find(&items, |item| item.price < 10) {
+        print(found.name);                                                          // fig
+    }
+    print(vec_take(&items, 2).length());                                            // 2
+    print(vec_skip(&items, 3).get(0).name);                                         // kiwi
+    print(vec_take(&items, 99).length());                                           // 4
+
+    if let Some { value: dearest } = vec_max_by(&items, |a, b| a.price - b.price) {
+        print(dearest.name);                                                        // pear
+    }
+    if let Some { value: cheapest } = vec_min_by(&items, |a, b| a.price - b.price) {
+        print(cheapest.name);                                                       // fig
+    }
+
+    let letters = vec_flat_map(&items, |item| vec_of(item.name.substring(0, 1)));
+    print(letters.length());                                                        // 4
+    let both = vec_flat_map(&items, |item| vec_of(item.name));
+    print(both.get(3));                                                             // kiwi
+    let prices = vec_map(&items, |item| item.price);
+    let z = vec_zip(&items, &prices);
+    print("{z.get(2).item0.name} {z.get(2).item1}");                              // apple 12
+    let split = vec_partition(&items, |item| item.price > 10);
+    print("{split.item0.length()} {split.item1.length()}");                       // 3 1
+    let chunks = vec_chunks(&items, 3);
+    print("{chunks.length()} {chunks.get(1).length()}");                          // 2 1
+    let groups = vec_group_by(&items, |item| "{item.price}");
+    print("{groups.length()} {groups.get(2).item1.length()}");                    // 3 2
+    print(vec_distinct_by(&items, |item| "{item.price}").length());                // 3
+    var empty = vec_of(1);
+    empty.clear();
+    if let Some { value: _x } = vec_max_by(&empty, |a, b| a - b) {
+        print("unexpected");
+    } else {
+        print("empty");                                                             // empty
+    }
+}

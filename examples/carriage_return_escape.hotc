@@ -1,0 +1,9 @@
+// `\r` is a carriage return (it used to lex as a plain `r`), in strings and in char literals.
+fn main() {
+    let s = "a\r\nb";
+    print(s.length());               // 4
+    print(s.codePointAt(1));         // 13
+    print(s.codePointAt(2));         // 10
+    let c = '\r';
+    print(c == 13);                  // true
+}

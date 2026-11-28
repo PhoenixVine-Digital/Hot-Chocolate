@@ -1,0 +1,93 @@
+// `use voxel;` -- the endless block world, the parts that need no window: generation, block lookups and edits, the ray walk, and edits surviving a column being
+// reused. (Building and drawing the meshes needs an OpenGL context: Marshmallow does that.) Every check should print true.
+use noise;
+use terrain;
+use voxel;
+
+fn main() {
+    var world = voxel_world_new(1234, 2);
+    let isle = terrain_island_params(1234, 0, 0);
+    let ix = isle.get(0) as Int;
+    let iz = isle.get(2) as Int;
+    let top = world.surface_y(ix, iz);
+    print("{top > 15 && top < 45} {world.get(ix, top - 1, iz) == 1} {world.get(ix, top, iz) == 0} {world.get(ix, top - 2, iz) == 2}");
+    // the middle of the island has stone under the dirt
+    print("{world.get(ix, top - 6, iz) >= 3} {world.get(ix, 70, iz) == 0} {world.get(ix, -3, iz) == 0}");
+    // far from any island it is all air
+    var air = true;
+    var y = 0;
+    while y < 64 {
+        if world.get(5000, y, 5000) != 0 { air = false; }
+        y = y + 1;
+    }
+    print("{air}");
+
+    // loaded and unloaded agree
+    let ci = ix / 16;
+    let ck = iz / 16;
+    world.load_column(ci, ck);
+    print("{world.surface_y(ix, iz) == top} {world.find(ci, ck) >= 0}");
+
+    // a ray from above straight down hits the top block, entering through its top face
+    let down = world.raycast((ix as Float) + 0.5f, (top as Float) + 6.0f, (iz as Float) + 0.5f, 0.0f, -1.0f, 0.0f, 20.0f);
+    print("{down.hit} {down.y == top - 1} {down.ny == 1} {down.nx == 0 && down.nz == 0} {down.t > 5.9f && down.t < 6.1f}");
+    // a ray in the air that points away misses
+    let away = world.raycast((ix as Float) + 0.5f, (top as Float) + 6.0f, (iz as Float) + 0.5f, 0.0f, 1.0f, 0.0f, 20.0f);
+    print("{!away.hit}");
+
+    // breaking a block: it becomes air, and the surface drops
+    world.set(ix, top - 1, iz, 0);
+    print("{world.get(ix, top - 1, iz) == 0} {world.surface_y(ix, iz) == top - 1}");
+    // placing one: stone
+    world.set(ix, top, iz, 3);
+    print("{world.get(ix, top, iz) == 3}");
+    // set outside the world or in an unloaded column does nothing
+    world.set(ix, 99, iz, 3);
+    world.set(5000, 10, 5000, 3);
+    print("{world.get(ix, 99, iz) == 0}");
+
+    // the edits are listed for exactly the column they were in
+    let keys = world.edited_columns();
+    let key = terrain_column_key(ci, ck);
+    print("{keys.length() == 1} {keys.contains(key)}");
+    let edits = world.column_edits(key);
+    print("{edits.index.length() == 2} {edits.id.length() == 2}");
+
+    // a fresh world with the saved edits loaded in gets the same blocks once the column is loaded
+    var other = voxel_world_new(1234, 2);
+    var e = 0;
+    while e < edits.index.length() {
+        other.load_edit(key, edits.index.get(e), edits.id.get(e));
+        e = e + 1;
+    }
+    other.load_column(ci, ck);
+    print("{other.get(ix, top - 1, iz) == 0} {other.get(ix, top, iz) == 3}");
+
+    // a column's edits survive its slot being reused: slots repeat every 2 * radius + 3 = 7 columns
+    world.load_column(ci + 7, ck);
+    print("{world.find(ci, ck) < 0} {world.edited_columns().contains(key)}");
+    world.load_column(ci, ck);
+    print("{world.get(ix, top - 1, iz) == 0} {world.get(ix, top, iz) == 3}");
+
+    // forgetting every edit
+    world.reset_edits();
+    world.load_column(ci, ck);
+    print("{world.get(ix, top - 1, iz) == 1} {world.edited_columns().length() == 0}");
+
+    // some ore exists in the stone under the islands
+    var ore = 0;
+    var x = 0;
+    while x < 16 {
+        var z = 0;
+        while z < 16 {
+            var yy = 0;
+            while yy < 40 {
+                if world.get(ci * 16 + x, yy, ck * 16 + z) >= 4 { ore = ore + 1; }
+                yy = yy + 1;
+            }
+            z = z + 1;
+        }
+        x = x + 1;
+    }
+    print("{ore > 0} {voxel_block_name(5) == "resonite"}");
+}

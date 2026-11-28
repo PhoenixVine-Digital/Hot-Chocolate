@@ -1,0 +1,86 @@
+// Generic interfaces (`interface Fn1<A, R>`) and the generic `vecops` helpers built on them. Lambdas can be passed for any
+// instantiation, and a `map` result type is inferred from the lambda's body. Prints the same lines the comments show.
+use vecops;
+
+struct Item {
+    name: String,
+    price: Int,
+}
+
+struct Discount {
+    percent: Int,
+}
+
+// a struct can implement an instantiation instead of passing a lambda
+impl Fn1<Item, Int> for Discount {
+    fn call(&self, item: Item) -> Int { return item.price - item.price * self.percent / 100; }
+}
+
+interface Pair<A, B> {
+    fn first(&self) -> A;
+    fn second(&self) -> B;
+}
+
+struct NameAndPrice {
+    item: Item,
+}
+
+impl Pair<String, Int> for NameAndPrice {
+    fn first(&self) -> String { return self.item.name; }
+    fn second(&self) -> Int { return self.item.price; }
+}
+
+fn show(p: &dyn Pair<String, Int>) -> String {
+    return p.first() + "=" + JIntG::toString(p.second());
+}
+
+fn main() {
+    var items = vec_of(Item { name: "sword", price: 50 });
+    items.push(Item { name: "apple", price: 2 });
+    items.push(Item { name: "shield", price: 30 });
+    items.push(Item { name: "pear", price: 4 });
+
+    let names = vec_map(&items, |it| it.name);
+    print("{names.get(0)} {names.get(1)} {names.get(2)} {names.get(3)}");        // sword apple shield pear
+    let prices = vec_map(&items, |it| it.price * 2);
+    print("{prices.get(0)} {prices.get(1)}");                                    // 100 4
+    let lengths = vec_map(&names, |n| n.length());
+    print("{lengths.get(0)} {lengths.get(2)}");                                  // 5 6
+
+    let cheap = vec_filter(&items, |it| it.price < 10);
+    print("{cheap.length()} {cheap.get(0).name} {cheap.get(1).name}");           // 2 apple pear
+    print(vec_any(&items, |it| it.name == "pear"));                              // true
+    print(vec_all(&items, |it| it.price > 3));                                   // false
+    print(vec_find_index(&items, |it| it.price == 30));                          // 2
+
+    let by_price = vec_sort_by(items, |a, b| a.price - b.price);
+    print("{by_price.get(0).name} {by_price.get(1).name} {by_price.get(2).name} {by_price.get(3).name}");   // apple pear shield sword
+
+    // an impl instead of a lambda; the result type comes from the impl
+    let sale = Discount { percent: 50 };
+    let discounted = vec_map(&by_price, &sale);
+    print("{discounted.get(0)} {discounted.get(3)}");                            // 1 25
+
+    // ordinary use of a two-parameter interface
+    let np = NameAndPrice { item: Item { name: "bow", price: 12 } };
+    print(show(&np));                                                            // bow=12
+
+    // nested generic arguments: T is itself a Vec<Int>
+    var row1 = vec_of(1);
+    row1.push(2);
+    var matrix = vec_of(row1);
+    matrix.push(vec_of(7));
+    let row_lengths = vec_map(&matrix, |row| row.length());
+    print("{row_lengths.get(0)} {row_lengths.get(1)}");                          // 2 1
+    let scaled = vec_map(&matrix, |row| vec_map(&row, |x| x * 10));
+    print("{scaled.get(0).get(1)} {scaled.get(1).get(0)}");                      // 20 70
+
+    var words = vec_of("pear");
+    words.push("fig");
+    let shouted = vec_map(&words, |w| w.toUpperCase());
+    print("{shouted.get(0)} {shouted.get(1)}");                                  // PEAR FIG
+}
+
+extern class JIntG = "java.lang.Integer" {
+    static fn toString(i: Int) -> String;
+}

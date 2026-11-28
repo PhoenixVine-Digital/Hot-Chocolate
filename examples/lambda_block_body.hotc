@@ -1,0 +1,34 @@
+// Phase 2 of "true async" (see IDEAS.md's "Coroutines for game-logic sequencing" entry): `Lambda.
+// body` is now `Vec<Stmt>`, not one `Expr` -- `|params| { stmt1; stmt2; ... }` is real syntax, and
+// (the actual point) a block-bodied lambda captures outer locals through the exact same @sendable
+// check a single-expression lambda always went through, since it's still one ordinary INLINE
+// `Lambda`, never lifted into a separate top-level fn. Proven here directly against `PhoenixPool::
+// spawn` (no `sequence` involved yet -- that's Phase 3): a captured `Int` local, multiple
+// statements, an explicit `return`, and a plain `|| expr` one-liner passed to the SAME spawn call
+// right after it (proving the old single-expression sugar still works byte-for-byte unchanged).
+use phoenix;
+
+fn main() {
+    let multiplier = 7;
+    var pool = PhoenixPool::new(2);
+    let t1 = pool.spawn(|| {
+        let base = 6;
+        let product = base * multiplier;
+        print("block-body lambda: " + JIntLbb::toString(product));
+        return product as PhoenixObject;
+    });
+    let t2 = pool.spawn(|| "one-liner still works" as PhoenixObject);
+    let r1 = t1.join();
+    let r2 = t2.join();
+    print(JStrLbb::valueOf(r1));
+    print(JStrLbb::valueOf(r2));
+    pool.shutdown();
+}
+
+extern class JIntLbb = "java.lang.Integer" {
+    static fn toString(i: Int) -> String;
+}
+
+extern class JStrLbb = "java.lang.String" {
+    static fn valueOf(o: PhoenixObject) -> String;
+}

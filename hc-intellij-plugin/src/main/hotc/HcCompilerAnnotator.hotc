@@ -1,0 +1,90 @@
+module hc.intellij.front;
+
+// --- The IntelliJ annotator, written in Hot Chocolate, backed by the compiler itself ---
+//
+// This is the experiment-turned-foundation for replacing the plugin's hand-written Kotlin lexer / parser /
+// checker (which had to be re-taught every language change and so lagged the compiler). It is compiled
+// TOGETHER with the compiler front end (selfhost/*, incl. Analyze.hotc) into one set of classes bundled in the
+// plugin jar, and asks `analyze_sources` -- the very code a real build runs -- what is wrong with the file.
+// Whatever the compiler accepts, the IDE accepts; whatever it rejects, the IDE underlines, with the compiler's
+// own message text.
+//
+// HC implements the platform's `Annotator` interface directly (`extern interface` + `impl ... for`), so the
+// class IntelliJ instantiates from plugin.xml is HC-compiled bytecode.
+
+extern class HcPsiElement = "com.intellij.psi.PsiElement" interface {
+    fn getText(&self) -> String;
+}
+extern class HcPsiFile = "com.intellij.psi.PsiFile" interface {}
+
+// Kotlin glue (HcFrontEndHost.kt): the open file's text first, then every file compiled together with it.
+extern class HcHost = "hc.intellij.HcFrontEndHost" {
+    static fn sources(file: HcPsiFile) -> [String];
+    static fn markProblems(file: HcPsiFile, hasErrors: [Int]);
+}
+
+extern class HcSeverity = "com.intellij.lang.annotation.HighlightSeverity" {
+    static ERROR: HcSeverity;
+    static WARNING: HcSeverity;
+}
+extern class HcTextRange = "com.intellij.openapi.util.TextRange" {
+    static fn create(start: Int, end: Int) -> HcTextRange;
+}
+// Kotlin glue (HcCompilerFixes.kt): attaches the quick fixes that fit one diagnostic.
+extern class HcFixes = "hc.intellij.HcCompilerFixes" {
+    static fn attach(b: HcAnnotationBuilder, text: String, start: Int, end: Int, message: String, hint: String) -> HcAnnotationBuilder;
+}
+
+extern class HcAnnotationBuilder = "com.intellij.lang.annotation.AnnotationBuilder" interface {
+    fn range(&self, r: HcTextRange) -> HcAnnotationBuilder;
+    fn create(&self);
+}
+extern class HcAnnotationHolder = "com.intellij.lang.annotation.AnnotationHolder" interface {
+    fn newAnnotation(&self, severity: HcSeverity, message: String) -> HcAnnotationBuilder;
+}
+
+extern interface HcAnnotator = "com.intellij.lang.annotation.Annotator" {
+    fn annotate(&self, element: HcPsiElement, holder: HcAnnotationHolder);
+}
+
+pub struct HcCompilerAnnotator {}
+
+impl HcAnnotator for HcCompilerAnnotator {
+    fn annotate(&self, element: HcPsiElement, holder: HcAnnotationHolder) {
+        // The compiler analyzes a whole file at a time, so do the work once, at the file root.
+        if !(element is HcPsiFile) { return; }
+        let all = HcHost::sources(element as HcPsiFile);
+        let text = all[0];
+        var sources = vec_of(text);
+        var next = 1;
+        while next < all.length {
+            sources.push(all[next]);
+            next = next + 1;
+        }
+        let diags = analyze_sources(&sources, 17);
+        // which of the other files the compiler found errors in -- flagged as problem files below
+        var hasErrors = [0; all.length];
+        var i = 0;
+        while i < diags.length() {
+            let d = diags.get(i);
+            // file 0 is this file (the others get their own pass when opened); -1 is a project-level problem we can't
+            // place in any one file -- show it at the top of this one.
+            if d.file <= 0 {
+                var s = d.start;
+                var e = d.end;
+                if s < 0 || e <= s || e > text.length() {
+                    s = 0;
+                    e = 1;
+                    if text.length() == 0 { e = 0; }
+                }
+                var severity = HcSeverity::ERROR;
+                if d.severity == 1 { severity = HcSeverity::WARNING; }
+                let builder = holder.newAnnotation(severity, d.message).range(HcTextRange::create(s, e));
+                HcFixes::attach(builder, text, s, e, d.message, d.hint).create();
+            }
+            if d.file > 0 && d.file < hasErrors.length && d.severity == 0 { hasErrors[d.file] = 1; }
+            i = i + 1;
+        }
+        HcHost::markProblems(element as HcPsiFile, hasErrors);
+    }
+}

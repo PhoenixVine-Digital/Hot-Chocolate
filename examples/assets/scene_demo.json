@@ -1,0 +1,9 @@
+{
+  "name": "arena",
+  "entities": [
+    { "prefab": "player", "x": 4.0, "z": 0.0 },
+    { "prefab": "orbiter", "name": "inner ring", "count": 3, "radius": 2.5, "speed": 0.01 },
+    { "prefab": "wall", "x": -6.0, "z": 2.0, "half_x": 0.5, "half_z": 3.0, "solid": true },
+    { "prefab": "wll", "x": 1.0 }
+  ]
+}

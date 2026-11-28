@@ -1,0 +1,12 @@
+pluginManagement {
+    // the `hc` plugin straight from the local HotChocolate checkout
+    includeBuild '../..'
+    repositories {
+        gradlePluginPortal()
+        maven { url = 'https://maven.parchmentmc.org' }
+    }
+}
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+rootProject.name = 'hc-loader-demo-forge'

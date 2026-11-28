@@ -1,0 +1,304 @@
+module hc.intellij.front;
+
+// Blocks and statements. See PsiParserCore.hotc for what this parser is and how it is checked.
+
+fn pp_block(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        pp_statement(b);
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::BLOCK);
+}
+
+fn pp_statement(b: &PbBuilder) {
+    if pp_at_kw(b, "let") || pp_at_kw(b, "var") { pp_let_stmt(b); return; }
+    if pp_at_kw(b, "if") { pp_if_or_if_let_or_dev_stmt(b); return; }
+    if pp_at_kw(b, "while") { pp_while_stmt(b); return; }
+    if pp_at_kw(b, "for") { pp_for_stmt(b); return; }
+    if pp_at_kw(b, "match") { pp_match_stmt(b); return; }
+    if pp_at_kw(b, "return") {
+        let m = b.mark();
+        b.advanceLexer();
+        if !pp_at(b, Tk::SEMI) { pp_expression(b); }
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::RETURN_STMT);
+        return;
+    }
+    if pp_at_kw(b, "break") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::BREAK_STMT);
+        return;
+    }
+    if pp_at_kw(b, "continue") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::CONTINUE_STMT);
+        return;
+    }
+    if pp_at_kw(b, "try") { pp_try_stmt(b); return; }
+    if pp_at_kw(b, "throw") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expression(b);
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::THROW_STMT);
+        return;
+    }
+    if pp_at_kw(b, "parallel") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect_kw(b, "for");
+        pp_expect(b, Tk::IDENT, "a loop variable name");
+        pp_expect_kw(b, "in");
+        pp_expression(b);
+        pp_block(b);
+        m.done(El::PARALLEL_STMT);
+        return;
+    }
+    if pp_at_kw(b, "sequence") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_block(b);
+        m.done(El::SEQUENCE_STMT);
+        return;
+    }
+    if pp_at_kw(b, "defer") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expression(b);
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::DEFER_STMT);
+        return;
+    }
+    if pp_at_kw(b, "using") {
+        let m = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a resource variable name");
+        pp_expect_op(b, "=");
+        pp_expression(b);
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::USING_STMT);
+        return;
+    }
+    if pp_at(b, Tk::LBRACE) { pp_block(b); return; }
+    let m = b.mark();
+    pp_expression(b);
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::EXPR_STMT);
+}
+
+fn pp_try_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "try");
+    pp_block(b);
+    var any = false;
+    while pp_at_kw(b, "catch") {
+        any = true;
+        let cm = b.mark();
+        b.advanceLexer();
+        pp_expect(b, Tk::LPAREN, "'('");
+        pp_expect(b, Tk::IDENT, "a catch variable name");
+        pp_expect(b, Tk::COLON, "':'");
+        pp_type_ref(b);
+        pp_expect(b, Tk::RPAREN, "')'");
+        pp_block(b);
+        cm.done(El::CATCH_CLAUSE);
+    }
+    var has_finally = false;
+    if pp_at_kw(b, "finally") {
+        has_finally = true;
+        let fm = b.mark();
+        b.advanceLexer();
+        pp_block(b);
+        fm.done(El::FINALLY_CLAUSE);
+    }
+    if !any && !has_finally {
+        b.error("'try' needs at least one 'catch' clause or a 'finally' clause");
+    }
+    m.done(El::TRY_STMT);
+}
+
+fn pp_let_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer(); // let / var
+    pp_expect(b, Tk::IDENT, "a variable name");
+    if pp_at(b, Tk::COLON) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    pp_expect_op(b, "=");
+    if pp_at_kw(b, "sequence") {
+        let sm = b.mark();
+        b.advanceLexer();
+        pp_block(b);
+        sm.done(El::SEQUENCE_STMT);
+    } else {
+        pp_expression(b);
+    }
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::LET_STMT);
+}
+
+fn pp_if_or_if_let_or_dev_stmt(b: &PbBuilder) {
+    if pp_la_is_kw(b, 1, "let") {
+        pp_if_let_stmt(b);
+    } else {
+        if pp_la_is_kw(b, 1, "dev") {
+            pp_dev_if_stmt(b);
+        } else {
+            pp_if_stmt(b);
+        }
+    }
+}
+
+fn pp_else_tail(b: &PbBuilder) {
+    if pp_at_kw(b, "else") {
+        b.advanceLexer();
+        if pp_at_kw(b, "if") { pp_if_or_if_let_or_dev_stmt(b); } else { pp_block(b); }
+    }
+}
+
+fn pp_if_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "if");
+    pp_header_expression(b);
+    pp_block(b);
+    pp_else_tail(b);
+    m.done(El::IF_STMT);
+}
+
+// `if dev { ... }` -- compiled out of release builds.
+fn pp_dev_if_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "if");
+    pp_expect_kw(b, "dev");
+    pp_block(b);
+    pp_else_tail(b);
+    m.done(El::DEV_IF_STMT);
+}
+
+fn pp_if_let_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "if");
+    pp_expect_kw(b, "let");
+    pp_variant_pattern(b);
+    pp_expect_op(b, "=");
+    pp_header_expression(b);
+    pp_block(b);
+    pp_else_tail(b);
+    m.done(El::IF_LET_STMT);
+}
+
+// `Name`, `Name::Inner`, `Name { field: bind, ... }`, `Name(a, b)`
+fn pp_variant_pattern(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect(b, Tk::IDENT, "a variant name");
+    if pp_at(b, Tk::COLONCOLON) {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a nested variant name");
+    }
+    if pp_at(b, Tk::LBRACE) {
+        b.advanceLexer();
+        var going = true;
+        while going && !pp_at(b, Tk::RBRACE) && !b.eof() {
+            pp_expect(b, Tk::IDENT, "a field name");
+            if pp_at(b, Tk::COLON) {
+                b.advanceLexer();
+                pp_expect(b, Tk::IDENT, "a bind name");
+            }
+            if !pp_at(b, Tk::RBRACE) {
+                if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { going = false; }
+            }
+        }
+        pp_expect(b, Tk::RBRACE, "'\}'");
+    } else {
+        if pp_at(b, Tk::LPAREN) {
+            b.advanceLexer();
+            var going2 = true;
+            while going2 && !pp_at(b, Tk::RPAREN) && !b.eof() {
+                pp_expect(b, Tk::IDENT, "a binding name");
+                if !pp_at(b, Tk::RPAREN) {
+                    if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { going2 = false; }
+                }
+            }
+            pp_expect(b, Tk::RPAREN, "')'");
+        }
+    }
+    m.done(El::VARIANT_PATTERN);
+}
+
+// A loop body: a block, or (the language allows it) a single statement wrapped in a synthetic BLOCK.
+fn pp_block_or_single_stmt(b: &PbBuilder) {
+    if pp_at(b, Tk::LBRACE) {
+        pp_block(b);
+    } else {
+        let m = b.mark();
+        pp_statement(b);
+        m.done(El::BLOCK);
+    }
+}
+
+fn pp_while_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "while");
+    pp_header_expression(b);
+    pp_block_or_single_stmt(b);
+    m.done(El::WHILE_STMT);
+}
+
+fn pp_for_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "for");
+    pp_expect(b, Tk::IDENT, "a loop variable name");
+    pp_expect_kw(b, "in");
+    pp_header_expression(b);
+    if pp_at(b, Tk::DOTDOT) || pp_at(b, Tk::DOTDOTEQ) {
+        b.advanceLexer();
+        pp_header_expression(b);
+    }
+    pp_block_or_single_stmt(b);
+    m.done(El::FOR_STMT);
+}
+
+fn pp_match_stmt(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect_kw(b, "match");
+    pp_header_expression(b);
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        pp_match_arm(b);
+        pp_stuck(b, before, "expected a match arm");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::MATCH_STMT);
+}
+
+// A match arm's pattern: a literal (incl. a negative number) or a variant pattern.
+fn pp_match_pattern(b: &PbBuilder) {
+    let is_negative_number = pp_at_op(b, "-") && (pp_la(b, 1, Tk::INT) || pp_la(b, 1, Tk::LONG));
+    if is_negative_number || pp_at_literal(b) {
+        let m = b.mark();
+        if is_negative_number { b.advanceLexer(); }
+        b.advanceLexer();
+        m.done(El::LITERAL_EXPR);
+    } else {
+        pp_variant_pattern(b);
+    }
+}
+
+fn pp_match_arm(b: &PbBuilder) {
+    let m = b.mark();
+    pp_match_pattern(b);
+    pp_expect(b, Tk::FATARROW, "'=>'");
+    pp_block(b);
+    if pp_at(b, Tk::COMMA) { b.advanceLexer(); }
+    m.done(El::MATCH_ARM);
+}

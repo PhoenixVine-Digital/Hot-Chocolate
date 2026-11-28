@@ -1,0 +1,69 @@
+// `IntHashMap` takes any `Int` key now (negative, sparse, huge), and every map and set has `clear()`.
+use collections;
+
+fn main() {
+    var m = int_hash_map_new(-5, "minus five");
+    m.register(2000000000, "two billion");
+    m.register(0, "zero");
+    m.register(-2000000000, "minus two billion");
+    print("{m.length()} {m.get_or(-5, "?")} {m.get_or(2000000000, "?")} {m.get_or(7, "?")}");   // 4 minus five two billion ?
+    print("{m.contains_key(-2000000000)} {m.contains_key(-1)}");                                // true false
+    m.remove(-5);
+    print("{m.length()} {m.contains_key(-5)}");                                                  // 3 false
+    m.register(0, "replaced");
+    print("{m.get_or(0, "?")} {m.length()}");                                                    // replaced 3
+
+    // growth well past the initial bucket count, with keys that collide in the low bits
+    var dense = int_hash_map_new(0, 0);
+    var i = 1;
+    while i < 1000 {
+        dense.register(i * 4096, i);
+        i = i + 1;
+    }
+    print("{dense.length()} {dense.get_or(4096, -1)} {dense.get_or(999 * 4096, -1)} {dense.get_or(3, -1)}");   // 1000 1 999 -1
+    let all_keys = dense.keys();
+    print("{all_keys.length()}");                                                                // 1000
+
+    // keys()/values()/entries() come back in ascending key order, whatever order they were added in
+    var scrambled = int_hash_map_new(30, "c");
+    scrambled.register(-7, "a");
+    scrambled.register(1000000, "e");
+    scrambled.register(12, "b");
+    scrambled.register(500, "d");
+    let ordered = scrambled.keys();
+    print("{ordered.get(0)} {ordered.get(1)} {ordered.get(2)} {ordered.get(3)} {ordered.get(4)}");     // -7 12 30 500 1000000
+    let vs = scrambled.values();
+    print("{vs.get(0)}{vs.get(1)}{vs.get(2)}{vs.get(3)}{vs.get(4)}");                                  // abcde
+    var words = hash_map_new("pear", 1);
+    words.register("apple", 2);
+    words.register("fig", 3);
+    words.register("Zebra", 4);
+    let wk = words.keys();
+    print("{wk.get(0)} {wk.get(1)} {wk.get(2)} {wk.get(3)}");                                          // Zebra apple fig pear
+    var tags = hash_set_new("b");
+    tags.add("c");
+    tags.add("a");
+    let tk = tags.keys();
+    print("{tk.get(0)}{tk.get(1)}{tk.get(2)}");                                                         // abc
+
+    m.clear();
+    print("{m.length()} {m.is_empty()} {m.get_or(0, "?")}");                                     // 0 true ?
+    m.register(-1, "after clear");
+    print("{m.get_or(-1, "?")} {m.length()}");                                                   // after clear 1
+
+    var names = hash_map_new("a", 1);
+    names.register("b", 2);
+    names.clear();
+    print("{names.length()} {names.contains_key("a")}");                                         // 0 false
+    names.register("c", 3);
+    print("{names.get_or("c", 0)} {names.length()}");                                            // 3 1
+
+    var seen = hash_set_new("x");
+    seen.add("y");
+    seen.clear();
+    print("{seen.length()} {seen.contains("x")}");                                               // 0 false
+    var ids = int_hash_set_new(-3);
+    ids.add(9);
+    ids.clear();
+    print("{ids.length()} {ids.contains(-3)}");                                                  // 0 false
+}

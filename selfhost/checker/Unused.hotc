@@ -1,0 +1,597 @@
+// --- Unused local variables ---
+//
+// A `let`/`var` whose name is never mentioned again in its function is almost always a leftover. This is a purely
+// syntactic pass over the parsed program (the type checker is not involved), run by the analysis front end to produce
+// WARNINGS, never errors -- it can not make a build fail.
+//
+// Deliberately conservative, because a false warning is worse than a missed one:
+//   * ANY mention of the name counts as a use, including as an assignment target (`x = 1;`) or a call's callee (a local
+//     lambda is called as `f(1)`), anywhere in the function -- before or after the declaration, in nested blocks and in
+//     lambdas;
+//   * a name declared more than once in the same function (shadowing, sibling blocks) is never reported;
+//   * names starting with `_` are never reported (the usual "I know it is unused" spelling).
+
+pub struct UnusedLocal {
+    name: String,
+    line: Int,
+}
+
+fn unused_contains(v: &Vec<String>, s: String) -> Bool {
+    var i = 0;
+    while i < v.length() {
+        if v.get(i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn unused_note(used: &mut Vec<String>, name: String) {
+    if !unused_contains(used, name) { used.push(name); }
+}
+
+fn unused_exprs(es: Vec<Expr>, used: &mut Vec<String>) {
+    var i = 0;
+    while i < es.length() {
+        unused_expr(es.get(i), used);
+        i = i + 1;
+    }
+}
+
+// Records every name the expression mentions. Exhaustive over `Expr`, like the lambda-capture walk in the code
+// generator: a new variant needs an arm here too.
+fn unused_expr(e: &Expr, used: &mut Vec<String>) {
+    match e {
+        IntLit { value } => {}
+        FloatLit { text } => {}
+        DoubleLit { text } => {}
+        LongLit { text } => {}
+        CharLit { value } => {}
+        StringLit { value } => {}
+        StringInterp { literals, exprs } => { unused_exprs(exprs, used); }
+        BoolLit { value } => {}
+        Ident { name } => { unused_note(used, name); }
+        Binary { op, left, right } => { unused_expr(left, used); unused_expr(right, used); }
+        Unary { op, expr } => { unused_expr(expr, used); }
+        Call { callee, args } => { unused_note(used, callee); unused_exprs(args, used); }
+        FieldAccess { obj, field } => { unused_expr(obj, used); }
+        MethodCall { recv, method, args } => { unused_expr(recv, used); unused_exprs(args, used); }
+        Assign { name, value } => { unused_note(used, name); unused_expr(value, used); }
+        FieldAssign { obj, field, value } => { unused_expr(obj, used); unused_expr(value, used); }
+        StructLit { name, field_names, field_values, generic_base } => { unused_exprs(field_values, used); }
+        ArrayLit { elements } => { unused_exprs(elements, used); }
+        ArrayRepeat { value, count } => { unused_expr(value, used); unused_expr(count, used); }
+        ArenaNew { struct_name, count } => { unused_expr(count, used); }
+        IndexFieldGet { arr_name, index, field } => { unused_note(used, arr_name); unused_expr(index, used); }
+        IndexFieldSet { arr_name, index, field, value } => { unused_note(used, arr_name); unused_expr(index, used); unused_expr(value, used); }
+        Index { arr, index } => { unused_expr(arr, used); unused_expr(index, used); }
+        Slice { arr, start, end, inclusive } => { unused_expr(arr, used); unused_expr(start, used); unused_expr(end, used); }
+        IndexAssign { arr, index, value } => { unused_expr(arr, used); unused_expr(index, used); unused_expr(value, used); }
+        StaticCall { type_name, method, args } => { unused_note(used, "::" + type_name); unused_exprs(args, used); }
+        ExternStaticFieldGet { type_name, field } => { unused_note(used, "::" + type_name); }
+        ExternStaticFieldSet { type_name, field, value } => { unused_note(used, "::" + type_name); unused_expr(value, used); }
+        Cast { expr, target_type } => { unused_expr(expr, used); }
+        IsCheck { expr, target_type } => { unused_expr(expr, used); }
+        Lambda { params, body } => {
+            // a lambda's body runs later, so the extern types it names are not reached when the lambda is created
+            var inner = empty_str_vec();
+            var no_lets = unused_lets_new();
+            unused_stmts(&body, &mut inner, &mut no_lets);
+            var li = 0;
+            while li < inner.length() {
+                if inner.get(li).length() < 2 || inner.get(li).substring(0, 2) != "::" { unused_note(used, inner.get(li)); }
+                li = li + 1;
+            }
+        }
+        TryOp { expr } => { unused_expr(expr, used); }
+        NamedArg { name, value } => { unused_expr(value, used); }
+        NullLit => {}
+        ClassLit { binary_name } => {}
+        SafeCall { recv, method, args } => { unused_expr(recv, used); unused_exprs(args, used); }
+        SafeFieldAccess { recv, field } => { unused_expr(recv, used); }
+        Elvis { left, right } => { unused_expr(left, used); unused_expr(right, used); }
+        Comprehension { result_expr, var_name, iter_expr, cond } => {
+            unused_expr(iter_expr, used);
+            unused_expr(result_expr, used);
+            match cond {
+                Some { value: c } => { unused_expr(c, used); }
+                None => {}
+            }
+        }
+    }
+}
+
+fn unused_lets_new() -> Vec<UnusedLocal> {
+    var v = vec_of(UnusedLocal { name: "", line: 0 });
+    return Vec { data: v.data, len: 0 };
+}
+
+// Walks a statement list: every mentioned name goes into `used`, every `let`/`var` declaration into `lets`.
+fn unused_stmts(stmts: &Vec<Stmt>, used: &mut Vec<String>, lets: &mut Vec<UnusedLocal>) {
+    var si = 0;
+    while si < stmts.length() {
+        let s = stmts.get(si);
+        match s {
+            Let { name, mutable, init, declared_type, line } => {
+                lets.push(UnusedLocal { name: name, line: line });
+                unused_expr(init, used);
+            }
+            ExprStmt { expr, line } => { unused_expr(expr, used); }
+            Return { value, line } => {
+                if let Some { value: v } = value { unused_expr(v, used); }
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                if narrow_name != "" { unused_note(used, narrow_name); }
+                unused_expr(cond, used);
+                unused_stmts(&then_body, used, lets);
+                if let Some { value: eb } = else_body { unused_stmts(&eb, used, lets); }
+            }
+            While { cond, body, line } => {
+                unused_expr(cond, used);
+                unused_stmts(&body, used, lets);
+            }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                unused_expr(range_start, used);
+                unused_expr(range_end, used);
+                unused_expr(arr_expr, used);
+                unused_stmts(&body, used, lets);
+            }
+            Match { subject, arms, line } => {
+                unused_expr(subject, used);
+                var mi = 0;
+                while mi < arms.length() {
+                    let arm = arms.get(mi);
+                    unused_expr(arm.literal, used);
+                    unused_stmts(&arm.body, used, lets);
+                    mi = mi + 1;
+                }
+            }
+            Throw { value, line } => { unused_expr(value, used); }
+            Break { line } => {}
+            Continue { line } => {}
+            Try { try_block, catches, finally_block, line } => {
+                unused_stmts(&try_block, used, lets);
+                var ci = 0;
+                while ci < catches.length() {
+                    let cc = catches.get(ci);
+                    unused_stmts(&cc.catch_block, used, lets);
+                    ci = ci + 1;
+                }
+                unused_stmts(&finally_block, used, lets);
+            }
+            Defer { expr, line } => { unused_expr(expr, used); }
+        }
+        si = si + 1;
+    }
+}
+
+fn unused_in_fn(f: &FnDecl, out: &mut Vec<UnusedLocal>) {
+    var used = empty_str_vec2();
+    var lets = unused_lets_new();
+    unused_stmts(&f.body, &mut used, &mut lets);
+    var i = 0;
+    while i < lets.length() {
+        let l = lets.get(i);
+        var declared = 0;
+        var j = 0;
+        while j < lets.length() {
+            if lets.get(j).name == l.name { declared = declared + 1; }
+            j = j + 1;
+        }
+        let skipped = l.name.length() == 0 || l.name.substring(0, 1) == "_";
+        if declared == 1 && !skipped && !unused_contains(&used, l.name) {
+            out.push(UnusedLocal { name: l.name, line: l.line });
+        }
+        i = i + 1;
+    }
+}
+
+// Every unused local in a parsed program (top-level fns, methods and static methods).
+pub fn find_unused_locals(p: &Program) -> Vec<UnusedLocal> {
+    var out = unused_lets_new();
+    var i = 0;
+    while i < p.fns.length() {
+        let top = p.fns.get(i);
+        unused_in_fn(&top, &mut out);
+        i = i + 1;
+    }
+    var j = 0;
+    while j < p.impls.length() {
+        let im = p.impls.get(j);
+        var k = 0;
+        while k < im.methods.length() {
+            let meth = im.methods.get(k);
+            unused_in_fn(&meth, &mut out);
+            k = k + 1;
+        }
+        var m = 0;
+        while m < im.static_methods.length() {
+            let smeth = im.static_methods.get(m);
+            unused_in_fn(&smeth, &mut out);
+            m = m + 1;
+        }
+        j = j + 1;
+    }
+    return out;
+}
+
+// --- Unreachable code ---
+//
+// A statement that directly follows a `return`, `throw`, `break` or `continue` in the same block can never run. Only the
+// FIRST such statement of a block is reported (the rest are equally dead, one warning is enough). A `return` inside an
+// `if` branch does not make what follows the `if` unreachable, so only direct siblings are checked.
+
+pub struct UnreachableStmt {
+    line: Int,
+}
+
+fn unreach_new() -> Vec<UnreachableStmt> {
+    var v = vec_of(UnreachableStmt { line: 0 });
+    return Vec { data: v.data, len: 0 };
+}
+
+fn unreach_is_terminal(s: &Stmt) -> Bool {
+    match s {
+        Return { value, line } => { return true; }
+        Throw { value, line } => { return true; }
+        Break { line } => { return true; }
+        Continue { line } => { return true; }
+        _ => { return false; }
+    }
+}
+
+fn unreach_stmts(stmts: &Vec<Stmt>, out: &mut Vec<UnreachableStmt>) {
+    var si = 0;
+    var reported = false;
+    while si < stmts.length() {
+        let s = stmts.get(si);
+        if !reported && si > 0 {
+            let prev = stmts.get(si - 1);
+            if unreach_is_terminal(&prev) {
+                out.push(UnreachableStmt { line: stmt_line(&s) });
+                reported = true;
+            }
+        }
+        match s {
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                unreach_stmts(&then_body, out);
+                if let Some { value: eb } = else_body { unreach_stmts(&eb, out); }
+            }
+            While { cond, body, line } => { unreach_stmts(&body, out); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => { unreach_stmts(&body, out); }
+            Match { subject, arms, line } => {
+                var mi = 0;
+                while mi < arms.length() {
+                    let arm = arms.get(mi);
+                    unreach_stmts(&arm.body, out);
+                    mi = mi + 1;
+                }
+            }
+            Try { try_block, catches, finally_block, line } => {
+                unreach_stmts(&try_block, out);
+                var ci = 0;
+                while ci < catches.length() {
+                    let cc = catches.get(ci);
+                    unreach_stmts(&cc.catch_block, out);
+                    ci = ci + 1;
+                }
+                unreach_stmts(&finally_block, out);
+            }
+            _ => {}
+        }
+        si = si + 1;
+    }
+}
+
+// Every unreachable statement in a parsed program (top-level fns, methods and static methods).
+pub fn find_unreachable(p: &Program) -> Vec<UnreachableStmt> {
+    var out = unreach_new();
+    var i = 0;
+    while i < p.fns.length() {
+        let top = p.fns.get(i);
+        unreach_stmts(&top.body, &mut out);
+        i = i + 1;
+    }
+    var j = 0;
+    while j < p.impls.length() {
+        let im = p.impls.get(j);
+        var k = 0;
+        while k < im.methods.length() {
+            let meth = im.methods.get(k);
+            unreach_stmts(&meth.body, &mut out);
+            k = k + 1;
+        }
+        var m = 0;
+        while m < im.static_methods.length() {
+            let smeth = im.static_methods.get(m);
+            unreach_stmts(&smeth.body, &mut out);
+            m = m + 1;
+        }
+        j = j + 1;
+    }
+    return out;
+}
+
+// --- Unused functions ---
+//
+// A private top-level function (`fn name(...)` at the start of a line, no `pub`) that nothing in any of the analysed files
+// mentions. Purely textual and deliberately conservative: ANY whole-word occurrence of the name outside its own declaration line
+// counts as a use -- in code, strings or comments -- and so does a method call `.suffix(` where the name ends in `_suffix` (a
+// method call on a type with no such method falls back to the function `<type>_<method>`). `main`, `_`-prefixed names, and
+// functions with an annotation on the line above are never reported.
+
+pub struct UnusedFn {
+    file: Int,
+    line: Int,
+    name: String,
+}
+
+fn unused_fn_new() -> Vec<UnusedFn> {
+    var v = vec_of(UnusedFn { file: 0, line: 0, name: "" });
+    return Vec { data: v.data, len: 0 };
+}
+
+fn unused_word_char(c: Int) -> Bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+// How many times `word` occurs in `src` as a whole identifier.
+fn unused_count_word(src: String, word: String) -> Int {
+    var count = 0;
+    let n = word.length();
+    let first = word.codePointAt(0);
+    var i = 0;
+    while i + n <= src.length() {
+        if src.codePointAt(i) == first && src.substring(i, i + n) == word {
+            let before_ok = i == 0 || !unused_word_char(src.codePointAt(i - 1));
+            let after_ok = i + n == src.length() || !unused_word_char(src.codePointAt(i + n));
+            if before_ok && after_ok { count = count + 1; }
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+// Does `src` call `.suffix(` anywhere (a method call that may fall back to `type_suffix`)?
+fn unused_has_method_call(src: String, suffix: String) -> Bool {
+    return src.contains("." + suffix + "(");
+}
+
+fn unused_name_after_fn(line: String) -> String {
+    var i = 3;
+    var e = 3;
+    while e < line.length() && unused_word_char(line.codePointAt(e)) { e = e + 1; }
+    return line.substring(i, e);
+}
+
+pub fn find_unused_functions(sources: &Vec<String>) -> Vec<UnusedFn> {
+    var out = unused_fn_new();
+    var f = 0;
+    while f < sources.length() {
+        let src = sources.get(f);
+        var line_no = 1;
+        var start = 0;
+        var prev_annotated = false;
+        var i = 0;
+        while i <= src.length() {
+            if i == src.length() || src.codePointAt(i) == 10 {
+                let line = src.substring(start, i);
+                if line.length() > 3 && line.substring(0, 3) == "fn " && !prev_annotated {
+                    let name = unused_name_after_fn(line);
+                    if name.length() > 0 && name != "main" && name.substring(0, 1) != "_" {
+                        var uses = unused_count_word(src, name) - 1;
+                        var g = 0;
+                        while g < sources.length() {
+                            if g != f { uses = uses + unused_count_word(sources.get(g), name); }
+                            g = g + 1;
+                        }
+                        if uses == 0 {
+                            var method_use = false;
+                            var us = 0;
+                            while us < name.length() {
+                                if name.codePointAt(us) == 95 {
+                                    var h = 0;
+                                    while h < sources.length() {
+                                        if unused_has_method_call(sources.get(h), name.substring(us + 1, name.length())) { method_use = true; }
+                                        h = h + 1;
+                                    }
+                                }
+                                us = us + 1;
+                            }
+                            if !method_use { out.push(UnusedFn { file: f, line: line_no, name: name }); }
+                        }
+                    }
+                }
+                var trimmed = line;
+                prev_annotated = trimmed.length() > 0 && trimmed.substring(0, 1) == "@";
+                line_no = line_no + 1;
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        f = f + 1;
+    }
+    return out;
+}
+
+// --- Unused `use` lines ---
+//
+// `use json;` brings a stdlib topic's functions and types into scope. It is reported when the file never mentions a single name
+// the topic declares. Only plain library topics are checked: topics that syntax alone can need (`ecs`, `gpu`, `phoenix`, `option`,
+// `vec`, ...) are never reported. Same conservative reading as unused functions: a whole-word mention anywhere in the file (code,
+// strings, comments), or a `.suffix(` method call for a topic function `<type>_suffix`, counts as a use.
+
+pub struct UnusedUse {
+    file: Int,
+    line: Int,
+    name: String,
+}
+
+fn unused_use_new() -> Vec<UnusedUse> {
+    var v = vec_of(UnusedUse { file: 0, line: 0, name: "" });
+    return Vec { data: v.data, len: 0 };
+}
+
+fn unused_checked_topic(name: String) -> Bool {
+    return name == "strings" || name == "fs" || name == "format" || name == "time" || name == "json" || name == "vecops" || name == "collections";
+}
+
+fn unused_decl_name(line: String, keyword: String) -> String {
+    var rest = line;
+    if rest.length() > 4 && rest.substring(0, 4) == "pub " { rest = rest.substring(4, rest.length()); }
+    let kw = keyword + " ";
+    if rest.length() <= kw.length() || rest.substring(0, kw.length()) != kw { return ""; }
+    var s = kw.length();
+    var e = s;
+    while e < rest.length() && unused_word_char(rest.codePointAt(e)) { e = e + 1; }
+    return rest.substring(s, e);
+}
+
+// Every top-level name a topic declares, with `is_fn` marking functions (which a method call can reach).
+fn unused_topic_names(topic_src: String, fns: &mut Vec<String>, types: &mut Vec<String>) {
+    var start = 0;
+    var i = 0;
+    while i <= topic_src.length() {
+        if i == topic_src.length() || topic_src.codePointAt(i) == 10 {
+            let line = topic_src.substring(start, i);
+            let f = unused_decl_name(line, "fn");
+            if f != "" { fns.push(f); }
+            let s = unused_decl_name(line, "struct");
+            if s != "" { types.push(s); }
+            let en = unused_decl_name(line, "enum");
+            if en != "" { types.push(en); }
+            let it = unused_decl_name(line, "interface");
+            if it != "" { types.push(it); }
+            let st = unused_decl_name(line, "static");
+            if st != "" { types.push(st); }
+            let cn = unused_decl_name(line, "const");
+            if cn != "" { types.push(cn); }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
+// The file's text with every `use ...;` line blanked, so a topic's own name on its `use` line is not a mention.
+fn unused_without_use_lines(src: String) -> String {
+    var out = "";
+    var start = 0;
+    var i = 0;
+    while i <= src.length() {
+        if i == src.length() || src.codePointAt(i) == 10 {
+            let line = src.substring(start, i);
+            if line.length() > 4 && line.substring(0, 4) == "use " { out = out + "\n"; } else { out = out + line + "\n"; }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn unused_topic_mentioned(code: String, fns: &Vec<String>, types: &Vec<String>) -> Bool {
+    var a = 0;
+    while a < types.length() {
+        if unused_count_word(code, types.get(a)) > 0 { return true; }
+        a = a + 1;
+    }
+    var b = 0;
+    while b < fns.length() {
+        let name = fns.get(b);
+        if unused_count_word(code, name) > 0 { return true; }
+        var us = 0;
+        while us < name.length() {
+            if name.codePointAt(us) == 95 && unused_has_method_call(code, name.substring(us + 1, name.length())) { return true; }
+            us = us + 1;
+        }
+        b = b + 1;
+    }
+    return false;
+}
+
+pub fn find_unused_uses(sources: &Vec<String>) -> Vec<UnusedUse> {
+    var out = unused_use_new();
+    var f = 0;
+    while f < sources.length() {
+        let src = sources.get(f);
+        let code = unused_without_use_lines(src);
+        var line_no = 1;
+        var start = 0;
+        var i = 0;
+        while i <= src.length() {
+            if i == src.length() || src.codePointAt(i) == 10 {
+                var line = src.substring(start, i);
+                if line.length() > 0 && line.codePointAt(line.length() - 1) == 13 { line = line.substring(0, line.length() - 1); }
+                if line.length() > 5 && line.substring(0, 4) == "use " && line.substring(line.length() - 1, line.length()) == ";" {
+                    let topic = line.substring(4, line.length() - 1).trim();
+                    if unused_checked_topic(topic) {
+                        var fns = empty_str_vec();
+                        var types = empty_str_vec();
+                        var loaded = false;
+                        try {
+                            unused_topic_names(read_source_file(stdlib_topic_path(topic)), &mut fns, &mut types);
+                            loaded = true;
+                        } catch (re: JRuntimeExceptionWatchCli) {
+                            loaded = false;
+                        }
+                        if loaded && !unused_topic_mentioned(code, &fns, &types) {
+                            out.push(UnusedUse { file: f, line: line_no, name: topic });
+                        }
+                    }
+                }
+                line_no = line_no + 1;
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        f = f + 1;
+    }
+    return out;
+}
+
+// --- Static initializers that need Minecraft ---
+//
+// A top-level `static` is computed when the generated class loads. One that calls into Minecraft, NeoForge or Mojang code
+// (`BuiltInRegistries::ITEM`, `PermissionNode::new(...)`) therefore needs the game bootstrapped just to load the class, which breaks
+// plain unit tests and anything else that touches the class early. Build such a value lazily inside a function instead.
+
+pub struct StaticHazard {
+    name: String,
+    type_name: String,
+}
+
+fn unused_starts_with(s: String, prefix: String) -> Bool {
+    return s.length() >= prefix.length() && s.substring(0, prefix.length()) == prefix;
+}
+
+fn hazard_binary(binary_name: String) -> Bool {
+    return unused_starts_with(binary_name, "net.minecraft.") || unused_starts_with(binary_name, "net.minecraftforge.") || unused_starts_with(binary_name, "net.neoforged.") || unused_starts_with(binary_name, "com.mojang.");
+}
+
+pub fn find_static_hazards(p: &Program) -> Vec<StaticHazard> {
+    var out = vec_of(StaticHazard { name: "", type_name: "" });
+    out.clear();
+    var hazard_aliases = empty_str_vec();
+    var e = 0;
+    while e < p.externs.length() {
+        let ex = p.externs.get(e);
+        if hazard_binary(ex.binary_name) { hazard_aliases.push(ex.name); }
+        e = e + 1;
+    }
+    var i = 0;
+    while i < p.statics.length() {
+        let st = p.statics.get(i);
+        var used = empty_str_vec();
+        unused_expr(&st.value, &mut used);
+        var found = false;
+        var u = 0;
+        while u < used.length() && !found {
+            let n = used.get(u);
+            if n.length() > 2 && n.substring(0, 2) == "::" && unused_contains(&hazard_aliases, n.substring(2, n.length())) {
+                out.push(StaticHazard { name: st.name, type_name: n.substring(2, n.length()) });
+                found = true;
+            }
+            u = u + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}

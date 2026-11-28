@@ -1,0 +1,344 @@
+// Window -- real windowing (GLFW) and minimal rendering (OpenGL) bindings, via LWJGL. Opt-in via
+// `use window;` (see ARCHITECTURE.md's own "Standard library modules" section). No dependency on
+// any other stdlib topic.
+//
+// **Real, disclosed scope, v1**: enough to open a real window, run a real event/render loop,
+// read keyboard state, and clear/present a frame -- the actual "can we see anything at all"
+// milestone. Real geometry (shaders, vertex buffers, draw calls) is deliberately NOT here yet --
+// that's its own, separately-scoped follow-up (`graphics.hotc`, not yet written), once this
+// milestone is proven. Nothing here binds to a JDK class -- LWJGL itself is a real, external
+// Maven dependency the CONSUMING project (e.g. Marshmallow) supplies on its own classpath; this
+// file only declares the real signatures LWJGL's own `org.lwjgl.glfw.GLFW`/`org.lwjgl.opengl.GL`/
+// `GL11` classes already have.
+//
+// ```
+// use window;
+//
+// fn main() {
+//     if !GLFW::glfwInit() {
+//         print("GLFW init failed");
+//         return;
+//     }
+//     GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MAJOR, 4);
+//     GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MINOR, 3);
+//     GLFW::glfwWindowHint(GLFW::GLFW_OPENGL_PROFILE, GLFW::GLFW_OPENGL_CORE_PROFILE);
+//     let window = GLFW::glfwCreateWindow(800, 600, "Marshmallow" as JCharSequenceWin, 0 as Long, 0 as Long);
+//     GLFW::glfwMakeContextCurrent(window);
+//     GL::createCapabilities();
+//     GLFW::glfwShowWindow(window);
+//     while !GLFW::glfwWindowShouldClose(window) {
+//         GL11::glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
+//         GL11::glClear(GL11::GL_COLOR_BUFFER_BIT);
+//         GLFW::glfwSwapBuffers(window);
+//         GLFW::glfwPollEvents();
+//         if GLFW::glfwGetKey(window, GLFW::GLFW_KEY_ESCAPE) == GLFW::GLFW_PRESS {
+//             GLFW::glfwSetWindowShouldClose(window, true);
+//         }
+//     }
+//     GLFW::glfwDestroyWindow(window);
+//     GLFW::glfwTerminate();
+// }
+// ```
+
+// `java.lang.CharSequence` -- the REAL declared param type `glfwCreateWindow`'s own title
+// parameter has (not `String`, even though a `String` is what every real caller actually
+// passes). Binding this under its own alias, with an explicit `as JCharSequenceWin` cast at the
+// call site, matches the exact same "declared type must match the real descriptor, cast to widen"
+// convention `PhoenixObject`/Phoenix Flight already established (`task.join() as String`, `||
+// ... as PhoenixObject`) -- declaring the param as plain `String` instead would compile fine
+// with NO `--classpath` given, but fail real signature verification (a real, disclosed
+// `NoSuchMethodError`-preventing check -- see ARCHITECTURE.md's own `--classpath` section) the
+// moment a consuming project's own `compileClasspath` (which the `hc` Gradle plugin
+// automatically threads through) actually includes LWJGL.
+extern class JCharSequenceWin = "java.lang.CharSequence" interface {}
+
+// Opaque -- `GL::createCapabilities()`'s own return value is never read, only called for its
+// real side effect (loading the real OpenGL function pointers for the current context). Same
+// "declared shape, trusted, nothing more" scope cut `PhoenixExecutor`'s own empty body already
+// uses.
+extern class JGLCapabilitiesWin = "org.lwjgl.opengl.GLCapabilities" {}
+
+// A monitor's current video mode (its size in pixels and refresh rate), for going fullscreen.
+extern class JVidModeWin = "org.lwjgl.glfw.GLFWVidMode" {
+    fn width(&self) -> Int;
+    fn height(&self) -> Int;
+    fn refreshRate(&self) -> Int;
+}
+
+extern class JSystemWin = "java.lang.System" {
+    static fn getProperty(name: String) -> String;
+}
+
+extern class GLFW = "org.lwjgl.glfw.GLFW" {
+    static GLFW_TRUE: Int;
+    static GLFW_FALSE: Int;
+    static GLFW_RESIZABLE: Int;
+    static GLFW_CONTEXT_VERSION_MAJOR: Int;
+    static GLFW_CONTEXT_VERSION_MINOR: Int;
+    static GLFW_OPENGL_PROFILE: Int;
+    static GLFW_OPENGL_CORE_PROFILE: Int;
+    static GLFW_PRESS: Int;
+    static GLFW_RELEASE: Int;
+    static GLFW_REPEAT: Int;
+    static GLFW_KEY_ESCAPE: Int;
+    static GLFW_KEY_SPACE: Int;
+    static GLFW_KEY_W: Int;
+    static GLFW_KEY_A: Int;
+    static GLFW_KEY_S: Int;
+    static GLFW_KEY_D: Int;
+    static GLFW_KEY_UP: Int;
+    static GLFW_KEY_DOWN: Int;
+    static GLFW_KEY_LEFT: Int;
+    static GLFW_KEY_RIGHT: Int;
+    static GLFW_KEY_R: Int;
+
+    static fn glfwInit() -> Bool;
+    static fn glfwTerminate() -> Unit;
+    static fn glfwWindowHint(hint: Int, value: Int) -> Unit;
+    static fn glfwCreateWindow(width: Int, height: Int, title: JCharSequenceWin, monitor: Long, share: Long) -> Long;
+    static fn glfwMakeContextCurrent(window: Long) -> Unit;
+    static fn glfwShowWindow(window: Long) -> Unit;
+    static fn glfwWindowShouldClose(window: Long) -> Bool;
+    static fn glfwSetWindowShouldClose(window: Long, value: Bool) -> Unit;
+    static fn glfwPollEvents() -> Unit;
+    static fn glfwSwapBuffers(window: Long) -> Unit;
+    static fn glfwSwapInterval(interval: Int) -> Unit;
+    static fn glfwDestroyWindow(window: Long) -> Unit;
+    static fn glfwGetKey(window: Long, key: Int) -> Int;
+    static GLFW_OPENGL_FORWARD_COMPAT: Int;
+    static fn glfwGetFramebufferSize(window: Long, width: [Int], height: [Int]) -> Unit;
+    static fn glfwGetWindowSize(window: Long, width: [Int], height: [Int]) -> Unit;
+    static fn glfwGetWindowPos(window: Long, x: [Int], y: [Int]) -> Unit;
+    static fn glfwSetWindowSize(window: Long, width: Int, height: Int) -> Unit;
+    static fn glfwSetWindowAttrib(window: Long, attrib: Int, value: Int) -> Unit;
+    static fn glfwGetPrimaryMonitor() -> Long;
+    static fn glfwGetVideoMode(monitor: Long) -> JVidModeWin;
+    static fn glfwSetWindowMonitor(window: Long, monitor: Long, x: Int, y: Int, width: Int, height: Int, refresh_rate: Int) -> Unit;
+}
+
+// Where the window was, and how big, before it went fullscreen (so leaving fullscreen puts it back), and whether it is fullscreen now.
+pub static WINDOW_FULLSCREEN: Bool = false;
+pub static WINDOW_SAVED_X: Int = 100;
+pub static WINDOW_SAVED_Y: Int = 100;
+pub static WINDOW_SAVED_W: Int = 800;
+pub static WINDOW_SAVED_H: Int = 600;
+
+extern class GL = "org.lwjgl.opengl.GL" {
+    static fn createCapabilities() -> JGLCapabilitiesWin;
+}
+
+extern class GL11 = "org.lwjgl.opengl.GL11" {
+    static GL_COLOR_BUFFER_BIT: Int;
+    static GL_DEPTH_BUFFER_BIT: Int;
+    // General-purpose GL constants (not clear/viewport-specific) -- kept here rather than
+    // re-declared under a second alias in `graphics.hotc` (which depends on this topic and
+    // reuses `GL11` directly), same "one real binding, shared" reasoning `JCharSequenceWin`
+    // below already gets reused for instead of a second copy.
+    static GL_TRUE: Int;
+    static GL_FALSE: Int;
+    static GL_FLOAT: Int;
+    static GL_TRIANGLES: Int;
+    static GL_DEPTH_TEST: Int;
+    static GL_UNSIGNED_INT: Int;
+    // Texture constants -- the upload call itself (`glTexImage2D`) needs `graphics.hotc`'s own
+    // `JIntBufferGfx` type, so it lives under a second `GL11` alias over there (see that file's
+    // own `GL11Tex`); these plain-`Int` constants and the methods below don't need any
+    // graphics-specific type, so they stay here rather than getting redeclared too.
+    static GL_TEXTURE_2D: Int;
+    static GL_RGBA: Int;
+    static GL_TEXTURE_MIN_FILTER: Int;
+    static GL_TEXTURE_MAG_FILTER: Int;
+    static GL_LINEAR: Int;
+    static GL_TEXTURE_WRAP_S: Int;
+    static GL_TEXTURE_WRAP_T: Int;
+    static GL_REPEAT: Int;
+
+    static fn glClearColor(r: Float, g: Float, b: Float, a: Float) -> Unit;
+    static fn glClear(mask: Int) -> Unit;
+    static fn glViewport(x: Int, y: Int, width: Int, height: Int) -> Unit;
+    static fn glDrawArrays(mode: Int, first: Int, count: Int) -> Unit;
+    static fn glEnable(cap: Int) -> Unit;
+    static fn glDisable(cap: Int) -> Unit;
+    // `indices` is a byte OFFSET into whatever's currently bound to `GL_ELEMENT_ARRAY_BUFFER`,
+    // not a real pointer -- `Mesh::from_indexed` always uploads the whole index buffer and draws
+    // from offset 0, so every real caller here passes `0 as Long`.
+    static fn glDrawElements(mode: Int, count: Int, type: Int, indices: Long) -> Unit;
+    static fn glGenTextures() -> Int;
+    static fn glBindTexture(target: Int, texture: Int) -> Unit;
+    static fn glTexParameteri(target: Int, pname: Int, param: Int) -> Unit;
+}
+
+// A thin, real convenience wrapper over the raw GLFW/GL calls above -- `Window::new(...)`
+// through `.close()` covers the ordinary create/loop/destroy lifecycle in a few calls instead of
+// the full dozen-call GLFW sequence every caller would otherwise repeat by hand. Named `new`, not
+// `open` -- `open` is a real reserved keyword in this language (`pub open module ...`
+// visibility), found the hard way: `Window::open(...)` failed with a real parse error
+// ("unexpected token 'open'") since `open` never lexes as an `IDENT` after `::` at all.
+// Field named `glfw_handle`, not the shorter `handle` this used to be -- `handle` is a real
+// reserved keyword in this language (the `handle Name { ... }` resource-handle construct), found
+// the hard way via a real downstream consumer (Marshmallow): `handle: Long` parsed fine when this
+// field was first written, then broke with a real parse error ("unexpected token 'handle'")
+// once that keyword was added later, with nothing in this repo's own example suite ever
+// exercising `window.hotc` to catch the regression. Same class of bug `Window::new` (not `::open`)
+// right below already has its own header note about, for `open`.
+pub struct Window {
+    glfw_handle: Long,
+}
+
+impl Window {
+    // Real, disclosed scope cut: always requests an OpenGL 4.3 core-profile context. A real
+    // Minecraft-mod-style consumer targeting a different GL version needs the raw `GLFW::` calls
+    // directly for now, same "convenience wrapper, not the only way in" precedent `PhoenixPool`
+    // itself sets over raw `java.util.concurrent`.
+    //
+    // **Bumped from 3.3 to 4.3, 2026-09-25** -- see `IDEAS.md`'s own "`@gpu` -- GPU compute
+    // functions" entry. Compute shaders (`GL_ARB_compute_shader`) need GL 4.3+; there is only ONE
+    // context-creation point in the whole stdlib (this one), so a `@gpu`-using program needs it
+    // bumped here rather than through a second, opt-in context path. Real, disclosed compatibility
+    // risk taken deliberately: any consumer on hardware/drivers that only support up to 3.3 (a
+    // real possibility -- 4.3 shipped in 2012, but embedded/older-integrated-GPU drivers can still
+    // lag) now fails `glfwCreateWindow` where it previously succeeded. Not yet hit by any real HC
+    // program (no example anywhere in this repo opens a real window yet, see this same entry's own
+    // "no LWJGL jar/display in this dev environment" disclosure) -- revisit if it ever is.
+    static fn new(width: Int, height: Int, title: String) -> Window {
+        // macOS stops at OpenGL 4.1 (and only gives a forward-compatible core profile): ask for what it has. Everywhere else 4.3. (The macOS path is not
+        // tested; compute shaders, `@gpu`, need 4.3 and so do not run there.)
+        var is_mac = false;
+        let os_name = JSystemWin::getProperty("os.name");
+        if os_name != null && os_name.toLowerCase().indexOf("mac") >= 0 { is_mac = true; }
+        GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MAJOR, 4);
+        if is_mac {
+            GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MINOR, 1);
+            GLFW::glfwWindowHint(GLFW::GLFW_OPENGL_FORWARD_COMPAT, GLFW::GLFW_TRUE);
+        } else {
+            GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MINOR, 3);
+        }
+        GLFW::glfwWindowHint(GLFW::GLFW_OPENGL_PROFILE, GLFW::GLFW_OPENGL_CORE_PROFILE);
+        GLFW::glfwWindowHint(GLFW::GLFW_RESIZABLE, GLFW::GLFW_TRUE);
+        let glfw_handle = GLFW::glfwCreateWindow(width, height, title as JCharSequenceWin, 0 as Long, 0 as Long);
+        GLFW::glfwMakeContextCurrent(glfw_handle);
+        GL::createCapabilities();
+        GLFW::glfwSwapInterval(1);
+        // Real, disclosed scope decision (added 2026-09-11, alongside `graphics.hotc`'s own
+        // uniform support): depth testing is ALWAYS on, not opt-in -- correctly ordering
+        // overlapping 3D geometry is the normal case a game engine wants, not the exception. A
+        // caller that genuinely needs it off (2D/UI-only rendering, say) uses the raw
+        // `GL11::glDisable(GL11::GL_DEPTH_TEST)` directly for now -- no wrapper for that yet,
+        // same "convenience wrapper, not the only way in" precedent this whole struct sets.
+        GL11::glEnable(GL11::GL_DEPTH_TEST);
+        GLFW::glfwShowWindow(glfw_handle);
+        return Window { glfw_handle: glfw_handle };
+    }
+
+    fn should_close(&self) -> Bool {
+        return GLFW::glfwWindowShouldClose(self.glfw_handle);
+    }
+
+    fn request_close(&self) {
+        GLFW::glfwSetWindowShouldClose(self.glfw_handle, true);
+    }
+
+    // Clears the frame to `(r, g, b)` (opaque, `a` fixed at `1.0`) -- the common case; call
+    // `GL11::glClearColor`/`::glClear` directly for anything else (a custom alpha, depth-buffer
+    // clearing, ...).
+    // Clears BOTH the color and depth buffers -- with depth testing now always on (see
+    // `Window::new`'s own header), leaving stale depth values from a previous frame would make
+    // occlusion silently wrong from the second frame on, not just "depth testing does nothing."
+    fn clear(&self, r: Float, g: Float, b: Float) {
+        GL11::glClearColor(r, g, b, 1.0f);
+        GL11::glClear(GL11::GL_COLOR_BUFFER_BIT | GL11::GL_DEPTH_BUFFER_BIT);
+    }
+
+    // Presents the just-cleared/drawn frame and processes queued input/window events -- the two
+    // real per-tick calls every GLFW render loop needs, bundled since neither ever makes sense
+    // without the other.
+    fn present(&self) {
+        GLFW::glfwSwapBuffers(self.glfw_handle);
+        GLFW::glfwPollEvents();
+    }
+
+    // The size of the drawing area in pixels (what to give `glViewport`; on a high-density screen it is more than the window's size in screen units).
+    fn framebuffer_width(&self) -> Int {
+        var w = [0; 1];
+        var h = [0; 1];
+        GLFW::glfwGetFramebufferSize(self.glfw_handle, w, h);
+        return w[0];
+    }
+
+    fn framebuffer_height(&self) -> Int {
+        var w = [0; 1];
+        var h = [0; 1];
+        GLFW::glfwGetFramebufferSize(self.glfw_handle, w, h);
+        return h[0];
+    }
+
+    // The size of the window in screen units (what the mouse position is measured in).
+    fn window_width(&self) -> Int {
+        var w = [0; 1];
+        var h = [0; 1];
+        GLFW::glfwGetWindowSize(self.glfw_handle, w, h);
+        return w[0];
+    }
+
+    fn window_height(&self) -> Int {
+        var w = [0; 1];
+        var h = [0; 1];
+        GLFW::glfwGetWindowSize(self.glfw_handle, w, h);
+        return h[0];
+    }
+
+    // Asks for a new window size (screen units). It takes effect on the next events (the next `present`); a fullscreen window ignores it.
+    fn set_size(&self, width: Int, height: Int) {
+        GLFW::glfwSetWindowSize(self.glfw_handle, width, height);
+    }
+
+    // Lets the user drag the window's edges (the default), or not.
+    fn set_resizable(&self, on: Bool) {
+        var v = 0;
+        if on { v = 1; }
+        GLFW::glfwSetWindowAttrib(self.glfw_handle, GLFW::GLFW_RESIZABLE, v);
+    }
+
+    // Whether the swap waits for the screen's refresh (no tearing; the frame rate is capped to it) or not.
+    fn set_vsync(&self, on: Bool) {
+        var v = 0;
+        if on { v = 1; }
+        GLFW::glfwSwapInterval(v);
+    }
+
+    fn is_fullscreen(&self) -> Bool {
+        return WINDOW_FULLSCREEN;
+    }
+
+    // Fullscreen on the primary monitor at its current video mode (a borderless fill of the screen), or back to the window it was, in its old place and size.
+    fn set_fullscreen(&self, on: Bool) {
+        if on && !WINDOW_FULLSCREEN {
+            var x = [0; 1];
+            var y = [0; 1];
+            var w = [0; 1];
+            var h = [0; 1];
+            GLFW::glfwGetWindowPos(self.glfw_handle, x, y);
+            GLFW::glfwGetWindowSize(self.glfw_handle, w, h);
+            WINDOW_SAVED_X = x[0];
+            WINDOW_SAVED_Y = y[0];
+            WINDOW_SAVED_W = w[0];
+            WINDOW_SAVED_H = h[0];
+            let monitor = GLFW::glfwGetPrimaryMonitor();
+            let mode = GLFW::glfwGetVideoMode(monitor);
+            GLFW::glfwSetWindowMonitor(self.glfw_handle, monitor, 0, 0, mode.width(), mode.height(), mode.refreshRate());
+            WINDOW_FULLSCREEN = true;
+        } else if !on && WINDOW_FULLSCREEN {
+            GLFW::glfwSetWindowMonitor(self.glfw_handle, 0 as Long, WINDOW_SAVED_X, WINDOW_SAVED_Y, WINDOW_SAVED_W, WINDOW_SAVED_H, 0);
+            WINDOW_FULLSCREEN = false;
+        }
+    }
+
+    fn is_key_down(&self, key: Int) -> Bool {
+        return GLFW::glfwGetKey(self.glfw_handle, key) == GLFW::GLFW_PRESS;
+    }
+
+    fn close(&self) {
+        GLFW::glfwDestroyWindow(self.glfw_handle);
+        GLFW::glfwTerminate();
+    }
+}

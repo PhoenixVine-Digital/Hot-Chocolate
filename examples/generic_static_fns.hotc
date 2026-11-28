@@ -1,0 +1,36 @@
+// Static fns on generic structs, with and without explicit type arguments: `Box::wrap(5)`, `Box::<String>::empty_list()`,
+// `Box::<Int>::pair::<String>(1, "two")`.
+use vec;
+
+struct Box<T> {
+    v: T,
+}
+
+impl Box<T> {
+    static fn wrap(v: T) -> Box<T> {
+        return Box<T> { v: v };
+    }
+
+    static fn empty_list() -> Vec<T> {
+        return Vec<T> { data: [], len: 0 };
+    }
+
+    static fn pair<U>(a: T, b: U) -> Box<U> {
+        return Box<U> { v: b };
+    }
+
+    fn get(&self) -> T {
+        return self.v;
+    }
+}
+
+fn main() {
+    let b = Box::wrap(5);
+    print(b.get());                                      // 5
+    let e = Box::<String>::empty_list();
+    print(e.length());                                   // 0
+    let p = Box::<Int>::pair::<String>(1, "two");
+    print(p.get());                                      // two
+    let q = Box::pair(1, true);
+    print(q.get());                                      // true
+}

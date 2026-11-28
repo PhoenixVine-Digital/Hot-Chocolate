@@ -1,0 +1,1528 @@
+// editors: panels for making the things of a game inside the game -- `use editors;` (needs `ui`, `synth`, `json`, `save`, `stage`).
+//
+// A synthesizer patch editor: every setting of a `Patch` as a slider or a choice, in four tabs, with a list of presets and a button to hear a note. The game decides
+// what hearing means (render the note and play it) and when to make its instruments again (when a slider is let go: `released`).
+//
+//     var editor = PatchEditor::new();
+//     var tuned = patch_bell();
+//     ...each frame, between `ui.begin` and `ui.end`:
+//     let edit = patch_editor(&mut eng.ui, "Bell", 20.0f, 20.0f, 330.0f, 420.0f, &mut tuned, &mut editor);
+//     if edit.released { render the instrument again from `tuned` }
+//     if edit.audition { play one note of `tuned` }
+//
+// Patches go to a file and back (`patches_save`, `patches_load`) and to JSON (`patch_to_json`, `patch_from_json`); a setting missing from the file keeps the value of the
+// patch it is read onto, so a file written by an older version of the game keeps working when settings are added. `patch_get`, `patch_set`, `patch_keys`, `patch_min`
+// and `patch_max` give every number setting by name, for a console command or another editor.
+
+use ui;
+use synth;
+use json;
+use save;
+use stage;
+
+// ---- settings by name ----
+
+// The names of the number settings of a patch, in the order the editor shows them. (The wave shapes and the filter kind are numbers too: `wave1`, `wave2`, `filter`.)
+pub fn patch_keys() -> Vec<String> {
+    var k = Vec<String> { data: [], len: 0 };
+    k.push("wave1"); k.push("level1"); k.push("wave2"); k.push("level2"); k.push("octave2"); k.push("detune2"); k.push("pulse");
+    k.push("fm_ratio"); k.push("fm_index"); k.push("fm_decay");
+    k.push("attack"); k.push("decay"); k.push("sustain"); k.push("release");
+    k.push("filter"); k.push("cutoff"); k.push("resonance"); k.push("filter_env"); k.push("filter_decay");
+    k.push("vibrato_rate"); k.push("vibrato_depth"); k.push("vibrato_delay"); k.push("sweep"); k.push("sweep_time");
+    k.push("pluck"); k.push("gain");
+    return k;
+}
+
+pub fn patch_get(p: &Patch, key: String) -> Float {
+    if key == "wave1" { return p.wave1 as Float; }
+    if key == "level1" { return p.level1; }
+    if key == "wave2" { return p.wave2 as Float; }
+    if key == "level2" { return p.level2; }
+    if key == "octave2" { return p.octave2 as Float; }
+    if key == "detune2" { return p.detune2; }
+    if key == "pulse" { return p.pulse; }
+    if key == "fm_ratio" { return p.fm_ratio; }
+    if key == "fm_index" { return p.fm_index; }
+    if key == "fm_decay" { return p.fm_decay; }
+    if key == "attack" { return p.attack; }
+    if key == "decay" { return p.decay; }
+    if key == "sustain" { return p.sustain; }
+    if key == "release" { return p.release; }
+    if key == "filter" { return p.filter as Float; }
+    if key == "cutoff" { return p.cutoff; }
+    if key == "resonance" { return p.resonance; }
+    if key == "filter_env" { return p.filter_env; }
+    if key == "filter_decay" { return p.filter_decay; }
+    if key == "vibrato_rate" { return p.vibrato_rate; }
+    if key == "vibrato_depth" { return p.vibrato_depth; }
+    if key == "vibrato_delay" { return p.vibrato_delay; }
+    if key == "sweep" { return p.sweep; }
+    if key == "sweep_time" { return p.sweep_time; }
+    if key == "pluck" { return p.pluck; }
+    if key == "gain" { return p.gain; }
+    return 0.0f;
+}
+
+// Sets a setting by name (to a value kept inside its range; the whole-number settings are rounded). Returns false for a name that is not a setting.
+pub fn patch_set(p: &mut Patch, key: String, value: Float) -> Bool {
+    var v = value;
+    if v < patch_min(key) { v = patch_min(key); }
+    if v > patch_max(key) { v = patch_max(key); }
+    if key == "wave1" { p.wave1 = editors_round(v); return true; }
+    if key == "wave2" { p.wave2 = editors_round(v); return true; }
+    if key == "filter" { p.filter = editors_round(v); return true; }
+    if key == "octave2" { p.octave2 = editors_round(v); return true; }
+    if key == "level1" { p.level1 = v; return true; }
+    if key == "level2" { p.level2 = v; return true; }
+    if key == "detune2" { p.detune2 = v; return true; }
+    if key == "pulse" { p.pulse = v; return true; }
+    if key == "fm_ratio" { p.fm_ratio = v; return true; }
+    if key == "fm_index" { p.fm_index = v; return true; }
+    if key == "fm_decay" { p.fm_decay = v; return true; }
+    if key == "attack" { p.attack = v; return true; }
+    if key == "decay" { p.decay = v; return true; }
+    if key == "sustain" { p.sustain = v; return true; }
+    if key == "release" { p.release = v; return true; }
+    if key == "cutoff" { p.cutoff = v; return true; }
+    if key == "resonance" { p.resonance = v; return true; }
+    if key == "filter_env" { p.filter_env = v; return true; }
+    if key == "filter_decay" { p.filter_decay = v; return true; }
+    if key == "vibrato_rate" { p.vibrato_rate = v; return true; }
+    if key == "vibrato_depth" { p.vibrato_depth = v; return true; }
+    if key == "vibrato_delay" { p.vibrato_delay = v; return true; }
+    if key == "sweep" { p.sweep = v; return true; }
+    if key == "sweep_time" { p.sweep_time = v; return true; }
+    if key == "pluck" { p.pluck = v; return true; }
+    if key == "gain" { p.gain = v; return true; }
+    return false;
+}
+
+fn editors_round(v: Float) -> Int {
+    if v < 0.0f { return (v - 0.5f) as Int; }
+    return (v + 0.5f) as Int;
+}
+
+// The lowest and highest value of a setting the editor lets through.
+pub fn patch_min(key: String) -> Float {
+    if key == "octave2" { return -3.0f; }
+    if key == "detune2" { return -100.0f; }
+    if key == "pulse" { return 0.05f; }
+    return 0.0f;
+}
+
+pub fn patch_max(key: String) -> Float {
+    if key == "wave1" || key == "wave2" { return 4.0f; }
+    if key == "filter" { return 2.0f; }
+    if key == "octave2" { return 3.0f; }
+    if key == "detune2" { return 100.0f; }
+    if key == "pulse" { return 0.95f; }
+    if key == "fm_ratio" { return 8.0f; }
+    if key == "fm_index" { return 10.0f; }
+    if key == "fm_decay" { return 3.0f; }
+    if key == "attack" { return 2.0f; }
+    if key == "decay" { return 3.0f; }
+    if key == "release" { return 4.0f; }
+    if key == "cutoff" { return 12000.0f; }
+    if key == "filter_env" { return 8000.0f; }
+    if key == "filter_decay" { return 3.0f; }
+    if key == "vibrato_rate" { return 12.0f; }
+    if key == "vibrato_depth" { return 100.0f; }
+    if key == "vibrato_delay" { return 2.0f; }
+    if key == "sweep" { return 8.0f; }
+    if key == "sweep_time" { return 0.5f; }
+    if key == "gain" { return 1.5f; }
+    return 1.0f;
+}
+
+// ---- patches in files ----
+
+// A patch as JSON: its name and every setting.
+pub fn patch_to_json(p: &Patch) -> Json {
+    var j = json_object();
+    json_set(&j, "name", json_str(p.name));
+    let keys = patch_keys();
+    var i = 0;
+    while i < keys.length() {
+        json_set(&j, keys.get(i), json_num(patch_get(p, keys.get(i)) as Double));
+        i = i + 1;
+    }
+    return j;
+}
+
+// A patch from JSON: the settings the JSON has, on top of a copy of `base` (so a setting that is not in it keeps the base's value).
+pub fn patch_from_json(j: &Json, base: &Patch) -> Patch {
+    var p = patch_copy(base);
+    p.name = json_as_string(&json_get_or_null(j, "name"), base.name);
+    let keys = patch_keys();
+    var i = 0;
+    while i < keys.length() {
+        if json_has(j, keys.get(i)) {
+            let ignored = patch_set(&mut p, keys.get(i), json_as_double(&json_get_or_null(j, keys.get(i)), 0.0) as Float);
+        }
+        i = i + 1;
+    }
+    return p;
+}
+
+// Writes a list of patches to a file the safe way (see `save`). Returns whether it worked.
+pub fn patches_save(list: &Vec<Patch>, path: String, game: String) -> Bool {
+    var arr = json_array();
+    var i = 0;
+    while i < list.length() {
+        json_push(&arr, patch_to_json(&list.get(i)));
+        i = i + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "patches", arr);
+    return save_write(path, game, 1, &doc, 3);
+}
+
+// Reads patches written by `patches_save` onto `base` (the same number of patches: entry n of the file changes patch n; a missing file or entry leaves it as it is).
+pub fn patches_load(base: &Vec<Patch>, path: String, game: String) -> Vec<Patch> {
+    var out = Vec<Patch> { data: [], len: 0 };
+    let doc = save_read(path, game);
+    let arr = json_get_or_null(&doc.data, "patches");
+    var i = 0;
+    while i < base.length() {
+        var made = patch_copy(&base.get(i));
+        if doc.ok {
+            match json_at(&arr, i) {
+                Some { value: entry } => { made = patch_from_json(&entry, &base.get(i)); }
+                None => {}
+            }
+        }
+        out.push(made);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ---- the patch editor panel ----
+
+// What the editor remembers between frames: which tab is open, which preset was last picked, and whether something was changed and not yet let go.
+pub struct PatchEditor {
+    page: Int,
+    preset: Int,
+    pending: Bool,
+}
+
+impl PatchEditor {
+    static fn new() -> PatchEditor {
+        return PatchEditor { page: 0, preset: 0, pending: false };
+    }
+}
+
+// What happened in the editor this frame: `changed` (a setting moved: the patch is different), `released` (the mouse was let go after changes, or a key or button made
+// one: a good moment to make the instrument's sounds again) and `audition` (the button to hear a note was pressed).
+pub struct PatchEdit {
+    changed: Bool,
+    released: Bool,
+    audition: Bool,
+}
+
+fn editors_waves() -> Vec<String> {
+    var w = Vec<String> { data: [], len: 0 };
+    w.push("sine"); w.push("triangle"); w.push("saw"); w.push("square"); w.push("noise");
+    return w;
+}
+
+fn editors_filters() -> Vec<String> {
+    var f = Vec<String> { data: [], len: 0 };
+    f.push("low-pass"); f.push("high-pass"); f.push("band-pass");
+    return f;
+}
+
+fn editors_presets() -> Vec<String> {
+    var n = Vec<String> { data: [], len: 0 };
+    n.push("(keep)"); n.push("pluck"); n.push("bell"); n.push("pad"); n.push("bass"); n.push("lead"); n.push("organ"); n.push("kick"); n.push("snare"); n.push("hat");
+    return n;
+}
+
+fn editors_preset(i: Int) -> Patch {
+    if i == 1 { return patch_pluck(); }
+    if i == 2 { return patch_bell(); }
+    if i == 3 { return patch_pad(); }
+    if i == 4 { return patch_bass(); }
+    if i == 5 { return patch_lead(); }
+    if i == 6 { return patch_organ(); }
+    if i == 7 { return patch_kick(); }
+    if i == 8 { return patch_snare(); }
+    return patch_hat();
+}
+
+// One slider of the editor for the setting `key`: returns whether it moved.
+fn editors_slider(ui: &mut Ui, label: String, p: &mut Patch, key: String) -> Bool {
+    let before = patch_get(p, key);
+    let after = ui.slider(label, before, patch_min(key), patch_max(key));
+    if after != before {
+        let ignored = patch_set(p, key, after);
+        return true;
+    }
+    return false;
+}
+
+// A choice (a drop-down) for a setting that is a whole number into a list of names.
+fn editors_choice(ui: &mut Ui, label: String, p: &mut Patch, key: String, names: &Vec<String>) -> Bool {
+    let before = editors_round(patch_get(p, key));
+    let after = ui.dropdown(label, names, before);
+    if after != before {
+        let ignored = patch_set(p, key, after as Float);
+        return true;
+    }
+    return false;
+}
+
+// The panel: a title, the tabs (sound, envelope, filter, motion), the settings of the open tab, a list of presets and a button to hear a note. Draw it between `begin`
+// and `end` of the ui like any panel.
+pub fn patch_editor(ui: &mut Ui, title: String, x: Float, y: Float, w: Float, h: Float, p: &mut Patch, ed: &mut PatchEditor) -> PatchEdit {
+    var changed = false;
+    var audition = false;
+    ui.begin_panel(title, x, y, w, h);
+    ui.row(4);
+    if ui.tab("sound", ed.page == 0) { ed.page = 0; }
+    if ui.tab("envelope", ed.page == 1) { ed.page = 1; }
+    if ui.tab("filter", ed.page == 2) { ed.page = 2; }
+    if ui.tab("motion", ed.page == 3) { ed.page = 3; }
+    if ed.page == 0 {
+        let presets = editors_presets();
+        let picked = ui.dropdown("start from", &presets, ed.preset);
+        if picked != ed.preset {
+            ed.preset = picked;
+            if picked > 0 {
+                let kept = p.name;
+                let fresh = editors_preset(picked);
+                p.wave1 = fresh.wave1; p.level1 = fresh.level1; p.wave2 = fresh.wave2; p.level2 = fresh.level2; p.octave2 = fresh.octave2; p.detune2 = fresh.detune2;
+                p.pulse = fresh.pulse; p.fm_ratio = fresh.fm_ratio; p.fm_index = fresh.fm_index; p.fm_decay = fresh.fm_decay;
+                p.attack = fresh.attack; p.decay = fresh.decay; p.sustain = fresh.sustain; p.release = fresh.release;
+                p.filter = fresh.filter; p.cutoff = fresh.cutoff; p.resonance = fresh.resonance; p.filter_env = fresh.filter_env; p.filter_decay = fresh.filter_decay;
+                p.vibrato_rate = fresh.vibrato_rate; p.vibrato_depth = fresh.vibrato_depth; p.vibrato_delay = fresh.vibrato_delay;
+                p.sweep = fresh.sweep; p.sweep_time = fresh.sweep_time; p.pluck = fresh.pluck; p.gain = fresh.gain;
+                p.name = kept;
+                changed = true;
+            }
+        }
+        let waves = editors_waves();
+        if editors_choice(ui, "wave", p, "wave1", &waves) { changed = true; }
+        if editors_slider(ui, "level", p, "level1") { changed = true; }
+        if editors_choice(ui, "2nd wave", p, "wave2", &waves) { changed = true; }
+        if editors_slider(ui, "2nd level", p, "level2") { changed = true; }
+        if editors_slider(ui, "octave", p, "octave2") { changed = true; }
+        if editors_slider(ui, "detune", p, "detune2") { changed = true; }
+        if editors_slider(ui, "pulse width", p, "pulse") { changed = true; }
+        if editors_slider(ui, "pluck", p, "pluck") { changed = true; }
+        if editors_slider(ui, "gain", p, "gain") { changed = true; }
+    } else if ed.page == 1 {
+        if editors_slider(ui, "attack", p, "attack") { changed = true; }
+        if editors_slider(ui, "decay", p, "decay") { changed = true; }
+        if editors_slider(ui, "sustain", p, "sustain") { changed = true; }
+        if editors_slider(ui, "release", p, "release") { changed = true; }
+    } else if ed.page == 2 {
+        let kinds = editors_filters();
+        if editors_choice(ui, "kind", p, "filter", &kinds) { changed = true; }
+        if editors_slider(ui, "cutoff Hz", p, "cutoff") { changed = true; }
+        if editors_slider(ui, "resonance", p, "resonance") { changed = true; }
+        if editors_slider(ui, "sweep Hz", p, "filter_env") { changed = true; }
+        if editors_slider(ui, "sweep time", p, "filter_decay") { changed = true; }
+    } else {
+        if editors_slider(ui, "vibrato Hz", p, "vibrato_rate") { changed = true; }
+        if editors_slider(ui, "vibrato cents", p, "vibrato_depth") { changed = true; }
+        if editors_slider(ui, "vibrato delay", p, "vibrato_delay") { changed = true; }
+        if editors_slider(ui, "FM ratio", p, "fm_ratio") { changed = true; }
+        if editors_slider(ui, "FM strength", p, "fm_index") { changed = true; }
+        if editors_slider(ui, "FM fade", p, "fm_decay") { changed = true; }
+        if editors_slider(ui, "pitch drop", p, "sweep") { changed = true; }
+        if editors_slider(ui, "drop time", p, "sweep_time") { changed = true; }
+    }
+    ui.separator();
+    if ui.button_primary("hear a note") { audition = true; }
+    ui.end_panel();
+    if changed { ed.pending = true; }
+    var released = false;
+    // a change made without the mouse (a key, a button, a preset) counts as let go at once; one made by dragging when the button comes up
+    if ed.pending && !ui.down { released = true; ed.pending = false; }
+    return PatchEdit { changed: changed, released: released, audition: audition };
+}
+
+// ---- undo ----
+
+fn stage_snapshot(s: &Stage) -> String {
+    return json_to_string(&stage_to_json(s));
+}
+
+// Steps back and forward through the states of a `Stage`. Call `record` BEFORE a change (it keeps the state as it is); `undo` then puts that state back (and keeps the one it
+// replaced for `redo`). A state is kept as text, so nothing in it is shared with the live stage; ids come back exactly as they were.
+pub struct UndoStack {
+    before: Vec<String>,
+    after: Vec<String>,
+    limit: Int,
+}
+
+impl UndoStack {
+    static fn new(limit: Int) -> UndoStack {
+        return UndoStack { before: Vec<String> { data: [], len: 0 }, after: Vec<String> { data: [], len: 0 }, limit: limit };
+    }
+
+    fn record(&mut self, s: &Stage) {
+        self.before.push(stage_snapshot(s));
+        self.after.clear();
+        while self.before.length() > self.limit { self.before.remove(0); }
+    }
+
+    fn can_undo(&self) -> Bool { return self.before.length() > 0; }
+
+    fn can_redo(&self) -> Bool { return self.after.length() > 0; }
+
+    // Puts the stage back as it was at the last `record`. Returns false when there is nothing to undo.
+    fn undo(&mut self, s: &mut Stage) -> Bool {
+        if self.before.length() == 0 { return false; }
+        let now = stage_snapshot(s);
+        let text = self.before.pop();
+        match json_parse(text) {
+            Ok { value: doc } => {
+                s.replace_with(stage_from_json(&doc));
+                self.after.push(now);
+                return true;
+            }
+            Err { error } => { return false; }
+        }
+    }
+
+    fn redo(&mut self, s: &mut Stage) -> Bool {
+        if self.after.length() == 0 { return false; }
+        let now = stage_snapshot(s);
+        let text = self.after.pop();
+        match json_parse(text) {
+            Ok { value: doc } => {
+                s.replace_with(stage_from_json(&doc));
+                self.before.push(now);
+                return true;
+            }
+            Err { error } => { return false; }
+        }
+    }
+}
+
+// ---- the stage inspector ----
+//
+// Two panels for looking at and changing the things of a `Stage`: a tree of every entity (what hangs from what; right-click one for a menu: add a child, duplicate, set its
+// parent, detach, delete) with buttons to add, undo and redo, and the settings of the selected one (name, tags, place, turn, every named setting as a number, text or tick box,
+// and a way to add and remove settings). Every change can be undone. The game keeps a `StageInspector`, draws the panels with `stage_inspector` and, last of all (so that
+// they are on top), the menu and dialog with `stage_inspector_popups`:
+//
+//     let a = stage_inspector(&mut eng.ui, 12.0f, 12.0f, 300.0f, 300.0f, 380.0f, &mut stage, &mut inspector);
+//     ...every other panel...
+//     let b = stage_inspector_popups(&mut eng.ui, &mut stage, &mut inspector);
+//     if a.structure || b.structure { things were added, removed or undone: look at the stage's lists again }
+//     if a.changed || b.changed { something changed: save it, update what depends on it }
+//
+// `selected` is the id shown (the game may set it, to select what was clicked in the world). `snap` above 0 rounds places to whole numbers (for a game with a grid), and
+// `spawn_x`, `spawn_y`, `spawn_z` is where "add" puts a new thing (set it each frame to where the player is or what is aimed at).
+
+pub struct StageInspector {
+    selected: Int,
+    // the ids whose branch of the tree is open, as " id id "
+    expanded: String,
+    undo: UndoStack,
+    // a change is being made (a drag, a typed value): one undo step for all of it
+    editing: Bool,
+    new_key: String,
+    new_kind: String,
+    // the entity waiting for a new parent (NO_ENTITY for none), the one a menu was opened for, and the one a dialog asks about deleting
+    reparent: Int,
+    menu_id: Int,
+    delete_id: Int,
+    snap: Float,
+    spawn_x: Float,
+    spawn_y: Float,
+    spawn_z: Float,
+}
+
+impl StageInspector {
+    static fn new() -> StageInspector {
+        return StageInspector {
+            selected: NO_ENTITY, expanded: " ", undo: UndoStack::new(60), editing: false, new_key: "", new_kind: "thing", reparent: NO_ENTITY, menu_id: NO_ENTITY, delete_id: NO_ENTITY,
+            snap: 0.0f, spawn_x: 0.0f, spawn_y: 0.0f, spawn_z: 0.0f,
+        };
+    }
+
+    fn is_open(&self, id: Int) -> Bool {
+        return str_index_of_from(self.expanded, " {id} ", 0) >= 0;
+    }
+
+    fn open_branch(&mut self, id: Int) {
+        if !self.is_open(id) { self.expanded = self.expanded + "{id} "; }
+    }
+
+    fn toggle_branch(&mut self, id: Int) {
+        if self.is_open(id) { self.expanded = str_replace(self.expanded, " {id} ", " "); } else { self.open_branch(id); }
+    }
+}
+
+// What happened in the inspector this frame: something was changed (`changed`), and things were added, removed or undone (`structure`: the game's own lists of entities are
+// out of date).
+pub struct InspectorEvent {
+    changed: Bool,
+    structure: Bool,
+}
+
+// The entities of the open parts of the tree, in the order they are shown, and how far in each is.
+fn inspector_rows(s: &Stage, st: &StageInspector, id: Int, depth: Int, ids: &mut Vec<Int>, depths: &mut Vec<Int>) {
+    ids.push(id);
+    depths.push(depth);
+    if st.is_open(id) {
+        let kids = s.children(id);
+        var i = 0;
+        while i < kids.length() {
+            inspector_rows(s, st, kids.get(i), depth + 1, ids, depths);
+            i = i + 1;
+        }
+    }
+}
+
+fn inspector_label(s: &Stage, id: Int) -> String {
+    return "{s.name_of(id)} ({s.get_x(id) as Int},{s.get_y(id) as Int},{s.get_z(id) as Int})";
+}
+
+// Keeps the state before a change so that it can be undone: once for a whole drag or typed value (`editing` stays set until the mouse is up and nothing is being typed).
+fn inspector_begin_edit(st: &mut StageInspector, s: &Stage) {
+    if !st.editing {
+        st.undo.record(s);
+        st.editing = true;
+    }
+}
+
+fn inspector_round(v: Float) -> Float {
+    return editors_round(v) as Float;
+}
+
+// What a choice of the right-click menu does (0 add a child, 1 duplicate, 2 set the parent, 3 detach, 4 delete -- which asks first).
+pub fn inspector_menu_action(s: &mut Stage, st: &mut StageInspector, choice: Int) -> InspectorEvent {
+    var ev = InspectorEvent { changed: false, structure: false };
+    let id = st.menu_id;
+    if !s.alive(id) { return ev; }
+    if choice == 0 {
+        st.undo.record(s);
+        let child = s.spawn(st.new_kind, s.get_x(id), s.get_y(id), s.get_z(id));
+        let linked = s.set_parent(child, id);
+        // (it was made at the same place as its parent, which as a child means the parent's own place plus nothing)
+        s.set_pos(child, 0.0f, 0.0f, 0.0f);
+        st.open_branch(id);
+        st.selected = child;
+        ev.changed = true;
+        ev.structure = true;
+    } else if choice == 1 {
+        st.undo.record(s);
+        st.selected = s.copy_entity(id);
+        ev.changed = true;
+        ev.structure = true;
+    } else if choice == 2 {
+        st.reparent = id;
+    } else if choice == 3 {
+        if s.parent_of(id) != NO_ENTITY {
+            st.undo.record(s);
+            let linked = s.set_parent(id, NO_ENTITY);
+            ev.changed = true;
+        }
+    }
+    return ev;
+}
+
+// Deletes the entity a dialog asked about (and what hangs from it).
+pub fn inspector_delete(s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
+    var ev = InspectorEvent { changed: false, structure: false };
+    if !s.alive(st.delete_id) { return ev; }
+    st.undo.record(s);
+    s.destroy(st.delete_id);
+    let freed = s.flush();
+    if !s.alive(st.selected) { st.selected = NO_ENTITY; }
+    st.delete_id = NO_ENTITY;
+    ev.changed = true;
+    ev.structure = true;
+    return ev;
+}
+
+// The two panels: the tree (`tree_h` tall) and the settings of the selected thing (`props_h` tall, under it).
+pub fn stage_inspector(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float, props_h: Float, s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
+    var ev = InspectorEvent { changed: false, structure: false };
+    var edited = false;
+
+    ui.begin_panel("Hierarchy", x, y, w, tree_h);
+    ui.row(3);
+    if ui.button("add") {
+        st.undo.record(s);
+        let made = s.spawn(st.new_kind, st.spawn_x, st.spawn_y, st.spawn_z);
+        st.selected = made;
+        ev.changed = true;
+        ev.structure = true;
+    }
+    if ui.button("undo") {
+        if st.undo.undo(s) {
+            if !s.alive(st.selected) { st.selected = NO_ENTITY; }
+            ev.changed = true;
+            ev.structure = true;
+        }
+    }
+    if ui.button("redo") {
+        if st.undo.redo(s) {
+            if !s.alive(st.selected) { st.selected = NO_ENTITY; }
+            ev.changed = true;
+            ev.structure = true;
+        }
+    }
+    st.new_kind = ui.text_field("new kind", st.new_kind);
+    ui.label_colored("{s.size()} things   ({st.undo.before.length()} to undo)", 3);
+    if st.reparent != NO_ENTITY {
+        ui.label_colored("click the new parent (the same one again: cancel)", 5);
+    }
+    var ids = Vec<Int> { data: [], len: 0 };
+    var depths = Vec<Int> { data: [], len: 0 };
+    let everything = s.all();
+    var e = 0;
+    while e < everything.length() {
+        if s.parent_of(everything.get(e)) == NO_ENTITY { inspector_rows(s, st, everything.get(e), 0, &mut ids, &mut depths); }
+        e = e + 1;
+    }
+    var r = 0;
+    while r < ids.length() && r < 400 {
+        let id = ids.get(r);
+        let row = ui.tree_row(inspector_label(s, id), depths.get(r), s.children(id).length() > 0, st.is_open(id), id == st.selected);
+        if row.toggled { st.toggle_branch(id); }
+        if row.clicked {
+            if st.reparent != NO_ENTITY {
+                if id != st.reparent {
+                    st.undo.record(s);
+                    if s.set_parent(st.reparent, id) { ev.changed = true; st.open_branch(id); }
+                }
+                st.reparent = NO_ENTITY;
+            } else {
+                st.selected = id;
+            }
+        }
+        if row.right_clicked {
+            st.selected = id;
+            st.menu_id = id;
+            ui.open_popup("inspector menu");
+        }
+        r = r + 1;
+    }
+    if ids.length() > 400 { ui.label_colored("(the first 400 are shown)", 3); }
+    ui.end_panel();
+
+    ui.begin_panel("Properties", x, y + tree_h + 10.0f, w, props_h);
+    if !s.alive(st.selected) {
+        ui.label("nothing selected");
+        ui.label("click a thing in the tree");
+    } else {
+        let id = st.selected;
+        ui.label_colored("{s.kind_of(id)}   id {id % ID_SPAN}", 3);
+        let name = ui.text_field("name", s.name_of(id));
+        if name != s.name_of(id) { inspector_begin_edit(st, s); s.set_name(id, name); edited = true; }
+        let tags = ui.text_field("tags", s.tags_of(id));
+        if tags != s.tags_of(id) { inspector_begin_edit(st, s); s.set_tags(id, tags); edited = true; }
+        // the place (relative to the parent, if there is one)
+        var nx = ui.drag_value("x", s.get_x(id), 0.05f);
+        var ny = ui.drag_value("y", s.get_y(id), 0.05f);
+        var nz = ui.drag_value("z", s.get_z(id), 0.05f);
+        var nyaw = ui.drag_value("turn", s.get_yaw(id), 0.01f);
+        if st.snap > 0.0f && !ui.down {
+            nx = inspector_round(nx);
+            ny = inspector_round(ny);
+            nz = inspector_round(nz);
+        }
+        if nx != s.get_x(id) || ny != s.get_y(id) || nz != s.get_z(id) {
+            inspector_begin_edit(st, s);
+            s.set_pos(id, nx, ny, nz);
+            edited = true;
+        }
+        if nyaw != s.get_yaw(id) { inspector_begin_edit(st, s); s.set_yaw(id, nyaw); edited = true; }
+        let parent = s.parent_of(id);
+        if parent != NO_ENTITY {
+            ui.row(2);
+            ui.label("on {s.name_of(parent)}");
+            if ui.button("detach") {
+                inspector_begin_edit(st, s);
+                let linked = s.set_parent(id, NO_ENTITY);
+                edited = true;
+            }
+        }
+        ui.separator();
+        ui.heading("Settings");
+        let keys = s.prop_keys(id);
+        var k = 0;
+        while k < keys.length() {
+            let key = keys.get(k);
+            let kind = s.prop_kind(id, key);
+            if kind == 0 {
+                let before = s.get_num(id, key, 0.0f);
+                var after = ui.drag_value(key, before, 0.1f);
+                // a whole number stays one when dragged (a typed value is taken as typed)
+                if after != before && before == (editors_round(before) as Float) && !ui.typed_commit { after = inspector_round(after); }
+                if after != before { inspector_begin_edit(st, s); s.set_num(id, key, after); edited = true; }
+            } else if kind == 1 {
+                let before = s.get_str(id, key, "");
+                let after = ui.text_field(key, before);
+                if after != before { inspector_begin_edit(st, s); s.set_str(id, key, after); edited = true; }
+            } else if kind == 2 {
+                let before = s.get_bool(id, key, false);
+                let after = ui.checkbox(key, before);
+                if after != before { inspector_begin_edit(st, s); s.set_bool(id, key, after); edited = true; }
+            } else {
+                ui.label_colored("{key}: (a list)", 3);
+            }
+            k = k + 1;
+        }
+        if keys.length() > 0 {
+            var choices = Vec<String> { data: [], len: 0 };
+            choices.push("(none)");
+            var c = 0;
+            while c < keys.length() { choices.push(keys.get(c)); c = c + 1; }
+            let gone = ui.dropdown("remove one", &choices, 0);
+            if gone > 0 {
+                inspector_begin_edit(st, s);
+                s.remove_prop(id, keys.get(gone - 1));
+                edited = true;
+            }
+        }
+        ui.separator();
+        st.new_key = ui.text_field("new setting", st.new_key);
+        if st.new_key.length() > 0 {
+            ui.row(3);
+            if ui.button("+ number") { inspector_begin_edit(st, s); s.set_num(id, st.new_key, 0.0f); st.new_key = ""; edited = true; }
+            if ui.button("+ text") { inspector_begin_edit(st, s); s.set_str(id, st.new_key, ""); st.new_key = ""; edited = true; }
+            if ui.button("+ yes/no") { inspector_begin_edit(st, s); s.set_bool(id, st.new_key, false); st.new_key = ""; edited = true; }
+        }
+    }
+    ui.end_panel();
+
+    if edited { ev.changed = true; }
+    // one undo step for a whole drag or typed value: a new one starts when the mouse is up and nothing is being typed
+    if !edited && !ui.down && !ui.has_focus() { st.editing = false; }
+    return ev;
+}
+
+// The right-click menu and the delete question. Call it after every other panel of the frame.
+pub fn stage_inspector_popups(ui: &mut Ui, s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
+    var ev = InspectorEvent { changed: false, structure: false };
+    var items = Vec<String> { data: [], len: 0 };
+    items.push("add a child"); items.push("duplicate"); items.push("set the parent..."); items.push("detach"); items.push("delete...");
+    let chosen = ui.menu("inspector menu", &items);
+    if chosen == 4 {
+        st.delete_id = st.menu_id;
+        ui.open_popup("delete this?");
+    } else if chosen >= 0 {
+        ev = inspector_menu_action(s, st, chosen);
+    }
+    var buttons = Vec<String> { data: [], len: 0 };
+    buttons.push("delete");
+    buttons.push("keep");
+    var question = "Delete it? What hangs from it goes too (undo brings it back).";
+    if s.alive(st.delete_id) { question = "Delete {s.name_of(st.delete_id)}? What hangs from it goes too (undo brings it back)."; }
+    let answer = ui.dialog("delete this?", question, &buttons);
+    if answer == 0 { ev = inspector_delete(s, st); }
+    return ev;
+}
+
+// ---- schema hints for the JSON editor ----
+//
+// What a game knows about its data that the editor cannot see in the file: that "stat" is one of nine words, that a cost is a whole number from 0, what a setting means. A
+// `Schema` is a list of hints, each for a path with `*` standing for any one key or list number ("recipes/*/cost/*"); the first hint that fits a path is the one used, so put the
+// special cases before the general ones. The editor then offers the choices of a word in a drop-down, a slider with the limits for a number, the meaning of a part in a line of
+// help, a list of the settings an object may have to add from, and a ready-made new item for a list; and it marks in the tree (with "!") any value that breaks its hint.
+//
+//     var schema = Schema::new();
+//     schema.add_choice("missions/*/stat", &stats, "what the mission counts");
+//     schema.add_number("recipes/*/count", 1.0f, 99.0f, true, "how many one making gives");
+//     editor.schema = schema;
+
+pub struct SchemaHint {
+    pattern: Vec<String>,
+    // 0 only a line of help, 1 one of a list of words, 2 a number, 3 text, 4 true or false, 5 an object with known settings, 6 a list
+    kind: Int,
+    choices: Vec<String>,
+    min: Float,
+    max: Float,
+    whole: Bool,
+    note: String,
+    // for an object: the settings it may have; for an object or list: what a new item looks like (JSON text, "" for none)
+    keys: Vec<String>,
+    item_default: String,
+}
+
+pub struct Schema {
+    hints: Vec<SchemaHint>,
+}
+
+impl Schema {
+    static fn new() -> Schema {
+        return Schema { hints: Vec<SchemaHint> { data: [], len: 0 } };
+    }
+
+    fn add(&mut self, pattern: String, kind: Int, choices: &Vec<String>, min: Float, max: Float, whole: Bool, note: String, keys: &Vec<String>, item_default: String) {
+        var parts = Vec<String> { data: [], len: 0 };
+        let all = str_split(pattern, "/");
+        var i = 0;
+        while i < all.length() {
+            if all.get(i).length() > 0 { parts.push(all.get(i)); }
+            i = i + 1;
+        }
+        var c = Vec<String> { data: [], len: 0 };
+        var j = 0;
+        while j < choices.length() { c.push(choices.get(j)); j = j + 1; }
+        var k = Vec<String> { data: [], len: 0 };
+        var m = 0;
+        while m < keys.length() { k.push(keys.get(m)); m = m + 1; }
+        self.hints.push(SchemaHint { pattern: parts, kind: kind, choices: c, min: min, max: max, whole: whole, note: note, keys: k, item_default: item_default });
+    }
+
+    // A part that is one of a list of words.
+    fn add_choice(&mut self, pattern: String, choices: &Vec<String>, note: String) {
+        self.add(pattern, 1, choices, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, "");
+    }
+
+    // A number between `min` and `max` (a whole number when `whole`).
+    fn add_number(&mut self, pattern: String, min: Float, max: Float, whole: Bool, note: String) {
+        self.add(pattern, 2, &Vec<String> { data: [], len: 0 }, min, max, whole, note, &Vec<String> { data: [], len: 0 }, "");
+    }
+
+    fn add_text(&mut self, pattern: String, note: String) {
+        self.add(pattern, 3, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, "");
+    }
+
+    fn add_bool(&mut self, pattern: String, note: String) {
+        self.add(pattern, 4, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, "");
+    }
+
+    // An object that may have these settings (the editor offers the ones it lacks), and a new item for a list of such objects when `item_default` is not "".
+    fn add_object(&mut self, pattern: String, keys: &Vec<String>, item_default: String, note: String) {
+        self.add(pattern, 5, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, keys, item_default);
+    }
+
+    // A list, with what a new item of it looks like (JSON text).
+    fn add_list(&mut self, pattern: String, item_default: String, note: String) {
+        self.add(pattern, 6, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, item_default);
+    }
+
+    // Which hint is for this path (the first that fits), or -1.
+    fn find(&self, path: String) -> Int {
+        let parts = jed_path_parts(path);
+        var h = 0;
+        while h < self.hints.length() {
+            let pat = self.hints.get(h).pattern;
+            if pat.length() == parts.length() {
+                var fits = true;
+                var i = 0;
+                while i < pat.length() {
+                    if pat.get(i) != "*" && pat.get(i) != parts.get(i) { fits = false; }
+                    i = i + 1;
+                }
+                if fits { return h; }
+            }
+            h = h + 1;
+        }
+        return -1;
+    }
+}
+
+// A schema as JSON, to keep in a file next to the data it describes (so that another program, such as an editor, can show the same hints): {"hints": [{"pattern": "recipes/*/count",
+// "kind": 2, "min": 1, "max": 99, "whole": true, "note": "...", "choices": [...], "keys": [...], "item_default": "..."}, ...]}, in the order of the hints.
+pub fn schema_to_json(schema: &Schema) -> Json {
+    var list = json_array();
+    var h = 0;
+    while h < schema.hints.length() {
+        let hint = schema.hints.get(h);
+        var entry = json_object();
+        var pattern = "";
+        var i = 0;
+        while i < hint.pattern.length() {
+            if i > 0 { pattern = pattern + "/"; }
+            pattern = pattern + hint.pattern.get(i);
+            i = i + 1;
+        }
+        json_set(&entry, "pattern", json_str(pattern));
+        json_set(&entry, "kind", json_int(hint.kind));
+        if hint.kind == 2 {
+            json_set(&entry, "min", json_num(hint.min as Double));
+            json_set(&entry, "max", json_num(hint.max as Double));
+            json_set(&entry, "whole", json_bool(hint.whole));
+        }
+        if hint.note.length() > 0 { json_set(&entry, "note", json_str(hint.note)); }
+        if hint.choices.length() > 0 {
+            var choices = json_array();
+            var c = 0;
+            while c < hint.choices.length() { json_push(&choices, json_str(hint.choices.get(c))); c = c + 1; }
+            json_set(&entry, "choices", choices);
+        }
+        if hint.keys.length() > 0 {
+            var keys = json_array();
+            var k = 0;
+            while k < hint.keys.length() { json_push(&keys, json_str(hint.keys.get(k))); k = k + 1; }
+            json_set(&entry, "keys", keys);
+        }
+        if hint.item_default.length() > 0 { json_set(&entry, "item_default", json_str(hint.item_default)); }
+        json_push(&list, entry);
+        h = h + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "hints", list);
+    return doc;
+}
+
+// A schema from what `schema_to_json` made (a hint that is damaged is left out).
+pub fn schema_from_json(doc: &Json) -> Schema {
+    var schema = Schema::new();
+    let list = json_get_or_null(doc, "hints");
+    var h = 0;
+    while h < json_len(&list) {
+        match json_at(&list, h) {
+            Some { value: entry } => {
+                let pattern = json_as_string(&json_get_or_null(&entry, "pattern"), "");
+                let kind = json_as_int(&json_get_or_null(&entry, "kind"), -1);
+                if pattern.length() > 0 && kind >= 0 && kind <= 6 {
+                    var choices = Vec<String> { data: [], len: 0 };
+                    let cj = json_get_or_null(&entry, "choices");
+                    var c = 0;
+                    while c < json_len(&cj) {
+                        match json_at(&cj, c) {
+                            Some { value: w } => { choices.push(json_as_string(&w, "")); }
+                            None => {}
+                        }
+                        c = c + 1;
+                    }
+                    var keys = Vec<String> { data: [], len: 0 };
+                    let kj = json_get_or_null(&entry, "keys");
+                    var k = 0;
+                    while k < json_len(&kj) {
+                        match json_at(&kj, k) {
+                            Some { value: w } => { keys.push(json_as_string(&w, "")); }
+                            None => {}
+                        }
+                        k = k + 1;
+                    }
+                    schema.add(pattern, kind, &choices, json_as_double(&json_get_or_null(&entry, "min"), 0.0) as Float, json_as_double(&json_get_or_null(&entry, "max"), 0.0) as Float,
+                        json_as_bool(&json_get_or_null(&entry, "whole"), false), json_as_string(&json_get_or_null(&entry, "note"), ""), &keys, json_as_string(&json_get_or_null(&entry, "item_default"), ""));
+                }
+            }
+            None => {}
+        }
+        h = h + 1;
+    }
+    return schema;
+}
+
+// What is wrong with a value for its hint ("" when nothing is): not one of the words, outside the limits, a fraction where a whole number is wanted, the wrong sort of value.
+pub fn schema_violation(schema: &Schema, path: String, value: &Json) -> String {
+    let h = schema.find(path);
+    if h < 0 { return ""; }
+    let hint = schema.hints.get(h);
+    let kind = jed_kind(value);
+    if hint.kind == 1 {
+        if kind != 1 { return "expected one of the words"; }
+        if !hint.choices.contains(json_as_string(value, "")) { return "'{json_as_string(value, "")}' is not one of the words"; }
+    } else if hint.kind == 2 {
+        if kind != 0 { return "expected a number"; }
+        let v = json_as_double(value, 0.0) as Float;
+        if v < hint.min || v > hint.max { return "{jed_num_text(v)} is outside {jed_num_text(hint.min)} to {jed_num_text(hint.max)}"; }
+        if hint.whole && v != ((v as Int) as Float) { return "{jed_num_text(v)} is not a whole number"; }
+    } else if hint.kind == 3 {
+        if kind != 1 { return "expected text"; }
+    } else if hint.kind == 4 {
+        if kind != 2 { return "expected true or false"; }
+    }
+    return "";
+}
+
+// Every value of a document that breaks its hint, as "path: what is wrong" (the editor marks them with "!"; this is the list, for a program that must not save them).
+pub fn schema_check_all(schema: &Schema, doc: &Json) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    schema_check_at(schema, doc, "", &mut out);
+    return out;
+}
+
+fn schema_check_at(schema: &Schema, node: &Json, path: String, out: &mut Vec<String>) {
+    let kind = jed_kind(node);
+    if kind == 3 {
+        var i = 0;
+        while i < json_len(node) {
+            match json_at(node, i) {
+                Some { value: item } => { schema_check_at(schema, &item, jed_join(path, "{i}"), out); }
+                None => {}
+            }
+            i = i + 1;
+        }
+    } else if kind == 4 {
+        let keys = json_keys(node);
+        var k = 0;
+        while k < keys.length() {
+            schema_check_at(schema, &json_get_or_null(node, keys.get(k)), jed_join(path, keys.get(k)), out);
+            k = k + 1;
+        }
+    } else if path.length() > 0 {
+        let problem = schema_violation(schema, path, node);
+        if problem.length() > 0 { out.push("{path}: {problem}"); }
+    }
+}
+
+fn jed_num_text(v: Float) -> String {
+    return json_to_string(&json_num(v as Double));
+}
+
+// A sensible new value for a path with a hint: the first word, the lowest number that is allowed (0 if that is), false, empty text, an empty list or object.
+pub fn schema_default(schema: &Schema, path: String) -> Json {
+    let h = schema.find(path);
+    if h < 0 { return json_num(0.0); }
+    let hint = schema.hints.get(h);
+    if hint.kind == 1 { if hint.choices.length() > 0 { return json_str(hint.choices.get(0)); } return json_str(""); }
+    if hint.kind == 2 {
+        var v = 0.0f;
+        if v < hint.min { v = hint.min; }
+        if v > hint.max { v = hint.max; }
+        return json_num(v as Double);
+    }
+    if hint.kind == 3 { return json_str(""); }
+    if hint.kind == 4 { return json_bool(false); }
+    if hint.kind == 5 { return json_object(); }
+    if hint.kind == 6 { return json_array(); }
+    return json_num(0.0);
+}
+
+// ---- the JSON editor ----
+//
+// Two panels for changing a JSON document (a game's data tables) in the running game: a tree of everything in it, and the editor of the one selected -- a number to drag or type, text,
+// a tick box, and for a list or an object a way to add things, and for any part a way to remove, duplicate, move or rename it. Every change can be undone. The editor changes
+// the document and says so (`json_editor_panels` returns true); what the game does with that is its own: it writes the text (`json_pretty_compact(&editor.doc, 2, 110)`) to the file when
+// the game's own reading of it (`content`) finds nothing wrong, and puts what it found in `editor.errors`, which the panel shows under the value being edited.
+//
+//     var editor = JsonEditor::new(doc);
+//     ...each frame, between `ui.begin` and `ui.end`:
+//     if json_editor_panels(&mut eng.ui, 12.0f, 12.0f, 380.0f, 300.0f, 360.0f, &mut editor) {
+//         let text = json_pretty_compact(&editor.doc, 2, 110);
+//         let checked = my_rules_parse(text);
+//         if checked.ok { write the file and use the new rules; editor.errors = empty } else { editor.errors = checked.errors }
+//     }
+//
+// A part of the document is named by its path: the keys and list numbers from the top, joined with "/" ("recipes/2/cost/stone"); "" is the whole document.
+
+pub struct JsonEditor {
+    doc: Json,
+    // the path selected, and which containers are open, as " path path "
+    selected: String,
+    open: String,
+    // the states before and after (as text) for undo and redo
+    before: Vec<String>,
+    after: Vec<String>,
+    // a change is being made (a drag, typed text): one step of undo for all of it
+    editing: Bool,
+    new_key: String,
+    new_name: String,
+    // the problems the game found in the last change, for the panel to show
+    errors: Vec<String>,
+    // what the game knows about the data (see `Schema`); empty to start with
+    schema: Schema,
+    pick: Int,
+}
+
+impl JsonEditor {
+    static fn new(doc: Json) -> JsonEditor {
+        return JsonEditor {
+            doc: doc, selected: "", open: " ", before: Vec<String> { data: [], len: 0 }, after: Vec<String> { data: [], len: 0 }, editing: false, new_key: "", new_name: "",
+            errors: Vec<String> { data: [], len: 0 }, schema: Schema::new(), pick: 0,
+        };
+    }
+
+    fn is_open(&self, path: String) -> Bool {
+        return str_index_of_from(self.open, " {path} ", 0) >= 0;
+    }
+
+    fn toggle(&mut self, path: String) {
+        if self.is_open(path) { self.open = str_replace(self.open, " {path} ", " "); } else { self.open = self.open + path + " "; }
+    }
+
+    fn open_path(&mut self, path: String) {
+        if !self.is_open(path) { self.open = self.open + path + " "; }
+    }
+
+    // Keeps the document as it is now so that the next change can be undone (once for a whole drag or typed value).
+    fn record(&mut self) {
+        if self.editing { return; }
+        self.before.push(json_to_string(&self.doc));
+        self.after.clear();
+        while self.before.length() > 80 { self.before.remove(0); }
+        self.editing = true;
+    }
+
+    fn can_undo(&self) -> Bool { return self.before.length() > 0; }
+
+    fn can_redo(&self) -> Bool { return self.after.length() > 0; }
+
+    fn restore(&mut self, text: String) -> Bool {
+        match json_parse(text) {
+            Ok { value } => { self.doc = value; return true; }
+            Err { error } => { return false; }
+        }
+    }
+
+    fn undo(&mut self) -> Bool {
+        if self.before.length() == 0 { return false; }
+        let now = json_to_string(&self.doc);
+        let text = self.before.pop();
+        if !self.restore(text) { return false; }
+        self.after.push(now);
+        self.editing = false;
+        return true;
+    }
+
+    fn redo(&mut self) -> Bool {
+        if self.after.length() == 0 { return false; }
+        let now = json_to_string(&self.doc);
+        let text = self.after.pop();
+        if !self.restore(text) { return false; }
+        self.before.push(now);
+        self.editing = false;
+        return true;
+    }
+}
+
+// What a JSON value is: 0 a number, 1 text, 2 true or false, 3 a list, 4 an object, 5 nothing.
+fn jed_kind(j: &Json) -> Int {
+    match j {
+        JsonNumber { value } => { return 0; }
+        JsonString { value } => { return 1; }
+        JsonBool { value } => { return 2; }
+        JsonArray { items } => { return 3; }
+        JsonObject { keys, values } => { return 4; }
+        _ => { return 5; }
+    }
+}
+
+fn jed_path_parts(path: String) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    let all = str_split(path, "/");
+    var i = 0;
+    while i < all.length() {
+        if all.get(i).length() > 0 { out.push(all.get(i)); }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn jed_join(path: String, part: String) -> String {
+    if path.length() == 0 { return part; }
+    return path + "/" + part;
+}
+
+fn jed_parent_path(path: String) -> String {
+    let parts = jed_path_parts(path);
+    var out = "";
+    var i = 0;
+    while i < parts.length() - 1 {
+        out = jed_join(out, parts.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn jed_last(path: String) -> String {
+    let parts = jed_path_parts(path);
+    if parts.length() == 0 { return ""; }
+    return parts.get(parts.length() - 1);
+}
+
+// The part of the document at a path (nothing when there is none). It is the part itself, not a copy: changing a list or object changes the document.
+pub fn jed_get(doc: &Json, path: String) -> Json {
+    var node = json_copy_shallow(doc);
+    let parts = jed_path_parts(path);
+    var i = 0;
+    while i < parts.length() {
+        if jed_kind(&node) == 3 {
+            match str_parse_int(parts.get(i)) {
+                Some { value: index } => {
+                    match json_at(&node, index) {
+                        Some { value: child } => { node = child; }
+                        None => { return JsonNull {}; }
+                    }
+                }
+                None => { return JsonNull {}; }
+            }
+        } else if jed_kind(&node) == 4 {
+            match json_get(&node, parts.get(i)) {
+                Some { value: child } => { node = child; }
+                None => { return JsonNull {}; }
+            }
+        } else {
+            return JsonNull {};
+        }
+        i = i + 1;
+    }
+    return node;
+}
+
+// (the same document handle, for walking down from)
+fn json_copy_shallow(doc: &Json) -> Json {
+    match doc {
+        JsonArray { items } => { return JsonArray { items: items }; }
+        JsonObject { keys, values } => { return JsonObject { keys: keys, values: values }; }
+        JsonNumber { value } => { return JsonNumber { value: value }; }
+        JsonString { value } => { return JsonString { value: value }; }
+        JsonBool { value } => { return JsonBool { value: value }; }
+        _ => { return JsonNull {}; }
+    }
+}
+
+fn jed_exists(doc: &Json, path: String) -> Bool {
+    if path.length() == 0 { return true; }
+    let parent = jed_get(doc, jed_parent_path(path));
+    if jed_kind(&parent) == 3 {
+        match str_parse_int(jed_last(path)) {
+            Some { value: index } => { return index >= 0 && index < json_len(&parent); }
+            None => { return false; }
+        }
+    }
+    if jed_kind(&parent) == 4 { return json_has(&parent, jed_last(path)); }
+    return false;
+}
+
+// Puts a new value in place of the one at a path (the whole document for ""). Returns false when there is no such place.
+pub fn jed_set(ed: &mut JsonEditor, path: String, value: Json) -> Bool {
+    if path.length() == 0 { ed.record(); ed.doc = value; return true; }
+    if !jed_exists(&ed.doc, path) { return false; }
+    ed.record();
+    let parent = jed_get(&ed.doc, jed_parent_path(path));
+    if jed_kind(&parent) == 3 {
+        match str_parse_int(jed_last(path)) {
+            Some { value: index } => { json_set_at(&parent, index, value); }
+            None => {}
+        }
+    } else {
+        json_set(&parent, jed_last(path), value);
+    }
+    return true;
+}
+
+// Adds to the list or object at `path`: a value for an object under the name `key` (refused when the name is taken), at the end of a list. Gives the path of the new part ("" if refused).
+pub fn jed_add(ed: &mut JsonEditor, path: String, key: String, value: Json) -> String {
+    let node = jed_get(&ed.doc, path);
+    if jed_kind(&node) == 3 {
+        ed.record();
+        json_push(&node, value);
+        ed.open_path(path);
+        return jed_join(path, "{json_len(&node) - 1}");
+    }
+    if jed_kind(&node) == 4 {
+        if key.length() == 0 || json_has(&node, key) { return ""; }
+        ed.record();
+        json_set(&node, key, value);
+        ed.open_path(path);
+        return jed_join(path, key);
+    }
+    return "";
+}
+
+// Takes the part at a path out of the document.
+pub fn jed_remove(ed: &mut JsonEditor, path: String) -> Bool {
+    if path.length() == 0 || !jed_exists(&ed.doc, path) { return false; }
+    ed.record();
+    let parent = jed_get(&ed.doc, jed_parent_path(path));
+    if jed_kind(&parent) == 3 {
+        match str_parse_int(jed_last(path)) {
+            Some { value: index } => { json_remove_at(&parent, index); }
+            None => {}
+        }
+    } else {
+        json_remove(&parent, jed_last(path));
+    }
+    return true;
+}
+
+// Makes a copy of the part at a path next to it (after it in a list; under a new name, "<name>_copy", in an object). Gives the path of the copy ("" if there is none).
+pub fn jed_duplicate(ed: &mut JsonEditor, path: String) -> String {
+    if path.length() == 0 || !jed_exists(&ed.doc, path) { return ""; }
+    let original = jed_get(&ed.doc, path);
+    let parent = jed_get(&ed.doc, jed_parent_path(path));
+    if jed_kind(&parent) == 3 {
+        match str_parse_int(jed_last(path)) {
+            Some { value: index } => {
+                ed.record();
+                json_insert_at(&parent, index + 1, json_copy(&original));
+                return jed_join(jed_parent_path(path), "{index + 1}");
+            }
+            None => { return ""; }
+        }
+    }
+    var name = jed_last(path) + "_copy";
+    var n = 2;
+    while json_has(&parent, name) {
+        name = jed_last(path) + "_copy{n}";
+        n = n + 1;
+    }
+    ed.record();
+    json_set(&parent, name, json_copy(&original));
+    return jed_join(jed_parent_path(path), name);
+}
+
+// Moves the part at a path one place up or down (-1, 1) among its neighbours. Gives the new path ("" when it cannot move).
+pub fn jed_move(ed: &mut JsonEditor, path: String, delta: Int) -> String {
+    if path.length() == 0 || !jed_exists(&ed.doc, path) { return ""; }
+    let parent = jed_get(&ed.doc, jed_parent_path(path));
+    if jed_kind(&parent) == 3 {
+        match str_parse_int(jed_last(path)) {
+            Some { value: index } => {
+                if index + delta < 0 || index + delta >= json_len(&parent) { return ""; }
+                ed.record();
+                let moved = json_move_item(&parent, index, delta);
+                return jed_join(jed_parent_path(path), "{index + delta}");
+            }
+            None => { return ""; }
+        }
+    }
+    let keys = json_keys(&parent);
+    var at = -1;
+    var k = 0;
+    while k < keys.length() {
+        if keys.get(k) == jed_last(path) { at = k; }
+        k = k + 1;
+    }
+    if at < 0 || at + delta < 0 || at + delta >= keys.length() { return ""; }
+    ed.record();
+    let moved_key = json_move_key(&parent, jed_last(path), delta);
+    return path;
+}
+
+// Gives the key at a path another name (the same place in the object). Gives the new path ("" when it cannot: the name is taken, empty, or the part is in a list).
+pub fn jed_rename(ed: &mut JsonEditor, path: String, new_name: String) -> String {
+    if path.length() == 0 || !jed_exists(&ed.doc, path) { return ""; }
+    let parent = jed_get(&ed.doc, jed_parent_path(path));
+    if jed_kind(&parent) != 4 || new_name.length() == 0 || json_has(&parent, new_name) { return ""; }
+    ed.record();
+    if json_rename_key(&parent, jed_last(path), new_name) { return jed_join(jed_parent_path(path), new_name); }
+    return "";
+}
+
+fn jed_round(v: Float) -> Float {
+    let scaled = v * 10000.0f;
+    var r = scaled;
+    if r >= 0.0f { r = ((scaled + 0.5f) as Long) as Float; } else { r = ((scaled - 0.5f) as Long) as Float; }
+    return r / 10000.0f;
+}
+
+// A short text for a part, to show in the tree: "7 items", "5 settings", the number, the text in quotes (cut short).
+fn jed_summary(j: &Json) -> String {
+    let k = jed_kind(j);
+    if k == 3 { return "{json_len(j)} items"; }
+    if k == 4 { return "{json_len(j)} settings"; }
+    if k == 5 { return "nothing"; }
+    var text = json_to_string(j);
+    if text.length() > 26 { text = text.substring(0, 24) + "..."; }
+    return text;
+}
+
+// What to call an item of a list in the tree: its number and, when it is an object with a name, title or the like, that.
+fn jed_item_label(index: Int, item: &Json) -> String {
+    if jed_kind(item) == 4 {
+        let hints = ["title", "name", "makes", "stat", "id", "kind"];
+        var h = 0;
+        while h < 6 {
+            if json_has(item, hints[h]) {
+                let v = json_get_or_null(item, hints[h]);
+                if jed_kind(&v) == 1 { return "[{index}] {json_as_string(&v, "")}"; }
+            }
+            h = h + 1;
+        }
+    }
+    return "[{index}]";
+}
+
+// "! " in front of a value that breaks its hint, nothing otherwise.
+fn jed_flag(ed: &JsonEditor, path: String, item: &Json) -> String {
+    if schema_violation(&ed.schema, path, item).length() > 0 { return "! "; }
+    return "";
+}
+
+// The paths of the parts shown in the tree, in order, and how far in each is: the children of every open container.
+fn jed_rows(node: &Json, path: String, depth: Int, ed: &JsonEditor, paths: &mut Vec<String>, depths: &mut Vec<Int>, labels: &mut Vec<String>) {
+    let kind = jed_kind(node);
+    if kind == 3 {
+        var i = 0;
+        while i < json_len(node) {
+            match json_at(node, i) {
+                Some { value: item } => {
+                    let child = jed_join(path, "{i}");
+                    paths.push(child);
+                    depths.push(depth);
+                    if jed_kind(&item) >= 3 && jed_kind(&item) <= 4 { labels.push("{jed_item_label(i, &item)}   {jed_summary(&item)}"); } else { labels.push("{jed_flag(ed, child, &item)}[{i}]: {jed_summary(&item)}"); }
+                    if ed.is_open(child) { jed_rows(&item, child, depth + 1, ed, paths, depths, labels); }
+                }
+                None => {}
+            }
+            i = i + 1;
+        }
+    } else if kind == 4 {
+        let keys = json_keys(node);
+        var k = 0;
+        while k < keys.length() {
+            let item = json_get_or_null(node, keys.get(k));
+            let child = jed_join(path, keys.get(k));
+            paths.push(child);
+            depths.push(depth);
+            if jed_kind(&item) >= 3 && jed_kind(&item) <= 4 { labels.push("{keys.get(k)}   {jed_summary(&item)}"); } else { labels.push("{jed_flag(ed, child, &item)}{keys.get(k)}: {jed_summary(&item)}"); }
+            if ed.is_open(child) { jed_rows(&item, child, depth + 1, ed, paths, depths, labels); }
+            k = k + 1;
+        }
+    }
+}
+
+// The two panels: the tree (`tree_h` tall) and the editor of the selected part (`value_h` tall, under it). Gives whether the document was changed this frame.
+pub fn json_editor_panels(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float, value_h: Float, ed: &mut JsonEditor) -> Bool {
+    var changed = false;
+    ui.begin_panel("Rules", x, y, w, tree_h);
+    ui.row(2);
+    if ui.button("undo") { if ed.undo() { changed = true; } }
+    if ui.button("redo") { if ed.redo() { changed = true; } }
+    var paths = Vec<String> { data: [], len: 0 };
+    var depths = Vec<Int> { data: [], len: 0 };
+    var labels = Vec<String> { data: [], len: 0 };
+    jed_rows(&ed.doc, "", 0, ed, &mut paths, &mut depths, &mut labels);
+    var r = 0;
+    while r < paths.length() && r < 500 {
+        let path = paths.get(r);
+        let node = jed_get(&ed.doc, path);
+        let container = jed_kind(&node) >= 3 && jed_kind(&node) <= 4;
+        let row = ui.tree_row(labels.get(r), depths.get(r), container, ed.is_open(path), path == ed.selected);
+        if row.toggled { ed.toggle(path); }
+        if row.clicked { ed.selected = path; if container { ed.open_path(path); } }
+        r = r + 1;
+    }
+    ui.end_panel();
+
+    ui.begin_panel("Part", x, y + tree_h + 10.0f, w, value_h);
+    let sel = ed.selected;
+    if sel.length() > 0 && !jed_exists(&ed.doc, sel) {
+        ed.selected = "";
+    }
+    if ed.selected.length() == 0 {
+        ui.label("nothing selected");
+        ui.label("click a part in the tree");
+    } else {
+        let node = jed_get(&ed.doc, sel);
+        let kind = jed_kind(&node);
+        ui.label_colored(sel, 3);
+        let hint_at = ed.schema.find(sel);
+        var hint_kind = -1;
+        if hint_at >= 0 {
+            hint_kind = ed.schema.hints.get(hint_at).kind;
+            if ed.schema.hints.get(hint_at).note.length() > 0 { ui.text_wrapped(ed.schema.hints.get(hint_at).note); }
+        }
+        let broken = schema_violation(&ed.schema, sel, &node);
+        if broken.length() > 0 { ui.label_colored("! {broken}", 5); }
+        if kind == 0 {
+            let before = json_as_double(&node, 0.0) as Float;
+            var after = before;
+            if hint_kind == 2 {
+                // a slider between the limits
+                let lo = ed.schema.hints.get(hint_at).min;
+                let hi = ed.schema.hints.get(hint_at).max;
+                var shown = before;
+                if shown < lo { shown = lo; }
+                if shown > hi { shown = hi; }
+                after = ui.slider("number", shown, lo, hi);
+                if ed.schema.hints.get(hint_at).whole { after = ((after + 0.5f) as Int) as Float; }
+                if after == shown { after = before; }
+            } else {
+                var speed = 0.01f;
+                if before >= 10.0f || before <= -10.0f { speed = 0.1f; }
+                if before >= 1000.0f || before <= -1000.0f { speed = 1.0f; }
+                after = ui.drag_value("number", before, speed);
+            }
+            after = jed_round(after);
+            if after != before { if jed_set(ed, sel, json_num(after as Double)) { changed = true; } }
+        } else if kind == 1 {
+            let before = json_as_string(&node, "");
+            var after = before;
+            if hint_kind == 1 {
+                // one of the words
+                let words = ed.schema.hints.get(hint_at).choices;
+                let now_at = words.index_of(before);
+                let picked = ui.dropdown("choose", &words, now_at);
+                if picked != now_at && picked >= 0 && picked < words.length() { after = words.get(picked); }
+            } else if before.length() > 44 || str_index_of_from(before, "\n", 0) >= 0 {
+                after = ui.text_area("text", before, 90.0f);
+            } else {
+                after = ui.text_field("text", before);
+            }
+            if after != before { if jed_set(ed, sel, json_str(after)) { changed = true; } }
+        } else if kind == 2 {
+            let before = json_as_bool(&node, false);
+            let after = ui.checkbox("true", before);
+            if after != before { if jed_set(ed, sel, json_bool(after)) { changed = true; } }
+        } else if kind == 3 || kind == 4 {
+            // the settings an object may have that it does not, and a new item ready made for a list
+            if hint_kind == 5 || hint_kind == 6 {
+                if hint_kind == 5 {
+                    var missing = Vec<String> { data: [], len: 0 };
+                    missing.push("(add a setting)");
+                    let allowed = ed.schema.hints.get(hint_at).keys;
+                    var a = 0;
+                    while a < allowed.length() {
+                        if !json_has(&node, allowed.get(a)) { missing.push(allowed.get(a)); }
+                        a = a + 1;
+                    }
+                    if missing.length() > 1 {
+                        let chosen = ui.dropdown("known settings", &missing, 0);
+                        if chosen > 0 {
+                            let made = jed_add(ed, sel, missing.get(chosen), schema_default(&ed.schema, jed_join(sel, missing.get(chosen))));
+                            if made.length() > 0 { ed.selected = made; changed = true; }
+                        }
+                    }
+                }
+                let item_text = ed.schema.hints.get(hint_at).item_default;
+                if item_text.length() > 0 && (hint_kind == 6 || kind == 3) {
+                    if ui.button("+ new item") {
+                        match json_parse(item_text) {
+                            Ok { value: fresh } => {
+                                let made = jed_add(ed, sel, "", fresh);
+                                if made.length() > 0 { ed.selected = made; changed = true; }
+                            }
+                            Err { error } => {}
+                        }
+                    }
+                }
+            }
+            if kind == 4 { ed.new_key = ui.text_field("new name", ed.new_key); }
+            ui.row(2);
+            if ui.button("+ number") { let made = jed_add(ed, sel, ed.new_key, json_num(0.0)); if made.length() > 0 { ed.selected = made; ed.new_key = ""; changed = true; } }
+            if ui.button("+ text") { let made = jed_add(ed, sel, ed.new_key, json_str("")); if made.length() > 0 { ed.selected = made; ed.new_key = ""; changed = true; } }
+            ui.row(2);
+            if ui.button("+ yes/no") { let made = jed_add(ed, sel, ed.new_key, json_bool(false)); if made.length() > 0 { ed.selected = made; ed.new_key = ""; changed = true; } }
+            if ui.button("+ list") { let made = jed_add(ed, sel, ed.new_key, json_array()); if made.length() > 0 { ed.selected = made; ed.new_key = ""; changed = true; } }
+            if ui.button("+ object") { let made = jed_add(ed, sel, ed.new_key, json_object()); if made.length() > 0 { ed.selected = made; ed.new_key = ""; changed = true; } }
+        }
+        if sel.length() > 0 {
+            ui.separator();
+            if jed_kind(&jed_get(&ed.doc, jed_parent_path(sel))) == 4 {
+                ed.new_name = ui.text_field("rename to", ed.new_name);
+                if ed.new_name.length() > 0 && ui.button("rename") {
+                    let moved = jed_rename(ed, sel, ed.new_name);
+                    if moved.length() > 0 { ed.selected = moved; ed.new_name = ""; changed = true; }
+                }
+            }
+            ui.row(4);
+            if ui.button("remove") { if jed_remove(ed, sel) { ed.selected = jed_parent_path(sel); changed = true; } }
+            if ui.button("copy") { let made = jed_duplicate(ed, sel); if made.length() > 0 { ed.selected = made; changed = true; } }
+            if ui.button("up") { let made = jed_move(ed, sel, -1); if made.length() > 0 { ed.selected = made; changed = true; } }
+            if ui.button("down") { let made = jed_move(ed, sel, 1); if made.length() > 0 { ed.selected = made; changed = true; } }
+        }
+    }
+    if ed.errors.length() > 0 {
+        ui.separator();
+        ui.label_colored("not saved: the rules have problems", 5);
+        var e = 0;
+        while e < ed.errors.length() && e < 4 {
+            ui.text_wrapped(ed.errors.get(e));
+            e = e + 1;
+        }
+    }
+    ui.end_panel();
+    // one step of undo for a whole drag or typed value
+    if !changed && !ui.down && !ui.has_focus() { ed.editing = false; }
+    return changed;
+}

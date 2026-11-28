@@ -1,0 +1,1986 @@
+// A UI toolkit -- `use ui;`. See stdlib/README.md. Depends on `text` (and so `graphics`).
+//
+// An immediate-mode toolkit: there are no widget objects to build and keep in sync. Every frame the program describes the interface by calling widget
+// functions in order, and each call lays itself out, reacts to the mouse and returns what happened (a click, the new value of a slider):
+//
+//     let ui = Ui::new(14, 800, 600);                                   // font size, window size
+//     var volume = 0.5f;
+//     ...every frame, after the 3D scene:
+//     ui.begin(mouse_x, mouse_y, mouse_down, wheel);                    // this frame's mouse state
+//     ui.begin_panel("Sound", 20.0f, 20.0f, 260.0f, 200.0f);
+//     ui.heading("Levels");
+//     volume = ui.slider("Music", volume, 0.0f, 1.0f);                  // returns the new value
+//     if ui.button("Mute") { volume = 0.0f; }                           // returns true on the frame it is clicked
+//     ui.end_panel();
+//     ui.end();                                                         // draws everything that was described
+//
+// Widgets go down the panel one after another; `row(n)` puts the next `n` side by side. `ui.wants_mouse()` says whether the mouse is over a panel, so the
+// game can ignore clicks and drags the UI is taking. Panels can be dragged by their title bar and scroll with the mouse wheel when their content is
+// taller than they are.
+//
+// The look is paper and ink: warm cream paper, deep violet ink, purple and lavender as the accent, thick ink outlines, and shadows made of printed
+// halftone dots instead of blur. Press a button and it sinks into the page. Everything is drawn from the palette in `Ui::palette`, so changing those
+// colours (or the metrics next to them) re-skins every widget.
+//
+// Widgets: `label`, `heading`, `separator`, `spacer`, `button`, `button_primary`, `checkbox`, `slider`, `drag_value`, `text_field`, `progress`, `selectable`,
+// `tab`, `tooltip`, `image`.
+//
+// Typing: a text field, or a number (click a `drag_value` without dragging it), takes the keyboard when clicked. The program tells the toolkit what was typed
+// each frame with `set_keys` (the text from `Input::take_typed`, and which editing keys were pressed or repeated). While a field is being edited the toolkit
+// keeps the text in its own buffer and the widget hands back the OLD value; it hands back the new one only when the edit is finished with Enter or a click
+// elsewhere, so a whole edit is one change. Escape throws it away. `has_focus()` says whether a field is being edited, so the program can leave its own
+// keyboard shortcuts alone. Positions are window pixels from the top left. The window size can change with `set_screen`.
+
+extern class UiChar = "java.lang.Character" {
+    static fn toString(codePoint: Int) -> String;
+}
+
+extern class GL11Ui = "org.lwjgl.opengl.GL11" {
+    static GL_BLEND: Int;
+    static GL_SRC_ALPHA: Int;
+    static GL_ONE_MINUS_SRC_ALPHA: Int;
+    static GL_DEPTH_TEST: Int;
+    static fn glEnable(cap: Int) -> Unit;
+    static fn glDisable(cap: Int) -> Unit;
+    static fn glBlendFunc(sfactor: Int, dfactor: Int) -> Unit;
+    static fn glScissor(x: Int, y: Int, width: Int, height: Int) -> Unit;
+}
+
+// Palette indices (colours in `Ui.pal`, four numbers each: red, green, blue, alpha).
+// 0 paper, 1 paper (dimmer, for grooves and title text backgrounds), 2 ink, 3 purple, 4 lavender, 5 tomato, 6 mustard, 7 clear, 8 faint ink, 9 sage green
+pub fn ui_paper() -> Int { return 0; }
+pub fn ui_paper_dim() -> Int { return 1; }
+pub fn ui_ink() -> Int { return 2; }
+pub fn ui_purple() -> Int { return 3; }
+pub fn ui_lavender() -> Int { return 4; }
+pub fn ui_tomato() -> Int { return 5; }
+pub fn ui_mustard() -> Int { return 6; }
+pub fn ui_clear() -> Int { return 7; }
+
+pub struct Ui {
+    text: TextRenderer,
+    shader: Shader,
+    vao: Int,
+    vbo: Int,
+    quad: JFloatBufferGfx,
+    // for `image`: textured rectangles
+    img_shader: Shader,
+    img_vao: Int,
+    img_vbo: Int,
+    img_buf: JFloatBufferGfx,
+    // the window in pixels
+    screen_w: Float,
+    screen_h: Float,
+    // how many pixels one unit of layout is (1.0 normally; 2.0 doubles everything), the text size it was made for, and the window in layout units. Every position and
+    // size the widgets and the program use is in layout units; only the drawing turns them into pixels.
+    scale: Float,
+    base_font: Int,
+    vw: Float,
+    vh: Float,
+    pal: [Float],
+    // metrics
+    radius: Float,
+    border: Float,
+    shadow: Float,
+    // true: no halftone shadows anywhere (a flat look); the boxes are drawn without them
+    flat: Bool,
+    pad: Float,
+    gap: Float,
+    // mouse, this frame and last
+    mx: Float,
+    my: Float,
+    dx: Float,
+    dy: Float,
+    down: Bool,
+    pressed: Bool,
+    wheel: Float,
+    // which widget the mouse is over / holding, and which panel is on top under the mouse (found last frame)
+    hot: Int,
+    active: Int,
+    next_id: Int,
+    mouse_owner: Int,
+    over_panel: Int,
+    // the panel being laid out
+    panel: Int,
+    panel_count: Int,
+    panel_x: Float,
+    panel_y: Float,
+    panel_w: Float,
+    panel_h: Float,
+    content_x: Float,
+    content_w: Float,
+    content_top: Float,
+    cx: Float,
+    cy: Float,
+    // per panel: where it was dragged to, how far it is scrolled, how tall its content was
+    panel_ox: Vec<Float>,
+    panel_oy: Vec<Float>,
+    panel_scroll: Vec<Float>,
+    panel_content: Vec<Float>,
+    // a row of widgets side by side
+    row_cols: Int,
+    row_col: Int,
+    // the rectangle the last `next_rect` gave out
+    rx: Float,
+    ry: Float,
+    rw: Float,
+    // what was drawn: 20 numbers per command (see `push_box` and `push_text`), and the strings of the text commands
+    cmds: Vec<Float>,
+    texts: Vec<String>,
+    // text a tooltip wants drawn on top of everything this frame
+    tip: String,
+    tip_x: Float,
+    tip_y: Float,
+    // text editing: which field has the keyboard ("panel:label", or "" for none), the text being edited and the cursor in it, and the field that was clicked
+    // while another was being edited (it gets the keyboard at the end of the frame, after the first one has handed in its edit)
+    focus_key: String,
+    focus_next: String,
+    focus_next_text: String,
+    focus_next_numeric: Bool,
+    numeric: Bool,
+    // a number just taken for editing is all selected: the first thing typed replaces it
+    fresh: Bool,
+    edit: String,
+    cursor: Int,
+    blink: Int,
+    num_moved: Float,
+    // the keys of this frame
+    k_typed: String,
+    k_back: Bool,
+    k_del: Bool,
+    k_left: Bool,
+    k_right: Bool,
+    k_home: Bool,
+    k_end: Bool,
+    k_enter: Bool,
+    k_esc: Bool,
+    // the open drop-down ("panel:label", or "" for none), and a drag from an item grid: which grid ("" for none), which slot, and the text that follows the cursor
+    open_key: String,
+    drag_key: String,
+    drag_slot: Int,
+    drag_label: String,
+    // what the last `end` drew and what it left out because it lay outside the clip rectangle of its panel (a long list that scrolls)
+    drawn: Int,
+    culled: Int,
+    // keyboard and controller navigation (see `set_nav`): whether it is on, which widget has the purple ring (a widget number, they run 1, 2, 3... in the order the
+    // widgets are called, so they hold still while the layout does), where every widget was last frame (6 numbers each: number, left, top, width, height, and 1.0 for a
+    // widget that left and right change, like a slider), the same being collected this frame, and what the player did this frame
+    nav_on: Bool,
+    nav_focus: Int,
+    nav_rects: Vec<Float>,
+    nav_next: Vec<Float>,
+    nav_kind: Float,
+    nav_go: Bool,
+    nav_adjust: Float,
+    nav_reveal: Bool,
+    // the second button of navigation (`set_nav_alt`: it picks up the item in an item grid slot and puts it down in another), and what is being carried: which grid, which
+    // slot, and its name
+    nav_alt: Bool,
+    carry_key: String,
+    carry_slot: Int,
+    carry_label: String,
+    ring: Bool,
+    ring_x: Float,
+    ring_y: Float,
+    ring_w: Float,
+    ring_h: Float,
+    ring_panel: Int,
+    reveal_dy: Float,
+    // multi-line editing (`text_area`): whether the text being edited has several lines (Enter makes a new line, up and down move between them), the up and down keys of this
+    // frame, and the first line shown
+    multi: Bool,
+    focus_next_multi: Bool,
+    k_up: Bool,
+    k_down: Bool,
+    area_scroll: Int,
+    // the right mouse button, this frame and last
+    right_down: Bool,
+    right_pressed: Bool,
+    // the open pop-up (a menu or a dialog: "" for none) and where the mouse was when it was opened; `modal_panel` is the pop-up that blocks everything under it this frame
+    popup_key: String,
+    popup_x: Float,
+    popup_y: Float,
+    modal_panel: Int,
+    // how long the widget under the mouse has been under it, in frames (tool tips wait for it), and the time of the last frame in seconds (set by the program: `dt`)
+    hover_id: Int,
+    hover_frames: Int,
+    dt: Float,
+    // values that follow their target smoothly (`animate`)
+    anim_keys: Vec<String>,
+    anim_vals: Vec<Float>,
+    // the last number given back by `drag_value` was typed rather than dragged (this frame)
+    typed_commit: Bool,
+}
+
+// What a step grid (`Ui::step_grid`) reports: the step that was clicked and the row it now has (-1 for a rest), or -1 and -1 when nothing was clicked.
+pub struct StepEvent {
+    step: Int,
+    row: Int,
+}
+
+// A rectangle in the window that a game draws something into itself (`Ui::preview_slot`): its place in window pixels (zero wide when it is out of sight), how far the
+// mouse dragged inside it this frame (layout units) and how far the wheel turned there.
+pub struct PreviewSlot {
+    x: Float,
+    y: Float,
+    w: Float,
+    h: Float,
+    drag_x: Float,
+    drag_y: Float,
+    wheel: Float,
+}
+
+// What a tree row (`Ui::tree_row`) reports: the row was clicked, its arrow was clicked (open or close it), or it was right-clicked (a place for a menu).
+pub struct TreeEvent {
+    clicked: Bool,
+    toggled: Bool,
+    right_clicked: Bool,
+}
+
+// The rows of a long list that show (`Ui::list_begin`): draw rows `first` to `last` (and nothing for the rest), then give it back to `Ui::list_end`.
+pub struct ListRange {
+    first: Int,
+    last: Int,
+    count: Int,
+    row_h: Float,
+    ids: Int,
+}
+
+// A place on the screen in layout units (`Ui::anchored`).
+pub struct UiPos {
+    x: Float,
+    y: Float,
+}
+
+// What happened in an item grid this frame (`Ui::item_grid`): the slot that was clicked, or the slot something was dragged from and the slot it was dropped on (-1
+// for nothing), and the name of the grid it was dragged from (a drop onto another grid reports the grid it came from).
+pub struct GridEvent {
+    clicked: Int,
+    from: Int,
+    to: Int,
+    from_grid: String,
+}
+
+impl Ui {
+    // A UI for a window `screen_w` by `screen_h` pixels, with text about `font_px` pixels tall.
+    static fn new(font_px: Int, screen_w: Int, screen_h: Int) -> Ui {
+        let vertex_src = "#version 330 core\nlayout (location = 0) in vec2 aPos;\nuniform vec2 uScreen;\nout vec2 vPos;\nvoid main() \{\n    vPos = aPos;\n    gl_Position = vec4(aPos.x / uScreen.x * 2.0 - 1.0, 1.0 - aPos.y / uScreen.y * 2.0, 0.0, 1.0);\n\}\n";
+        let fragment_src = "#version 330 core\nin vec2 vPos;\nout vec4 FragColor;\nuniform vec4 uRect;\nuniform vec4 uParams;\nuniform vec4 uFill;\nuniform vec4 uLine;\nfloat boxDist(vec2 p, vec2 b, float r) \{\n    vec2 q = abs(p) - b + r;\n    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n\}\nvoid main() \{\n    vec2 hs = uRect.zw * 0.5;\n    vec2 p = vPos - (uRect.xy + hs);\n    float d = boxDist(p, hs, uParams.x);\n    float cover = clamp(0.5 - d, 0.0, 1.0);\n    float inner = clamp(0.5 - (d + uParams.y), 0.0, 1.0);\n    vec4 col = mix(uLine, uFill, inner);\n    float g = fract(sin(dot(floor(vPos), vec2(12.9898, 78.233))) * 43758.5453);\n    col.rgb += (g - 0.5) * uParams.w;\n    float a = col.a * cover;\n    if (uParams.z > 0.5) \{\n        vec2 c = fract(vPos / 5.0) - 0.5;\n        a *= 1.0 - smoothstep(0.2, 0.34, length(c));\n    \}\n    FragColor = vec4(col.rgb, a);\n\}\n";
+        let shader = Shader::compile(vertex_src, fragment_src);
+        let img_shader = Shader::compile("#version 330 core\nlayout (location = 0) in vec2 aPos;\nlayout (location = 1) in vec2 aUV;\nuniform vec2 uScreen;\nout vec2 vUV;\nvoid main() \{\n    vUV = aUV;\n    gl_Position = vec4(aPos.x / uScreen.x * 2.0 - 1.0, 1.0 - aPos.y / uScreen.y * 2.0, 0.0, 1.0);\n\}\n", "#version 330 core\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTex;\nvoid main() \{\n    FragColor = texture(uTex, vUV);\n\}\n");
+        img_shader.use_program();
+        img_shader.set_int("uTex", 0);
+        let img_vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(img_vao);
+        let img_vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, img_vbo);
+        GL20::glVertexAttribPointer(0, 2, GL11::GL_FLOAT, false, 16, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        GL20::glVertexAttribPointer(1, 2, GL11::GL_FLOAT, false, 16, 8 as Long);
+        GL20::glEnableVertexAttribArray(1);
+        let vao = GL30::glGenVertexArrays();
+        GL30::glBindVertexArray(vao);
+        let vbo = GL15::glGenBuffers();
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
+        GL20::glVertexAttribPointer(0, 2, GL11::GL_FLOAT, false, 8, 0 as Long);
+        GL20::glEnableVertexAttribArray(0);
+        // red, green, blue, alpha of each palette entry
+        let pal = [
+            0.965f, 0.945f, 0.890f, 1.0f,     // 0 paper: warm cream
+            0.918f, 0.890f, 0.816f, 1.0f,     // 1 paper, dimmer
+            0.153f, 0.114f, 0.204f, 1.0f,     // 2 ink: deep violet black
+            0.486f, 0.337f, 0.753f, 1.0f,     // 3 purple
+            0.835f, 0.773f, 0.949f, 1.0f,     // 4 lavender
+            0.886f, 0.337f, 0.267f, 1.0f,     // 5 tomato
+            0.957f, 0.753f, 0.231f, 1.0f,     // 6 mustard
+            0.0f, 0.0f, 0.0f, 0.0f,           // 7 clear
+            0.153f, 0.114f, 0.204f, 0.14f,    // 8 faint ink (grid lines, guides)
+            0.545f, 0.725f, 0.592f, 1.0f,     // 9 sage green
+        ];
+        return Ui {
+            text: TextRenderer::new(font_px, screen_w, screen_h), shader: shader, vao: vao, vbo: vbo, quad: BufferUtilsGfx::createFloatBuffer(12),
+            img_shader: img_shader, img_vao: img_vao, img_vbo: img_vbo, img_buf: BufferUtilsGfx::createFloatBuffer(24),
+            screen_w: screen_w as Float, screen_h: screen_h as Float, scale: 1.0f, base_font: font_px, vw: screen_w as Float, vh: screen_h as Float, pal: pal,
+            radius: 8.0f, border: 2.0f, shadow: 5.0f, flat: false, pad: 10.0f, gap: 7.0f,
+            mx: 0.0f, my: 0.0f, dx: 0.0f, dy: 0.0f, down: false, pressed: false, wheel: 0.0f,
+            hot: 0, active: 0, next_id: 1, mouse_owner: -1, over_panel: -1,
+            panel: -1, panel_count: 0, panel_x: 0.0f, panel_y: 0.0f, panel_w: 0.0f, panel_h: 0.0f,
+            content_x: 0.0f, content_w: 0.0f, content_top: 0.0f, cx: 0.0f, cy: 0.0f,
+            panel_ox: Vec<Float> { data: [], len: 0 }, panel_oy: Vec<Float> { data: [], len: 0 },
+            panel_scroll: Vec<Float> { data: [], len: 0 }, panel_content: Vec<Float> { data: [], len: 0 },
+            row_cols: 0, row_col: 0, rx: 0.0f, ry: 0.0f, rw: 0.0f,
+            cmds: Vec<Float> { data: [], len: 0 }, texts: Vec<String> { data: [], len: 0 },
+            tip: "", tip_x: 0.0f, tip_y: 0.0f,
+            focus_key: "", focus_next: "", focus_next_text: "", focus_next_numeric: false, numeric: false, fresh: false, edit: "", cursor: 0, blink: 0, num_moved: 0.0f,
+            k_typed: "", k_back: false, k_del: false, k_left: false, k_right: false, k_home: false, k_end: false, k_enter: false, k_esc: false,
+            open_key: "", drag_key: "", drag_slot: -1, drag_label: "", drawn: 0, culled: 0,
+            nav_on: false, nav_focus: 0, nav_rects: Vec<Float> { data: [], len: 0 }, nav_next: Vec<Float> { data: [], len: 0 }, nav_kind: 0.0f, nav_go: false, nav_adjust: 0.0f,
+            nav_reveal: false, nav_alt: false, carry_key: "", carry_slot: -1, carry_label: "", ring: false, ring_x: 0.0f, ring_y: 0.0f, ring_w: 0.0f, ring_h: 0.0f, ring_panel: -1, reveal_dy: 0.0f,
+            multi: false, focus_next_multi: false, k_up: false, k_down: false, area_scroll: 0, right_down: false, right_pressed: false,
+            popup_key: "", popup_x: 0.0f, popup_y: 0.0f, modal_panel: -1, hover_id: 0, hover_frames: 0, dt: 0.016f,
+            anim_keys: Vec<String> { data: [], len: 0 }, anim_vals: Vec<Float> { data: [], len: 0 }, typed_commit: false,
+        };
+    }
+
+    fn set_screen(&mut self, screen_w: Int, screen_h: Int) {
+        self.screen_w = screen_w as Float;
+        self.screen_h = screen_h as Float;
+        self.vw = self.screen_w / self.scale;
+        self.vh = self.screen_h / self.scale;
+        self.text.set_screen(screen_w, screen_h);
+    }
+
+    // Makes everything `s` times as big (1.0 is normal; kept between 0.5 and 4). The text is drawn again from a letter picture of the right size, so it stays sharp;
+    // the window is now `vw` by `vh` layout units. Cheap when the scale did not change.
+    fn set_scale(&mut self, s: Float) {
+        var v = s;
+        if v < 0.5f { v = 0.5f; }
+        if v > 4.0f { v = 4.0f; }
+        if v - self.scale < 0.001f && self.scale - v < 0.001f { return; }
+        self.scale = v;
+        var px = (self.base_font as Float * v + 0.5f) as Int;
+        if px < 6 { px = 6; }
+        self.text = TextRenderer::new(px, self.screen_w as Int, self.screen_h as Int);
+        self.vw = self.screen_w / v;
+        self.vh = self.screen_h / v;
+    }
+
+    // How wide `s` is at text size `size` (1.0 normal), in layout units, and how tall `lines` lines are.
+    fn tw(&self, s: String, size: Float) -> Float {
+        return self.text.width(s, size) / self.scale;
+    }
+
+    fn th(&self, lines: Int, size: Float) -> Float {
+        return self.text.height(lines, size) / self.scale;
+    }
+
+    // True while the mouse is over one of the panels: the game should leave clicks and drags alone then.
+    fn wants_mouse(&self) -> Bool {
+        return self.over_panel >= 0 || self.active != 0;
+    }
+
+    // ---- the frame ----
+
+    // Starts a frame: where the mouse is (window pixels), whether its left button is down, and how far the wheel turned (positive: up).
+    fn begin(&mut self, mouse_x: Float, mouse_y: Float, mouse_down: Bool, wheel: Float) {
+        let lx = mouse_x / self.scale;
+        let ly = mouse_y / self.scale;
+        self.dx = lx - self.mx;
+        self.dy = ly - self.my;
+        self.mx = lx;
+        self.my = ly;
+        if self.nav_on && abs_ui(self.dx) + abs_ui(self.dy) > 3.0f { self.nav_on = false; }
+        self.nav_rects.clear();
+        var q = 0;
+        while q < self.nav_next.length() {
+            self.nav_rects.push(self.nav_next.get(q));
+            q = q + 1;
+        }
+        self.nav_next.clear();
+        self.nav_go = false;
+        self.nav_adjust = 0.0f;
+        self.nav_alt = false;
+        self.right_pressed = false;
+        self.k_up = false;
+        self.k_down = false;
+        self.modal_panel = -1;
+        self.typed_commit = false;
+        if !self.nav_on { self.carry_key = ""; }
+        self.ring = false;
+        self.reveal_dy = 0.0f;
+        self.pressed = mouse_down && !self.down;
+        self.down = mouse_down;
+        self.wheel = wheel;
+        self.hot = 0;
+        self.next_id = 1;
+        self.panel = -1;
+        self.panel_count = 0;
+        self.over_panel = -1;
+        self.row_cols = 0;
+        self.row_col = 0;
+        self.cmds.clear();
+        self.texts.clear();
+        self.tip = "";
+        self.blink = self.blink + 1;
+        self.k_typed = "";
+        self.k_back = false; self.k_del = false; self.k_left = false; self.k_right = false;
+        self.k_home = false; self.k_end = false; self.k_enter = false; self.k_esc = false;
+    }
+
+    // Tells the toolkit what the keyboard did this frame (after `begin`): the characters typed, and which editing keys were pressed (or are repeating).
+    fn set_keys(&mut self, typed: String, backspace: Bool, delete: Bool, left: Bool, right: Bool, home: Bool, end: Bool, enter: Bool, escape: Bool) {
+        self.k_typed = typed;
+        self.k_back = backspace;
+        self.k_del = delete;
+        self.k_left = left;
+        self.k_right = right;
+        self.k_home = home;
+        self.k_end = end;
+        self.k_enter = enter;
+        self.k_esc = escape;
+    }
+
+    // The up and down keys of this frame (after `begin`), for moving between the lines of a text area.
+    fn set_keys_vertical(&mut self, up: Bool, down: Bool) {
+        self.k_up = up;
+        self.k_down = down;
+    }
+
+    // The right mouse button this frame (after `begin`): a press makes `right_pressed` true for one frame (tree rows tell the game as `right_clicked`).
+    fn set_mouse_right(&mut self, down: Bool) {
+        self.right_pressed = down && !self.right_down;
+        self.right_down = down;
+    }
+
+    // Where the line holding character `i` of the text being edited starts and ends.
+    fn line_start(&self, i: Int) -> Int {
+        var at = i;
+        while at > 0 && self.edit.codePointAt(at - 1) != 10 { at = at - 1; }
+        return at;
+    }
+
+    fn line_end(&self, i: Int) -> Int {
+        var at = i;
+        while at < self.edit.length() && self.edit.codePointAt(at) != 10 { at = at + 1; }
+        return at;
+    }
+
+    // True while a text field is being edited: the program's own keys (shortcuts, tools) should wait.
+    fn has_focus(&self) -> Bool {
+        return self.focus_key.length() > 0;
+    }
+
+    // One frame of editing the buffer: the typed characters go in at the cursor, then the editing keys. Returns 0 to carry on, 1 when Enter finished the
+    // edit, 2 when Escape cancelled it.
+    fn edit_step(&mut self) -> Int {
+        if self.fresh {
+            if self.k_typed.length() > 0 || self.k_back || self.k_del {
+                self.edit = "";
+                self.cursor = 0;
+                self.fresh = false;
+            }
+            if self.k_left || self.k_right || self.k_home || self.k_end { self.fresh = false; }
+        }
+        var i = 0;
+        while i < self.k_typed.length() {
+            let c = self.k_typed.codePointAt(i);
+            var ok = c >= 32 && c != 127;
+            if self.numeric && !((c >= 48 && c <= 57) || c == 46 || c == 45) { ok = false; }
+            if ok {
+                self.edit = self.edit.substring(0, self.cursor) + UiChar::toString(c) + self.edit.substring(self.cursor, self.edit.length());
+                self.cursor = self.cursor + 1;
+                self.blink = 0;
+            }
+            i = i + 1;
+        }
+        if self.k_back && self.cursor > 0 {
+            self.edit = self.edit.substring(0, self.cursor - 1) + self.edit.substring(self.cursor, self.edit.length());
+            self.cursor = self.cursor - 1;
+            self.blink = 0;
+        }
+        if self.k_del && self.cursor < self.edit.length() {
+            self.edit = self.edit.substring(0, self.cursor) + self.edit.substring(self.cursor + 1, self.edit.length());
+            self.blink = 0;
+        }
+        if self.k_left && self.cursor > 0 { self.cursor = self.cursor - 1; self.blink = 0; }
+        if self.k_right && self.cursor < self.edit.length() { self.cursor = self.cursor + 1; self.blink = 0; }
+        if self.multi {
+            if self.k_home { self.cursor = self.line_start(self.cursor); self.blink = 0; }
+            if self.k_end { self.cursor = self.line_end(self.cursor); self.blink = 0; }
+            if self.k_up || self.k_down {
+                let start = self.line_start(self.cursor);
+                let col = self.cursor - start;
+                if self.k_up && start > 0 {
+                    let prev = self.line_start(start - 1);
+                    var len = start - 1 - prev;
+                    if col < len { len = col; }
+                    self.cursor = prev + len;
+                } else if self.k_down {
+                    let end = self.line_end(self.cursor);
+                    if end < self.edit.length() {
+                        let next = end + 1;
+                        var len = self.line_end(next) - next;
+                        if col < len { len = col; }
+                        self.cursor = next + len;
+                    }
+                }
+                self.blink = 0;
+            }
+            if self.k_enter {
+                self.edit = self.edit.substring(0, self.cursor) + "\n" + self.edit.substring(self.cursor, self.edit.length());
+                self.cursor = self.cursor + 1;
+                self.blink = 0;
+            }
+            if self.k_esc { return 2; }
+            return 0;
+        }
+        if self.k_home { self.cursor = 0; self.blink = 0; }
+        if self.k_end { self.cursor = self.edit.length(); self.blink = 0; }
+        if self.k_enter { return 1; }
+        if self.k_esc { return 2; }
+        return 0;
+    }
+
+    // Draws the text of a field being edited (the end of it if it is too long to show) and the blinking cursor; `x`, `y`, `w`, `h` are the field.
+    fn draw_editing(&mut self, x: Float, y: Float, w: Float, h: Float) {
+        let cw = self.tw("M", 1.0f);
+        let room = ((w - 16.0f) / cw) as Int;
+        var first = 0;
+        if self.cursor > room { first = self.cursor - room; }
+        var last = first + room;
+        if last > self.edit.length() { last = self.edit.length(); }
+        let shown = self.edit.substring(first, last);
+        let ty = y + (h - self.th(1, 1.0f)) * 0.5f;
+        if self.fresh { self.push_box(x + 5.0f, ty - 1.0f, self.tw(shown, 1.0f) + 6.0f, self.th(1, 1.0f) + 2.0f, 3.0f, 0.0f, 4, -1, 0.0f); }
+        self.push_text(shown, x + 8.0f, ty, 1.0f, 2);
+        if !self.fresh && (self.blink / 30) % 2 == 0 {
+            self.push_box(x + 8.0f + cw * ((self.cursor - first) as Float), ty, 2.0f, self.th(1, 1.0f), 0.0f, 0.0f, 3, -1, 0.0f);
+        }
+    }
+
+    // Asks for the keyboard for the field `key` holding `text` (taken at the end of the frame, once any field being edited has handed in its edit).
+    fn want_focus(&mut self, key: String, text: String, numeric: Bool) {
+        self.focus_next_multi = false;
+        self.focus_next = key;
+        self.focus_next_text = text;
+        self.focus_next_numeric = numeric;
+    }
+
+    // Draws everything described since `begin`. Call it after the 3D scene (it turns depth testing off and back on).
+    fn end(&mut self) {
+        if self.focus_next.length() > 0 {
+            self.focus_key = self.focus_next;
+            self.edit = self.focus_next_text;
+            self.numeric = self.focus_next_numeric;
+            self.cursor = self.edit.length();
+            self.blink = 0;
+            self.fresh = self.numeric;
+            self.multi = self.focus_next_multi;
+            self.focus_next = "";
+        }
+        self.mouse_owner = self.over_panel;
+        if self.modal_panel >= 0 { self.mouse_owner = self.modal_panel; }
+        if self.hot != 0 && self.hot == self.hover_id { self.hover_frames = self.hover_frames + 1; } else { self.hover_id = self.hot; self.hover_frames = 0; }
+        if !self.down { self.active = 0; }
+        // a drag ends when the button is up (every grid has had its look at the drop by now); until then its label follows the cursor
+        if !self.down { self.drag_key = ""; }
+        if self.drag_key.length() > 0 {
+            self.tip = self.drag_label;
+            self.tip_x = self.mx;
+            self.tip_y = self.my;
+        }
+        if self.tip.length() > 0 {
+            let w = self.tw(self.tip, 1.0f) + 14.0f;
+            var x = self.tip_x + 14.0f;
+            var y = self.tip_y + 18.0f;
+            if x + w > self.vw { x = self.vw - w; }
+            self.push_box(x + 3.0f, y + 3.0f, w, 24.0f, 5.0f, 0.0f, 2, -1, 1.0f);
+            self.push_box(x, y, w, 24.0f, 5.0f, 2.0f, 6, 2, 0.0f);
+            self.push_text(self.tip, x + 7.0f, y + 4.0f, 1.0f, 2);
+        }
+        GL11Ui::glDisable(GL11Ui::GL_DEPTH_TEST);
+        var i = 0;
+        let count = self.cmds.length() / 20;
+        // a box or a piece of text that lies wholly outside the clip rectangle in force (the panel it is in) is not drawn: the graphics card would only throw it away, after
+        // several calls each. A panel with a long list in it draws what shows, however long the list is.
+        var clip_on = false;
+        var clip_x0 = 0.0f;
+        var clip_y0 = 0.0f;
+        var clip_x1 = 0.0f;
+        var clip_y1 = 0.0f;
+        var drawn = 0;
+        var culled = 0;
+        let cell_w = self.text.cell_w as Float;
+        let cell_h = self.text.cell_h as Float;
+        while i < count {
+            let b = i * 20;
+            let kind = self.cmds.get(b) as Int;
+            if kind == 0 {
+                // (a margin for the shadow and the border)
+                if clip_on && (self.cmds.get(b + 1) > clip_x1 + 12.0f || self.cmds.get(b + 1) + self.cmds.get(b + 3) < clip_x0 - 12.0f
+                    || self.cmds.get(b + 2) > clip_y1 + 12.0f || self.cmds.get(b + 2) + self.cmds.get(b + 4) < clip_y0 - 12.0f) {
+                    culled = culled + 1;
+                } else {
+                    self.draw_box(b);
+                    drawn = drawn + 1;
+                }
+            } else if kind == 1 {
+                let s = self.texts.get(self.cmds.get(b + 16) as Int);
+                let scale = self.cmds.get(b + 5);
+                // (text with new lines is always drawn: its height is not known here without counting)
+                if clip_on && s.indexOf("\n") < 0 && (self.cmds.get(b + 1) > clip_x1 + 4.0f || self.cmds.get(b + 1) + (s.length() as Float) * cell_w * scale + 4.0f < clip_x0
+                    || self.cmds.get(b + 2) > clip_y1 + 4.0f || self.cmds.get(b + 2) + cell_h * scale < clip_y0) {
+                    culled = culled + 1;
+                } else {
+                    self.text.draw(s, self.cmds.get(b + 1), self.cmds.get(b + 2), scale,
+                        self.cmds.get(b + 7), self.cmds.get(b + 8), self.cmds.get(b + 9), self.cmds.get(b + 10));
+                    drawn = drawn + 1;
+                }
+            } else if kind == 4 {
+                self.draw_image(b);
+            } else if kind == 2 {
+                clip_on = true;
+                clip_x0 = self.cmds.get(b + 1);
+                clip_y0 = self.cmds.get(b + 2);
+                clip_x1 = clip_x0 + self.cmds.get(b + 3);
+                clip_y1 = clip_y0 + self.cmds.get(b + 4);
+                GL11Ui::glEnable(3089);   // GL_SCISSOR_TEST
+                GL11Ui::glScissor(self.cmds.get(b + 1) as Int, (self.screen_h - self.cmds.get(b + 2) - self.cmds.get(b + 4)) as Int, self.cmds.get(b + 3) as Int, self.cmds.get(b + 4) as Int);
+            } else {
+                clip_on = false;
+                GL11Ui::glDisable(3089);
+            }
+            i = i + 1;
+        }
+        self.drawn = drawn;
+        self.culled = culled;
+        GL11Ui::glDisable(3089);
+        GL11Ui::glEnable(GL11Ui::GL_DEPTH_TEST);
+    }
+
+    // ---- drawing commands ----
+
+    fn color(&self, id: Int, channel: Int) -> Float {
+        return self.pal[id * 4 + channel];
+    }
+
+    // A box: its corner and size, corner radius, border width, fill and border colours (palette indices), and `pattern` 1.0 for a halftone dot fill (a shadow).
+    fn push_box(&mut self, x: Float, y: Float, w: Float, h: Float, radius: Float, border: Float, fill: Int, line: Int, pattern: Float) {
+        let k = self.scale;
+        self.cmds.push(0.0f); self.cmds.push(x * k); self.cmds.push(y * k); self.cmds.push(w * k); self.cmds.push(h * k);
+        self.cmds.push(radius * k); self.cmds.push(border * k);
+        self.cmds.push(self.color(fill, 0)); self.cmds.push(self.color(fill, 1)); self.cmds.push(self.color(fill, 2)); self.cmds.push(self.color(fill, 3));
+        var lc = line;
+        if lc < 0 { lc = 7; }
+        self.cmds.push(self.color(lc, 0)); self.cmds.push(self.color(lc, 1)); self.cmds.push(self.color(lc, 2)); self.cmds.push(self.color(lc, 3));
+        self.cmds.push(pattern);
+        var pad = 0;
+        while pad < 4 { self.cmds.push(0.0f); pad = pad + 1; }
+    }
+
+    fn push_text(&mut self, s: String, x: Float, y: Float, scale: Float, color: Int) {
+        self.cmds.push(1.0f); self.cmds.push(x * self.scale); self.cmds.push(y * self.scale); self.cmds.push(0.0f); self.cmds.push(0.0f);
+        self.cmds.push(scale); self.cmds.push(0.0f);
+        self.cmds.push(self.color(color, 0)); self.cmds.push(self.color(color, 1)); self.cmds.push(self.color(color, 2)); self.cmds.push(self.color(color, 3));
+        var pad = 0;
+        while pad < 5 { self.cmds.push(0.0f); pad = pad + 1; }
+        self.cmds.push(self.texts.length() as Float);
+        self.texts.push(s);
+        while pad < 8 { self.cmds.push(0.0f); pad = pad + 1; }
+    }
+
+    fn push_clip(&mut self, x: Float, y: Float, w: Float, h: Float) {
+        let k = self.scale;
+        self.cmds.push(2.0f); self.cmds.push(x * k); self.cmds.push(y * k); self.cmds.push(w * k); self.cmds.push(h * k);
+        var pad = 0;
+        while pad < 15 { self.cmds.push(0.0f); pad = pad + 1; }
+    }
+
+    // A textured rectangle (the texture with GL id `tex`, all of it) at (x, y), `w` by `h` pixels.
+    fn push_image(&mut self, tex: Int, x: Float, y: Float, w: Float, h: Float) {
+        let k = self.scale;
+        self.cmds.push(4.0f); self.cmds.push(x * k); self.cmds.push(y * k); self.cmds.push(w * k); self.cmds.push(h * k);
+        self.cmds.push(tex as Float);
+        var pad = 0;
+        while pad < 14 { self.cmds.push(0.0f); pad = pad + 1; }
+    }
+
+    fn draw_image(&self, b: Int) {
+        let x = self.cmds.get(b + 1);
+        let y = self.cmds.get(b + 2);
+        let w = self.cmds.get(b + 3);
+        let h = self.cmds.get(b + 4);
+        let q = self.img_buf;
+        q.clear();
+        q.put(x); q.put(y); q.put(0.0f); q.put(0.0f);
+        q.put(x + w); q.put(y); q.put(1.0f); q.put(0.0f);
+        q.put(x + w); q.put(y + h); q.put(1.0f); q.put(1.0f);
+        q.put(x); q.put(y); q.put(0.0f); q.put(0.0f);
+        q.put(x + w); q.put(y + h); q.put(1.0f); q.put(1.0f);
+        q.put(x); q.put(y + h); q.put(0.0f); q.put(1.0f);
+        q.flip();
+        GL11Ui::glDisable(GL11Ui::GL_DEPTH_TEST);
+        GL11Ui::glEnable(GL11Ui::GL_BLEND);
+        GL11Ui::glBlendFunc(GL11Ui::GL_SRC_ALPHA, GL11Ui::GL_ONE_MINUS_SRC_ALPHA);
+        self.img_shader.use_program();
+        self.img_shader.set_vec2("uScreen", self.screen_w, self.screen_h);
+        GL11::glBindTexture(GL11::GL_TEXTURE_2D, self.cmds.get(b + 5) as Int);
+        GL30::glBindVertexArray(self.img_vao);
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, self.img_vbo);
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, q, GL15::GL_DYNAMIC_DRAW);
+        GL11::glDrawArrays(GL11::GL_TRIANGLES, 0, 6);
+        q.clear();
+    }
+
+    fn push_unclip(&mut self) {
+        self.cmds.push(3.0f);
+        var pad = 0;
+        while pad < 19 { self.cmds.push(0.0f); pad = pad + 1; }
+    }
+
+    // A box with the printed shadow behind it (`shadow` pixels down and to the right; 0 for none).
+    fn paper_box(&mut self, x: Float, y: Float, w: Float, h: Float, radius: Float, fill: Int, line: Int, shadow: Float) {
+        if shadow > 0.0f && !self.flat {
+            self.push_box(x + shadow, y + shadow, w, h, radius, 0.0f, 2, -1, 1.0f);
+        }
+        self.push_box(x, y, w, h, radius, self.border, fill, line, 0.0f);
+    }
+
+    // Draws one box command (see `push_box`).
+    fn draw_box(&self, b: Int) {
+        let x = self.cmds.get(b + 1);
+        let y = self.cmds.get(b + 2);
+        let w = self.cmds.get(b + 3);
+        let h = self.cmds.get(b + 4);
+        let q = self.quad;
+        q.clear();
+        let x0 = x - 2.0f;
+        let y0 = y - 2.0f;
+        let x1 = x + w + 2.0f;
+        let y1 = y + h + 2.0f;
+        q.put(x0); q.put(y0); q.put(x1); q.put(y0); q.put(x1); q.put(y1);
+        q.put(x0); q.put(y0); q.put(x1); q.put(y1); q.put(x0); q.put(y1);
+        q.flip();
+        GL11Ui::glDisable(GL11Ui::GL_DEPTH_TEST);
+        GL11Ui::glEnable(GL11Ui::GL_BLEND);
+        GL11Ui::glBlendFunc(GL11Ui::GL_SRC_ALPHA, GL11Ui::GL_ONE_MINUS_SRC_ALPHA);
+        self.shader.use_program();
+        self.shader.set_vec2("uScreen", self.screen_w, self.screen_h);
+        self.shader.set_vec4("uRect", x, y, w, h);
+        self.shader.set_vec4("uParams", self.cmds.get(b + 5), self.cmds.get(b + 6), self.cmds.get(b + 15), 0.045f);
+        self.shader.set_vec4("uFill", self.cmds.get(b + 7), self.cmds.get(b + 8), self.cmds.get(b + 9), self.cmds.get(b + 10));
+        self.shader.set_vec4("uLine", self.cmds.get(b + 11), self.cmds.get(b + 12), self.cmds.get(b + 13), self.cmds.get(b + 14));
+        GL30::glBindVertexArray(self.vao);
+        GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, self.vbo);
+        GL15::glBufferData(GL15::GL_ARRAY_BUFFER, q, GL15::GL_DYNAMIC_DRAW);
+        GL11::glDrawArrays(GL11::GL_TRIANGLES, 0, 6);
+        q.clear();
+    }
+
+    // ---- interaction ----
+
+    fn mouse_in(&self, x: Float, y: Float, w: Float, h: Float) -> Bool {
+        return self.mx >= x && self.mx < x + w && self.my >= y && self.my < y + h;
+    }
+
+    // Whether widgets of the panel being laid out may react to the mouse: it is the topmost panel under the cursor (as found last frame), and the cursor is
+    // inside the panel's visible content.
+    fn mouse_free(&self) -> Bool {
+        if self.panel < 0 { return true; }
+        if self.mouse_owner != self.panel { return false; }
+        return self.mouse_in(self.panel_x, self.content_top, self.panel_w, self.panel_h - (self.content_top - self.panel_y));
+    }
+
+    // Reacts to the mouse for the widget `id` occupying a rectangle: 0 nothing, 1 the mouse is over it, 2 it is held down, 3 it was just clicked.
+    fn interact(&mut self, id: Int, x: Float, y: Float, w: Float, h: Float) -> Int {
+        let inside = self.mouse_in(x, y, w, h) && self.mouse_free();
+        var result = 0;
+        if inside && (self.active == 0 || self.active == id) {
+            result = 1;
+            self.hot = id;
+        }
+        if inside && self.pressed && self.active == 0 { self.active = id; }
+        if self.active == id {
+            if self.down {
+                result = 2;
+            } else {
+                if inside { result = 3; }
+                self.active = 0;
+            }
+        }
+        if self.panel >= 0 {
+            self.nav_next.push(id as Float); self.nav_next.push(x); self.nav_next.push(y); self.nav_next.push(w); self.nav_next.push(h); self.nav_next.push(self.nav_kind);
+            if self.nav_on && self.nav_focus == id {
+                if result == 0 { result = 1; }
+                if self.nav_go { result = 3; }
+                self.nav_show(x, y, w, h);
+            }
+        }
+        self.nav_kind = 0.0f;
+        return result;
+    }
+
+    // ---- keyboard and controller navigation ----
+    //
+    // With navigation on (`nav_enable(true)`) one widget has a purple ring; the program (the engine does it from Tab, the arrows, Enter, Escape and a controller's D-pad,
+    // A and B) tells the toolkit what was pressed each frame with `set_nav`, straight after `begin`. Up, down, left and right move the ring to the nearest widget that way
+    // (a slider or a number takes left and right as "less" and "more" instead), the activate key does what a click would. The mouse moving turns navigation off. Item
+    // grids are not part of it.
+
+    fn nav_enable(&mut self, on: Bool) {
+        self.nav_on = on;
+        if !on { self.carry_key = ""; }
+    }
+
+    // The second navigation button was pressed this frame (call it after `begin`, with `set_nav`): in an item grid it picks up the item in the slot with the ring, and
+    // pressed on another slot (of the same grid or another) puts it down there, reported like a drag and drop with the mouse.
+    fn set_nav_alt(&mut self, pressed: Bool) {
+        if self.nav_on && pressed { self.nav_alt = true; }
+    }
+
+    // Puts the ring on the widget being laid out and, the first time after the ring moved, has the panel scroll to show it.
+    fn nav_show(&mut self, x: Float, y: Float, w: Float, h: Float) {
+        self.ring = true;
+        self.ring_x = x; self.ring_y = y; self.ring_w = w; self.ring_h = h;
+        self.ring_panel = self.panel;
+        if self.nav_reveal {
+            let top = self.content_top + 4.0f;
+            let bottom = self.content_top + self.panel_h - 36.0f - 4.0f;
+            if y < top { self.reveal_dy = y - top; }
+            if y + h > bottom { self.reveal_dy = y + h - bottom; }
+            self.nav_reveal = false;
+        }
+    }
+
+    // Where the widget with number `id` is in `nav_rects` (an index of widgets, not of numbers), or -1.
+    fn nav_index(&self, id: Int) -> Int {
+        var i = 0;
+        let n = self.nav_rects.length() / 6;
+        while i < n {
+            if (self.nav_rects.get(i * 6) as Int) == id { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // The widget nearest to widget `cur` in a direction (`dirx` -1 or 1 for left or right, or `diry` for up or down), or -1 when nothing is that way. Straight ahead counts
+    // for more than off to the side.
+    fn nav_pick(&self, cur: Int, dirx: Int, diry: Int) -> Int {
+        let n = self.nav_rects.length() / 6;
+        let cx = self.nav_rects.get(cur * 6 + 1) + self.nav_rects.get(cur * 6 + 3) * 0.5f;
+        let cy = self.nav_rects.get(cur * 6 + 2) + self.nav_rects.get(cur * 6 + 4) * 0.5f;
+        var best = -1;
+        var best_score = 0.0f;
+        var i = 0;
+        while i < n {
+            if i != cur {
+                let ox = self.nav_rects.get(i * 6 + 1) + self.nav_rects.get(i * 6 + 3) * 0.5f - cx;
+                let oy = self.nav_rects.get(i * 6 + 2) + self.nav_rects.get(i * 6 + 4) * 0.5f - cy;
+                var along = ox * (dirx as Float) + oy * (diry as Float);
+                // how far apart the two are across the direction of travel: nothing when they overlap (a wide button above a row of two is straight above each)
+                var across = 0.0f;
+                var off = abs_ui(oy);
+                if diry != 0 {
+                    off = abs_ui(ox);
+                    let a0 = self.nav_rects.get(cur * 6 + 1);
+                    let a1 = a0 + self.nav_rects.get(cur * 6 + 3);
+                    let b0 = self.nav_rects.get(i * 6 + 1);
+                    let b1 = b0 + self.nav_rects.get(i * 6 + 3);
+                    if b0 - a1 > across { across = b0 - a1; }
+                    if a0 - b1 > across { across = a0 - b1; }
+                } else {
+                    let a0 = self.nav_rects.get(cur * 6 + 2);
+                    let a1 = a0 + self.nav_rects.get(cur * 6 + 4);
+                    let b0 = self.nav_rects.get(i * 6 + 2);
+                    let b1 = b0 + self.nav_rects.get(i * 6 + 4);
+                    if b0 - a1 > across { across = b0 - a1; }
+                    if a0 - b1 > across { across = a0 - b1; }
+                }
+                // sideways only along the same row
+                if along > 1.0f && (diry != 0 || across <= 0.0f) {
+                    let score = along + across * 2.0f + off * 0.01f;
+                    if best < 0 || score < best_score {
+                        best = i;
+                        best_score = score;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    // What the player pressed this frame (call it after `begin`; nothing happens while navigation is off). The ring starts on the first widget.
+    fn set_nav(&mut self, up: Bool, down: Bool, left: Bool, right: Bool, activate: Bool) {
+        if !self.nav_on { return; }
+        let n = self.nav_rects.length() / 6;
+        if n == 0 { return; }
+        var cur = self.nav_index(self.nav_focus);
+        if cur < 0 {
+            cur = 0;
+            self.nav_focus = self.nav_rects.get(0) as Int;
+            self.nav_reveal = true;
+        }
+        if activate { self.nav_go = true; }
+        var dirx = 0;
+        var diry = 0;
+        if left { dirx = -1; }
+        if right { dirx = 1; }
+        if up { diry = -1; }
+        if down { diry = 1; }
+        if dirx != 0 && self.nav_rects.get(cur * 6 + 5) > 0.5f {
+            self.nav_adjust = dirx as Float;
+            dirx = 0;
+        }
+        if dirx != 0 || diry != 0 {
+            let to = self.nav_pick(cur, dirx, diry);
+            if to >= 0 {
+                self.nav_focus = self.nav_rects.get(to * 6) as Int;
+                self.nav_reveal = true;
+            }
+        }
+    }
+
+    // ---- panels and layout ----
+
+    // Starts a panel: a sheet of paper at (x, y) of the given size, with a title bar. Widgets called until `end_panel` go on it. It can be dragged by the
+    // title bar, and scrolls with the wheel when the content is taller than the sheet.
+    fn begin_panel(&mut self, title: String, x: Float, y: Float, w: Float, h: Float) {
+        let p = self.panel_count;
+        self.panel_count = self.panel_count + 1;
+        self.panel = p;
+        while self.panel_ox.length() <= p {
+            self.panel_ox.push(0.0f);
+            self.panel_oy.push(0.0f);
+            self.panel_scroll.push(0.0f);
+            self.panel_content.push(0.0f);
+        }
+        // drag by the title bar (the bar's own widget id is outside the panel's clip)
+        let px0 = x + self.panel_ox.get(p);
+        let py0 = y + self.panel_oy.get(p);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        self.panel = -1;
+        let bar = self.interact(id, px0 + 4.0f, py0 + 4.0f, w - 8.0f, 24.0f);
+        self.panel = p;
+        if bar == 2 && self.active == id {
+            self.panel_ox.set(p, self.panel_ox.get(p) + self.dx);
+            self.panel_oy.set(p, self.panel_oy.get(p) + self.dy);
+        }
+        let px = x + self.panel_ox.get(p);
+        let py = y + self.panel_oy.get(p);
+        self.panel_x = px;
+        self.panel_y = py;
+        self.panel_w = w;
+        self.panel_h = h;
+        if self.mouse_in(px, py, w, h) { self.over_panel = p; }
+        // the sheet, and a purple title bar stamped on it
+        self.paper_box(px, py, w, h, self.radius + 2.0f, 0, 2, self.shadow);
+        var bar_fill = 3;
+        if bar == 1 || bar == 2 { bar_fill = 4; }
+        self.push_box(px + 5.0f, py + 5.0f, w - 10.0f, 22.0f, self.radius - 2.0f, 0.0f, bar_fill, -1, 0.0f);
+        var title_color = 0;
+        if bar_fill == 4 { title_color = 2; }
+        self.push_text(title, px + 14.0f, py + 5.0f + (22.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, title_color);
+        self.content_top = py + 32.0f;
+        self.content_x = px + self.pad;
+        self.content_w = w - 2.0f * self.pad - 8.0f;
+        self.push_clip(px + 3.0f, self.content_top, w - 6.0f, h - 36.0f);
+        let scroll = self.panel_scroll.get(p);
+        self.cx = self.content_x;
+        self.cy = self.content_top + 6.0f - scroll;
+        self.row_cols = 0;
+        self.row_col = 0;
+    }
+
+    // Finishes the panel: works out how tall its content was (for scrolling), and draws the scroll bar when there is something to scroll.
+    fn end_panel(&mut self) {
+        let p = self.panel;
+        let scroll = self.panel_scroll.get(p);
+        let content = self.cy - (self.content_top + 6.0f - scroll) + 6.0f;
+        self.panel_content.set(p, content);
+        let view = self.panel_h - 36.0f;
+        var max_scroll = content - view;
+        if max_scroll < 0.0f { max_scroll = 0.0f; }
+        var s = scroll;
+        if self.over_panel == p && self.mouse_owner == p { s = s - self.wheel * 28.0f; }
+        if self.ring_panel == p && self.reveal_dy != 0.0f {
+            s = s + self.reveal_dy;
+            self.reveal_dy = 0.0f;
+        }
+        if s < 0.0f { s = 0.0f; }
+        if s > max_scroll { s = max_scroll; }
+        self.panel_scroll.set(p, s);
+        if max_scroll > 0.0f {
+            let track_x = self.panel_x + self.panel_w - 14.0f;
+            let thumb_h = view * view / content;
+            let thumb_y = self.content_top + (view - thumb_h) * (s / max_scroll);
+            self.push_box(track_x, self.content_top + 2.0f, 8.0f, view - 4.0f, 4.0f, 0.0f, 1, -1, 0.0f);
+            self.push_box(track_x, thumb_y, 8.0f, thumb_h - 4.0f, 4.0f, 2.0f, 4, 2, 0.0f);
+        }
+        if self.ring && self.ring_panel == p {
+            self.push_box(self.ring_x - 3.0f, self.ring_y - 3.0f, self.ring_w + 6.0f, self.ring_h + 6.0f, self.radius + 2.0f, 2.5f, 7, 3, 0.0f);
+        }
+        self.push_unclip();
+        self.panel = -1;
+    }
+
+    // A long list in a panel without building the rows that do not show. `count` rows, each of the same height `row_h` (the heights of its widgets with a `gap` after each: a label is
+    // 22 + gap, a button 30 + gap, see `row_height`) and the same number `ids` of widgets that can be clicked or dragged (a label is 0, a button 1). The room of the rows above
+    // is skipped and so are their widget numbers, so what you draw behaves exactly as if the whole list had been built. Draw rows `first` to `last` of the answer, then call `list_end`:
+    //   let range = ui.list_begin(100000, row_height(30.0f), 1);
+    //   var i = range.first; while i <= range.last { if ui.button("row {i}") { ... } i = i + 1; }
+    //   ui.list_end(&range);
+    fn list_begin(&mut self, count: Int, row_h: Float, ids: Int) -> ListRange {
+        self.row_cols = 0;
+        self.row_col = 0;
+        let view_top = self.content_top;
+        let view_bottom = self.content_top + self.panel_h - 36.0f;
+        var first = ((view_top - self.cy) / row_h) as Int - 1;
+        var last = ((view_bottom - self.cy) / row_h) as Int + 1;
+        if first < 0 { first = 0; }
+        if last > count - 1 { last = count - 1; }
+        if first > last + 1 { first = last + 1; }
+        self.cy = self.cy + (first as Float) * row_h;
+        self.next_id = self.next_id + first * ids;
+        return ListRange { first: first, last: last, count: count, row_h: row_h, ids: ids };
+    }
+
+    // The end of a list begun with `list_begin`: makes room for the rows below the last one drawn.
+    fn list_end(&mut self, range: &ListRange) {
+        let rest = range.count - 1 - range.last;
+        if rest > 0 {
+            self.cy = self.cy + (rest as Float) * range.row_h;
+            self.next_id = self.next_id + rest * range.ids;
+        }
+    }
+
+    // What one row of a widget `h` tall takes in a list (the widget and the gap after it).
+    fn row_height(&self, h: Float) -> Float {
+        return h + self.gap;
+    }
+
+    // The next `n` widgets go side by side across the panel instead of one under another.
+    fn row(&mut self, n: Int) {
+        self.row_cols = n;
+        self.row_col = 0;
+    }
+
+    // Reserves room for a widget `h` tall: sets `rx`, `ry`, `rw` to its left edge, top and width.
+    fn next_rect(&mut self, h: Float) {
+        if self.row_cols > 1 {
+            let n = self.row_cols as Float;
+            let w = (self.content_w - self.gap * (n - 1.0f)) / n;
+            self.rx = self.content_x + (w + self.gap) * (self.row_col as Float);
+            self.ry = self.cy;
+            self.rw = w;
+            self.row_col = self.row_col + 1;
+            if self.row_col >= self.row_cols {
+                self.row_cols = 0;
+                self.row_col = 0;
+                self.cy = self.cy + h + self.gap;
+            }
+        } else {
+            self.rx = self.content_x;
+            self.ry = self.cy;
+            self.rw = self.content_w;
+            self.cy = self.cy + h + self.gap;
+            self.row_cols = 0;
+        }
+    }
+
+    // ---- widgets ----
+
+    fn spacer(&mut self, h: Float) {
+        self.cy = self.cy + h;
+    }
+
+    fn label(&mut self, s: String) {
+        self.next_rect(22.0f);
+        self.push_text(s, self.rx, self.ry + (22.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+    }
+
+    // Text in a given palette colour.
+    fn label_colored(&mut self, s: String, color: Int) {
+        self.next_rect(22.0f);
+        self.push_text(s, self.rx, self.ry + (22.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, color);
+    }
+
+    // A section title: bigger, on a lavender highlighter stroke.
+    fn heading(&mut self, s: String) {
+        self.next_rect(30.0f);
+        let w = self.tw(s, 1.4f);
+        self.push_box(self.rx - 4.0f, self.ry + 14.0f, w + 14.0f, 11.0f, 4.0f, 0.0f, 4, -1, 0.0f);
+        self.push_text(s, self.rx, self.ry + 2.0f, 1.4f, 2);
+    }
+
+    // A thin ink rule across the panel.
+    fn separator(&mut self) {
+        self.next_rect(8.0f);
+        self.push_box(self.rx, self.ry + 3.0f, self.rw, 2.0f, 1.0f, 0.0f, 2, -1, 0.0f);
+    }
+
+    // A button; true on the frame it is clicked. It lifts when the mouse is over it and sinks into the page while it is held.
+    fn button(&mut self, label: String) -> Bool {
+        return self.button_styled(label, false);
+    }
+
+    // The same, in purple: for the thing most likely to be wanted.
+    fn button_primary(&mut self, label: String) -> Bool {
+        return self.button_styled(label, true);
+    }
+
+    fn button_styled(&mut self, label: String, primary: Bool) -> Bool {
+        self.next_rect(30.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let state = self.interact(id, self.rx, self.ry, self.rw, 30.0f);
+        var fill = 0;
+        var ink = 2;
+        if primary { fill = 3; ink = 0; }
+        var lift = 0.0f;
+        var shadow = 3.0f;
+        if state == 1 {
+            lift = -1.0f;
+            shadow = 5.0f;
+            if primary { fill = 3; } else { fill = 4; }
+        }
+        if state == 2 {
+            lift = 2.0f;
+            shadow = 0.0f;
+            if primary { fill = 2; } else { fill = 3; ink = 0; }
+        }
+        self.paper_box(self.rx + lift, self.ry + lift, self.rw, 30.0f, self.radius, fill, 2, shadow);
+        let tw = self.tw(label, 1.0f);
+        self.push_text(label, self.rx + lift + (self.rw - tw) * 0.5f, self.ry + lift + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, ink);
+        return state == 3;
+    }
+
+    // A tick box with a label; returns the new value.
+    fn checkbox(&mut self, label: String, value: Bool) -> Bool {
+        self.next_rect(24.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let state = self.interact(id, self.rx, self.ry, self.rw, 24.0f);
+        var fill = 0;
+        if state == 1 { fill = 4; }
+        if value { fill = 3; }
+        self.paper_box(self.rx, self.ry + 2.0f, 20.0f, 20.0f, 5.0f, fill, 2, 0.0f);
+        if value {
+            self.push_text("x", self.rx + 6.0f, self.ry + 2.0f + (20.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 0);
+        }
+        self.push_text(label, self.rx + 28.0f, self.ry + (24.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        if state == 3 { return !value; }
+        return value;
+    }
+
+    // A slider with a label and the value written at the right; returns the new value.
+    fn slider(&mut self, label: String, value: Float, min: Float, max: Float) -> Float {
+        self.next_rect(40.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let track_x = self.rx + 4.0f;
+        let track_w = self.rw - 8.0f;
+        self.nav_kind = 1.0f;
+        let state = self.interact(id, self.rx, self.ry + 18.0f, self.rw, 22.0f);
+        var v = value;
+        if self.nav_on && self.nav_focus == id && self.nav_adjust != 0.0f {
+            v = value + (max - min) * 0.05f * self.nav_adjust;
+            if v < min { v = min; }
+            if v > max { v = max; }
+        }
+        if self.active == id {
+            var t = (self.mx - track_x) / track_w;
+            if t < 0.0f { t = 0.0f; }
+            if t > 1.0f { t = 1.0f; }
+            v = min + (max - min) * t;
+        }
+        var frac = 0.0f;
+        if max > min { frac = (v - min) / (max - min); }
+        if frac < 0.0f { frac = 0.0f; }
+        if frac > 1.0f { frac = 1.0f; }
+        self.push_text(label, self.rx, self.ry, 1.0f, 2);
+        let num = ui_num(v);
+        self.push_text(num, self.rx + self.rw - self.tw(num, 1.0f), self.ry, 1.0f, 3);
+        let ty = self.ry + 25.0f;
+        self.push_box(track_x, ty, track_w, 10.0f, 5.0f, 2.0f, 1, 2, 0.0f);
+        if frac > 0.0f { self.push_box(track_x + 1.0f, ty + 1.0f, (track_w - 2.0f) * frac, 8.0f, 4.0f, 0.0f, 3, -1, 0.0f); }
+        var knob = 0;
+        if state == 1 { knob = 6; }
+        if state == 2 { knob = 3; }
+        self.paper_box(track_x + (track_w - 16.0f) * frac, ty - 4.0f, 16.0f, 18.0f, 6.0f, knob, 2, 0.0f);
+        return v;
+    }
+
+    // A number you drag sideways to change (`speed` units per pixel), with a label; returns the new value. Click it without dragging to type a number instead.
+    fn drag_value(&mut self, label: String, value: Float, speed: Float) -> Float {
+        self.next_rect(28.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let key = "{self.panel}:{label}";
+        let field_w = self.rw * 0.5f;
+        let field_x = self.rx + self.rw - field_w;
+        self.push_text(label, self.rx, self.ry + (28.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        if self.focus_key == key {
+            // being typed into
+            var result = value;
+            let step = self.edit_step();
+            let inside = self.mouse_in(field_x, self.ry, field_w, 28.0f);
+            if step == 1 || (self.pressed && !inside) {
+                result = ui_parse(self.edit, value);
+                self.typed_commit = true;
+                self.focus_key = "";
+            } else if step == 2 {
+                self.focus_key = "";
+            } else if self.pressed && inside {
+                let cw = self.tw("M", 1.0f);
+                var at = ((self.mx - field_x - 8.0f) / cw + 0.5f) as Int;
+                if at < 0 { at = 0; }
+                if at > self.edit.length() { at = self.edit.length(); }
+                self.cursor = at;
+                self.fresh = false;
+            }
+            self.paper_box(field_x, self.ry, field_w, 28.0f, 6.0f, 0, 3, 0.0f);
+            self.draw_editing(field_x, self.ry, field_w, 28.0f);
+            return result;
+        }
+        self.nav_kind = 1.0f;
+        let state = self.interact(id, field_x, self.ry, field_w, 28.0f);
+        var v = value;
+        if self.nav_on && self.nav_focus == id && self.nav_adjust != 0.0f { v = value + self.nav_adjust * speed * 10.0f; }
+        if self.pressed && self.mouse_in(field_x, self.ry, field_w, 28.0f) { self.num_moved = 0.0f; }
+        if self.active == id {
+            v = v + self.dx * speed;
+            self.num_moved = self.num_moved + abs_ui(self.dx);
+        }
+        if state == 3 && self.num_moved < 3.0f {
+            // a click that did not drag: type the number
+            v = value;
+            self.want_focus(key, "{value}", true);
+        }
+        var fill = 1;
+        if state == 1 { fill = 4; }
+        if state == 2 { fill = 3; }
+        self.paper_box(field_x, self.ry, field_w, 28.0f, 6.0f, fill, 2, 0.0f);
+        var ink = 2;
+        if state == 2 { ink = 0; }
+        let num = ui_num(v);
+        self.push_text(num, field_x + (field_w - self.tw(num, 1.0f)) * 0.5f, self.ry + (28.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, ink);
+        return v;
+    }
+
+    // A text field with a label; returns the text. While it is being edited it keeps returning `value` unchanged: the new text comes back once, when the
+    // edit is finished with Enter or a click elsewhere (Escape throws the edit away).
+    fn text_field(&mut self, label: String, value: String) -> String {
+        self.next_rect(30.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let key = "{self.panel}:{label}";
+        let field_w = self.rw * 0.62f;
+        let field_x = self.rx + self.rw - field_w;
+        self.push_text(label, self.rx, self.ry + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        if self.focus_key == key {
+            var result = value;
+            let step = self.edit_step();
+            let inside = self.mouse_in(field_x, self.ry, field_w, 30.0f);
+            if step == 1 || (self.pressed && !inside) {
+                result = self.edit;
+                self.focus_key = "";
+            } else if step == 2 {
+                self.focus_key = "";
+            } else if self.pressed && inside {
+                let cw = self.tw("M", 1.0f);
+                var at = ((self.mx - field_x - 8.0f) / cw + 0.5f) as Int;
+                if at < 0 { at = 0; }
+                if at > self.edit.length() { at = self.edit.length(); }
+                self.cursor = at;
+                self.fresh = false;
+            }
+            self.paper_box(field_x, self.ry, field_w, 30.0f, 6.0f, 0, 3, 0.0f);
+            self.draw_editing(field_x, self.ry, field_w, 30.0f);
+            return result;
+        }
+        let state = self.interact(id, field_x, self.ry, field_w, 30.0f);
+        if state == 3 { self.want_focus(key, value, false); }
+        var fill = 1;
+        if state == 1 { fill = 4; }
+        self.paper_box(field_x, self.ry, field_w, 30.0f, 6.0f, fill, 2, 0.0f);
+        // too long to fit: show the start
+        let cw = self.tw("M", 1.0f);
+        let room = ((field_w - 16.0f) / cw) as Int;
+        var shown = value;
+        if value.length() > room { shown = value.substring(0, room); }
+        self.push_text(shown, field_x + 8.0f, self.ry + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        return value;
+    }
+
+    // A picture: `tex` scaled to fit inside `max_w` by `max_h` (keeping its shape, and at most four times its pixel size), centred in a framed sheet.
+    fn image(&mut self, tex: &Texture, max_w: Float, max_h: Float) {
+        var scale = max_w / (tex.width as Float);
+        let by_height = max_h / (tex.height as Float);
+        if by_height < scale { scale = by_height; }
+        if scale > 4.0f { scale = 4.0f; }
+        let w = (tex.width as Float) * scale;
+        let h = (tex.height as Float) * scale;
+        self.next_rect(h + 12.0f);
+        let fx = self.rx + (self.rw - w - 12.0f) * 0.5f;
+        self.paper_box(fx, self.ry, w + 12.0f, h + 12.0f, 6.0f, 1, 2, 0.0f);
+        self.push_image(tex.id, fx + 6.0f, self.ry + 6.0f, w, h);
+    }
+
+    // A bar filled to `frac` (0 to 1), with a caption inside.
+    fn progress(&mut self, frac: Float, caption: String) {
+        self.next_rect(24.0f);
+        var f = frac;
+        if f < 0.0f { f = 0.0f; }
+        if f > 1.0f { f = 1.0f; }
+        self.push_box(self.rx, self.ry, self.rw, 24.0f, 7.0f, 2.0f, 1, 2, 0.0f);
+        if f > 0.0f { self.push_box(self.rx + 2.0f, self.ry + 2.0f, (self.rw - 4.0f) * f, 20.0f, 5.0f, 0.0f, 4, -1, 0.0f); }
+        let tw = self.tw(caption, 1.0f);
+        self.push_text(caption, self.rx + (self.rw - tw) * 0.5f, self.ry + (24.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+    }
+
+    // A row in a list (an object in a hierarchy, a file); true when clicked. `selected` shows it highlighted.
+    fn selectable(&mut self, label: String, selected: Bool) -> Bool {
+        self.next_rect(26.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let state = self.interact(id, self.rx, self.ry, self.rw, 26.0f);
+        if selected {
+            self.push_box(self.rx, self.ry, self.rw, 26.0f, 6.0f, 2.0f, 4, 2, 0.0f);
+            self.push_box(self.rx + 5.0f, self.ry + 8.0f, 10.0f, 10.0f, 3.0f, 0.0f, 3, -1, 0.0f);
+        } else if state == 1 || state == 2 {
+            self.push_box(self.rx, self.ry, self.rw, 26.0f, 6.0f, 0.0f, 1, -1, 0.0f);
+        }
+        self.push_text(label, self.rx + 22.0f, self.ry + (26.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        return state == 3;
+    }
+
+    // A tab (call it inside `row(n)` for a row of tabs); true when clicked. The selected tab is a purple tag.
+    fn tab(&mut self, label: String, selected: Bool) -> Bool {
+        self.next_rect(30.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let state = self.interact(id, self.rx, self.ry, self.rw, 30.0f);
+        var fill = 1;
+        var ink = 2;
+        if state == 1 { fill = 4; }
+        if selected { fill = 3; ink = 0; }
+        self.paper_box(self.rx, self.ry, self.rw, 30.0f, self.radius, fill, 2, 0.0f);
+        let tw = self.tw(label, 1.0f);
+        self.push_text(label, self.rx + (self.rw - tw) * 0.5f, self.ry + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, ink);
+        return state == 3;
+    }
+
+    // Shows `s` on a mustard tag next to the mouse once the widget just before this call has been hovered for a third of a second. Call it straight after the widget.
+    fn tooltip(&mut self, s: String) {
+        if self.hot == self.next_id - 1 && self.hot != 0 && self.active == 0 && self.hover_frames >= 18 {
+            self.tip = s;
+            self.tip_x = self.mx;
+            self.tip_y = self.my;
+        }
+    }
+}
+
+fn if_first_col(editing: Bool, col: Int) -> Int {
+    if editing { return col; }
+    return 0;
+}
+
+// A number to one decimal place ("12.5", "-0.3").
+pub fn ui_num(v: Float) -> String {
+    var a = v;
+    var sign = "";
+    if a < 0.0f {
+        a = 0.0f - a;
+        sign = "-";
+    }
+    let tenths = (a * 10.0f + 0.5f) as Int;
+    return "{sign}{tenths / 10}.{tenths % 10}";
+}
+
+fn abs_ui(v: Float) -> Float {
+    if v < 0.0f { return 0.0f - v; }
+    return v;
+}
+
+// A number from text ("12", "-3.5", ".25"), or `fallback` when it is not one.
+pub fn ui_parse(text: String, fallback: Float) -> Float {
+    var i = 0;
+    var negative = false;
+    if text.length() > 0 && text.codePointAt(0) == 45 {
+        negative = true;
+        i = 1;
+    }
+    var whole = 0.0f;
+    var digits = 0;
+    while i < text.length() && text.codePointAt(i) >= 48 && text.codePointAt(i) <= 57 {
+        whole = whole * 10.0f + ((text.codePointAt(i) - 48) as Float);
+        digits = digits + 1;
+        i = i + 1;
+    }
+    var scale = 0.1f;
+    if i < text.length() && text.codePointAt(i) == 46 {
+        i = i + 1;
+        while i < text.length() && text.codePointAt(i) >= 48 && text.codePointAt(i) <= 57 {
+            whole = whole + ((text.codePointAt(i) - 48) as Float) * scale;
+            scale = scale * 0.1f;
+            digits = digits + 1;
+            i = i + 1;
+        }
+    }
+    if digits == 0 || i != text.length() { return fallback; }
+    if negative { return 0.0f - whole; }
+    return whole;
+}
+
+impl Ui {
+    // Text that wraps: the words are laid on lines as wide as the panel (a new line at each "\n"). Each line takes the room of a label.
+    fn text_wrapped(&mut self, s: String) {
+        var rest = s;
+        var more = true;
+        while more {
+            var para = rest;
+            let nl = rest.indexOf("\n");
+            if nl >= 0 {
+                para = rest.substring(0, nl);
+                rest = rest.substring(nl + 1, rest.length());
+            } else {
+                more = false;
+            }
+            var line = "";
+            var words = para;
+            var words_left = true;
+            while words_left {
+                var word = words;
+                let sp = words.indexOf(" ");
+                if sp >= 0 {
+                    word = words.substring(0, sp);
+                    words = words.substring(sp + 1, words.length());
+                } else {
+                    words_left = false;
+                }
+                if word.length() > 0 {
+                    var candidate = word;
+                    if line.length() > 0 { candidate = line + " " + word; }
+                    if line.length() > 0 && self.tw(candidate, 1.0f) > self.content_w {
+                        self.label(line);
+                        line = word;
+                    } else {
+                        line = candidate;
+                    }
+                }
+            }
+            if line.length() > 0 || para.length() == 0 { self.label(line); }
+        }
+    }
+
+    // A text box of several lines: click it to edit (Enter makes a new line, the arrows, Home and End move, Escape throws the edit away, a click outside keeps it), and it
+    // gives back the text once, when the edit ends; while it is being edited it keeps returning `value`. `h` is the height of the box under the label.
+    fn text_area(&mut self, label: String, value: String, h: Float) -> String {
+        self.next_rect(h + 22.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let key = "{self.panel}:{label}";
+        self.push_text(label, self.rx, self.ry, 1.0f, 2);
+        let box_x = self.rx;
+        let box_y = self.ry + 22.0f;
+        let box_w = self.rw;
+        let lh = self.th(1, 1.0f) + 3.0f;
+        let cw = self.tw("M", 1.0f);
+        if self.focus_key == key {
+            var result = value;
+            let step = self.edit_step();
+            let inside = self.mouse_in(box_x, box_y, box_w, h);
+            if self.pressed && !inside {
+                result = self.edit;
+                self.focus_key = "";
+            } else if step == 2 {
+                self.focus_key = "";
+            } else if self.pressed && inside {
+                // the cursor goes where it was clicked
+                let first_col = self.area_first_col(cw, box_w);
+                var line = self.area_scroll + ((self.my - box_y - 4.0f) / lh) as Int;
+                if line < 0 { line = 0; }
+                var at = 0;
+                var l = 0;
+                while l < line && self.line_end(at) < self.edit.length() {
+                    at = self.line_end(at) + 1;
+                    l = l + 1;
+                }
+                var col = ((self.mx - box_x - 8.0f) / cw + 0.5f) as Int + first_col;
+                if col < 0 { col = 0; }
+                let len = self.line_end(at) - at;
+                if col > len { col = len; }
+                self.cursor = at + col;
+                self.blink = 0;
+            }
+            self.paper_box(box_x, box_y, box_w, h, 6.0f, 0, 3, 0.0f);
+            self.draw_area_text(self.edit, box_x, box_y, box_w, h, self.cursor, true);
+            return result;
+        }
+        let state = self.interact(id, box_x, box_y, box_w, h);
+        if state == 3 {
+            self.want_focus(key, value, false);
+            self.focus_next_multi = true;
+            self.area_scroll = 0;
+        }
+        var fill = 1;
+        if state == 1 { fill = 4; }
+        self.paper_box(box_x, box_y, box_w, h, 6.0f, fill, 2, 0.0f);
+        self.draw_area_text(value, box_x, box_y, box_w, h, -1, false);
+        return value;
+    }
+
+    // The first character column shown, so that the cursor stays in view in a line that is too long for the box.
+    fn area_first_col(&self, cw: Float, bw: Float) -> Int {
+        let room = ((bw - 16.0f) / cw) as Int;
+        let col = self.cursor - self.line_start(self.cursor);
+        if col >= room { return col - room + 1; }
+        return 0;
+    }
+
+    // The lines of `text` that fit in a box at (x, y) `w` by `h` (starting at `area_scroll` when it is being edited, which this keeps so that the cursor line is shown) and the
+    // blinking cursor at character `cursor` (when `editing`).
+    fn draw_area_text(&mut self, text: String, x: Float, y: Float, w: Float, h: Float, cursor: Int, editing: Bool) {
+        let lh = self.th(1, 1.0f) + 3.0f;
+        let cw = self.tw("M", 1.0f);
+        var visible = ((h - 8.0f) / lh) as Int;
+        if visible < 1 { visible = 1; }
+        var cursor_line = 0;
+        var cursor_col = 0;
+        if editing {
+            var i = 0;
+            var ls = 0;
+            while i < cursor && i < text.length() {
+                if text.codePointAt(i) == 10 { cursor_line = cursor_line + 1; ls = i + 1; }
+                i = i + 1;
+            }
+            cursor_col = cursor - ls;
+            if cursor_line < self.area_scroll { self.area_scroll = cursor_line; }
+            if cursor_line >= self.area_scroll + visible { self.area_scroll = cursor_line - visible + 1; }
+        }
+        let first_col = if_first_col(editing, self.area_first_col(cw, w));
+        let room = ((w - 16.0f) / cw) as Int;
+        var line = 0;
+        var from = 0;
+        var drawn = 0;
+        while from <= text.length() && drawn < visible {
+            var to = from;
+            while to < text.length() && text.codePointAt(to) != 10 { to = to + 1; }
+            if line >= self.area_scroll {
+                var shown = text.substring(from, to);
+                if first_col > 0 && first_col < shown.length() { shown = shown.substring(first_col, shown.length()); } else if first_col > 0 { shown = ""; }
+                if shown.length() > room && room > 0 { shown = shown.substring(0, room); }
+                self.push_text(shown, x + 8.0f, y + 4.0f + (drawn as Float) * lh, 1.0f, 2);
+                drawn = drawn + 1;
+            }
+            line = line + 1;
+            from = to + 1;
+        }
+        if editing && (self.blink / 30) % 2 == 0 {
+            self.push_box(x + 8.0f + cw * ((cursor_col - first_col) as Float), y + 4.0f + ((cursor_line - self.area_scroll) as Float) * lh, 2.0f, self.th(1, 1.0f), 0.0f, 0.0f, 3, -1, 0.0f);
+        }
+    }
+
+    // A row of a tree (a list with things inside things, like entities and what hangs from them): `depth` is how far in it is, `has_children` whether it has an arrow,
+    // `expanded` which way the arrow points, `selected` highlights it. The game keeps what is open and what is selected, and writes the rows of the open parts one after another.
+    fn tree_row(&mut self, label: String, depth: Int, has_children: Bool, expanded: Bool, selected: Bool) -> TreeEvent {
+        self.next_rect(24.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let state = self.interact(id, self.rx, self.ry, self.rw, 24.0f);
+        let indent = (depth as Float) * 16.0f;
+        var ev = TreeEvent { clicked: false, toggled: false, right_clicked: false };
+        if selected {
+            self.push_box(self.rx, self.ry, self.rw, 24.0f, 6.0f, 2.0f, 4, 2, 0.0f);
+        } else if state == 1 || state == 2 {
+            self.push_box(self.rx, self.ry, self.rw, 24.0f, 6.0f, 0.0f, 1, -1, 0.0f);
+        }
+        if has_children {
+            var arrow = ">";
+            if expanded { arrow = "v"; }
+            self.push_text(arrow, self.rx + indent + 4.0f, self.ry + (24.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 3);
+        }
+        self.push_text(label, self.rx + indent + 20.0f, self.ry + (24.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        if state == 3 {
+            if has_children && self.mx < self.rx + indent + 20.0f { ev.toggled = true; } else { ev.clicked = true; }
+        }
+        if self.right_pressed && self.mouse_in(self.rx, self.ry, self.rw, 24.0f) && self.mouse_free() { ev.right_clicked = true; }
+        return ev;
+    }
+
+    // ---- pop-ups: menus and dialogs ----
+    //
+    // `open_popup(key)` opens one at the mouse (call it when something is clicked); then, after every other panel of the frame (so that it is on top), `menu(key, &items)`
+    // or `dialog(key, message, &buttons)` draws it while it is open and gives the item or button chosen (-1 for none yet). A click anywhere else closes a menu, Escape closes
+    // either, and while a dialog is open nothing under it reacts to the mouse.
+
+    fn open_popup(&mut self, key: String) {
+        self.popup_key = key;
+        self.popup_x = self.mx;
+        self.popup_y = self.my;
+    }
+
+    fn close_popup(&mut self) {
+        self.popup_key = "";
+    }
+
+    fn popup_is_open(&self, key: String) -> Bool {
+        return self.popup_key == key;
+    }
+
+    // A pop-up panel at (x, y) that cannot be dragged away (its place is given afresh each frame).
+    fn begin_popup(&mut self, title: String, x: Float, y: Float, w: Float, h: Float) {
+        let p = self.panel_count;
+        if p < self.panel_ox.length() {
+            self.panel_ox.set(p, 0.0f);
+            self.panel_oy.set(p, 0.0f);
+        }
+        self.begin_panel(title, x, y, w, h);
+    }
+
+    fn menu(&mut self, key: String, items: &Vec<String>) -> Int {
+        if self.popup_key != key { return -1; }
+        // as wide as its longest line needs (at least 200)
+        var w = 200.0f;
+        var li = 0;
+        while li < items.length() {
+            let need = self.tw(items.get(li), 1.0f) + 64.0f;
+            if need > w { w = need; }
+            li = li + 1;
+        }
+        let h = 44.0f + 33.0f * (items.length() as Float);
+        var x = self.popup_x;
+        var y = self.popup_y;
+        if x + w > self.vw { x = self.vw - w; }
+        if y + h > self.vh { y = self.vh - h; }
+        if x < 0.0f { x = 0.0f; }
+        if y < 0.0f { y = 0.0f; }
+        self.begin_popup(key, x, y, w, h);
+        var chosen = -1;
+        var i = 0;
+        while i < items.length() {
+            if self.selectable(items.get(i), false) { chosen = i; }
+            i = i + 1;
+        }
+        self.end_panel();
+        if chosen >= 0 || (self.pressed && !self.mouse_in(x, y, w, h)) { self.popup_key = ""; }
+        return chosen;
+    }
+
+    fn dialog(&mut self, key: String, message: String, buttons: &Vec<String>) -> Int {
+        if self.popup_key != key { return -1; }
+        // as wide as the longest line of the message needs (at least 380, at most the window less a margin; lines longer than that wrap)
+        var w = 380.0f;
+        var lines = 1;
+        var at = 0;
+        var run = 0;
+        var longest = 0;
+        while at < message.length() {
+            if message.codePointAt(at) == 10 { lines = lines + 1; run = 0; } else { run = run + 1; if run > longest { longest = run; } }
+            at = at + 1;
+        }
+        let wanted = (longest as Float) * self.tw("M", 1.0f) + 44.0f;
+        if wanted > w { w = wanted; }
+        if w > self.vw - 40.0f { w = self.vw - 40.0f; }
+        // the lines count again, each as many rows as it wraps into
+        let across = ((w - 38.0f) / self.tw("M", 1.0f)) as Int;
+        lines = 0;
+        var row_len = 0;
+        var k = 0;
+        while k <= message.length() {
+            if k == message.length() || message.codePointAt(k) == 10 {
+                lines = lines + 1;
+                if across > 0 && row_len > across { lines = lines + (row_len - 1) / across; }
+                row_len = 0;
+            } else { row_len = row_len + 1; }
+            k = k + 1;
+        }
+        let h = 120.0f + 29.0f * (lines as Float);
+        let x = (self.vw - w) * 0.5f;
+        let y = (self.vh - h) * 0.5f;
+        self.modal_panel = self.panel_count;
+        self.begin_popup(key, x, y, w, h);
+        self.text_wrapped(message);
+        self.spacer(8.0f);
+        if buttons.length() > 1 { self.row(buttons.length()); }
+        var chosen = -1;
+        var b = 0;
+        while b < buttons.length() {
+            if self.button_styled(buttons.get(b), b == 0) { chosen = b; }
+            b = b + 1;
+        }
+        self.end_panel();
+        if chosen >= 0 { self.popup_key = ""; }
+        return chosen;
+    }
+
+    // ---- placing and moving ----
+
+    // Where a panel `w` by `h` goes when it is anchored to a part of the window: (0, 0) is the top left corner, (1, 0) the top right, (0.5, 0.5) the middle, with `margin_x` and
+    // `margin_y` kept clear at the edges. A layout that follows the window instead of fixed numbers.
+    fn anchored(&self, anchor_x: Float, anchor_y: Float, w: Float, h: Float, margin_x: Float, margin_y: Float) -> UiPos {
+        return UiPos { x: margin_x + anchor_x * (self.vw - w - 2.0f * margin_x), y: margin_y + anchor_y * (self.vh - h - 2.0f * margin_y) };
+    }
+
+    // A number that glides towards `target` (`rate` is how fast: about 10 closes most of the gap in a fifth of a second), kept by name; the first time it is asked for it starts
+    // at the target. For a panel that slides in (`panel x = animate("slide", wanted_x, 12.0f)`), a bar that fills smoothly.
+    fn animate(&mut self, key: String, target: Float, rate: Float) -> Float {
+        return self.animate_from(key, target, target, rate);
+    }
+
+    // The same, starting from `start` the first time it is asked for.
+    fn animate_from(&mut self, key: String, start: Float, target: Float, rate: Float) -> Float {
+        var idx = -1;
+        var i = 0;
+        while i < self.anim_keys.length() {
+            if self.anim_keys.get(i) == key { idx = i; }
+            i = i + 1;
+        }
+        if idx < 0 {
+            self.anim_keys.push(key);
+            self.anim_vals.push(start);
+            idx = self.anim_keys.length() - 1;
+        }
+        var k = rate * self.dt;
+        if k > 1.0f { k = 1.0f; }
+        if k < 0.0f { k = 0.0f; }
+        let v = self.anim_vals.get(idx) + (target - self.anim_vals.get(idx)) * k;
+        self.anim_vals.set(idx, v);
+        return v;
+    }
+
+    // A drop-down: a box showing the chosen option (`options[selected]`); a click opens the list under it and a click on an option chooses it. Returns the chosen index
+    // (the same one until a new option is clicked).
+    fn dropdown(&mut self, label: String, options: &Vec<String>, selected: Int) -> Int {
+        let key = "{self.panel}:{label}";
+        self.next_rect(30.0f);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let box_w = self.rw * 0.62f;
+        let box_x = self.rx + self.rw - box_w;
+        let box_y = self.ry;
+        self.push_text(label, self.rx, box_y + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        let state = self.interact(id, box_x, box_y, box_w, 30.0f);
+        var shown = "";
+        if selected >= 0 && selected < options.length() { shown = options.get(selected); }
+        var fill = 1;
+        if state == 1 || state == 2 { fill = 4; }
+        self.paper_box(box_x, box_y, box_w, 30.0f, 6.0f, fill, 2, 0.0f);
+        self.push_text(shown, box_x + 8.0f, box_y + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        if state == 3 {
+            if self.open_key == key { self.open_key = ""; } else { self.open_key = key; }
+        }
+        var arrow = "v";
+        if self.open_key == key { arrow = "^"; }
+        self.push_text(arrow, box_x + box_w - 18.0f, box_y + (30.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, 3);
+        var chosen = selected;
+        if self.open_key == key {
+            var any_hit = state != 0;
+            var i = 0;
+            while i < options.length() {
+                self.next_rect(26.0f);
+                let oid = self.next_id;
+                self.next_id = self.next_id + 1;
+                let ostate = self.interact(oid, box_x, self.ry, box_w, 26.0f);
+                var ofill = 0;
+                var oink = 2;
+                if i == selected { ofill = 3; oink = 0; }
+                else if ostate == 1 || ostate == 2 { ofill = 4; }
+                self.paper_box(box_x, self.ry, box_w, 26.0f, 5.0f, ofill, 2, 0.0f);
+                self.push_text(options.get(i), box_x + 8.0f, self.ry + (26.0f - self.th(1, 1.0f)) * 0.5f, 1.0f, oink);
+                if ostate != 0 { any_hit = true; }
+                if ostate == 3 {
+                    chosen = i;
+                    self.open_key = "";
+                }
+                i = i + 1;
+            }
+            // a click anywhere else closes the list
+            if self.pressed && !any_hit { self.open_key = ""; }
+        }
+        return chosen;
+    }
+
+    // A row of steps for a tune: `values[step]` is the row (0 is the lowest) that step plays, or -1 for a rest, and the grid has `rows` rows. Clicking a cell gives that
+    // step that row; clicking the one it already has makes it a rest. `playing` is the step to mark as the one being played (-1 for none). Returns the step clicked
+    // and the row it has now (the game changes its own list). Works with the keyboard and a controller like any widget (the activate button clicks the cell).
+    fn step_grid(&mut self, rows: Int, values: &Vec<Int>, playing: Int) -> StepEvent {
+        return self.step_grid_wrapped(rows, values.length(), values, playing);
+    }
+
+    // The same with at most `per_row` steps in a line: a longer tune goes on in another block of rows underneath (16 steps as two bars of 8).
+    fn step_grid_wrapped(&mut self, rows: Int, per_row: Int, values: &Vec<Int>, playing: Int) -> StepEvent {
+        var ev = StepEvent { step: -1, row: -1 };
+        let steps = values.length();
+        if steps < 1 || rows < 1 || per_row < 1 { return ev; }
+        var across = per_row;
+        if across > steps { across = steps; }
+        var cell = (self.content_w - 4.0f * ((across - 1) as Float)) / (across as Float);
+        if cell > 30.0f { cell = 30.0f; }
+        var cell_h = cell;
+        if cell_h > 24.0f { cell_h = 24.0f; }
+        let gap = 3.0f;
+        let top = self.cy;
+        let blocks = (steps + per_row - 1) / per_row;
+        let block_h = (cell_h + gap) * (rows as Float) + 4.0f;
+        self.cy = self.cy + block_h * (blocks as Float);
+        var step = 0;
+        while step < steps {
+            var r = 0;
+            while r < rows {
+                let id = self.next_id;
+                self.next_id = self.next_id + 1;
+                let x = self.content_x + ((step % per_row) as Float) * (cell + gap);
+                // the highest row is at the top
+                let y = top + ((step / per_row) as Float) * block_h + ((rows - 1 - r) as Float) * (cell_h + gap);
+                let state = self.interact(id, x, y, cell, cell_h);
+                var fill = 0;
+                if ((step % per_row) / 4) % 2 == 1 { fill = 1; }
+                if step == playing { fill = 4; }
+                if values.get(step) == r { fill = 3; }
+                else if state == 1 || state == 2 { fill = 4; }
+                self.paper_box(x, y, cell, cell_h, 4.0f, fill, 2, 0.0f);
+                if state == 3 {
+                    ev.step = step;
+                    if values.get(step) == r { ev.row = -1; } else { ev.row = r; }
+                }
+                r = r + 1;
+            }
+            step = step + 1;
+        }
+        return ev;
+    }
+
+    // Makes room `h` tall in the panel for a picture the game draws itself over the finished window (a model, a graph: see the engine's `draw_model_preview`) and gives
+    // where it is in window pixels, with how far the mouse dragged and the wheel turned over it. A frame is drawn round it; the inside is left for the game's picture.
+    fn preview_slot(&mut self, h: Float) -> PreviewSlot {
+        self.next_rect(h);
+        let id = self.next_id;
+        self.next_id = self.next_id + 1;
+        let state = self.interact(id, self.rx, self.ry, self.rw, h);
+        self.push_box(self.rx, self.ry, self.rw, h, 6.0f, 2.0f, 7, 2, 0.0f);
+        var dragx = 0.0f;
+        var dragy = 0.0f;
+        if self.active == id && self.down {
+            dragx = self.dx;
+            dragy = self.dy;
+        }
+        var wheel_here = 0.0f;
+        if state != 0 { wheel_here = self.wheel; }
+        // what shows: the part inside the panel's visible content
+        var top = self.ry;
+        var bottom = self.ry + h;
+        if top < self.content_top { top = self.content_top; }
+        let view_bottom = self.content_top + self.panel_h - 36.0f;
+        if bottom > view_bottom { bottom = view_bottom; }
+        var out = PreviewSlot { x: 0.0f, y: 0.0f, w: 0.0f, h: 0.0f, drag_x: dragx, drag_y: dragy, wheel: wheel_here };
+        if bottom - top > 8.0f && self.rw > 8.0f && top == self.ry && bottom == self.ry + h {
+            out.x = (self.rx + 3.0f) * self.scale;
+            out.y = (self.ry + 3.0f) * self.scale;
+            out.w = (self.rw - 6.0f) * self.scale;
+            out.h = (h - 6.0f) * self.scale;
+        }
+        return out;
+    }
+
+    // A grid of item slots, `cols` across: `ids[i]` is the item in slot i (-1 for an empty slot), `counts[i]` how many (shown when more than one) and `names[id]` what the
+    // item is called (written in the slot, cut to fit). A click on an item reports `clicked`; pressing on an item and letting go over another slot reports `from` and
+    // `to` while the item's name follows the cursor (the game moves or swaps the items itself); dropping onto another grid reports on that grid, with `from_grid` the name of
+    // the grid it came from. `name` tells the grids apart.
+    fn item_grid(&mut self, name: String, cols: Int, ids: &Vec<Int>, counts: &Vec<Int>, names: &Vec<String>) -> GridEvent {
+        return self.item_grid_ex(name, cols, ids, counts, names, -1, false);
+    }
+
+    // The same with a slot marked as the selected one (`selected`, -1 for none: it is drawn in purple, like a chosen tab) and, when `all_counts` is true, the count shown on
+    // every slot that has an item (a count of 0 in red) instead of only the ones above one. A hotbar wants both.
+    fn item_grid_ex(&mut self, name: String, cols: Int, ids: &Vec<Int>, counts: &Vec<Int>, names: &Vec<String>, selected: Int, all_counts: Bool) -> GridEvent {
+        var ev = GridEvent { clicked: -1, from: -1, to: -1, from_grid: "" };
+        let n = ids.length();
+        if cols < 1 || n < 1 { return ev; }
+        let gap = 4.0f;
+        var cell = (self.content_w - gap * ((cols - 1) as Float)) / (cols as Float);
+        if cell > 64.0f { cell = 64.0f; }
+        let rows = (n + cols - 1) / cols;
+        let top = self.cy;
+        self.cy = self.cy + (cell + gap) * (rows as Float);
+        let free = self.mouse_free();
+        // which slot the mouse is over (-1 for none)
+        var over = -1;
+        var i = 0;
+        while i < n {
+            let x = self.content_x + ((i % cols) as Float) * (cell + gap);
+            let y = top + ((i / cols) as Float) * (cell + gap);
+            if free && self.mouse_in(x, y, cell, cell) { over = i; }
+            i = i + 1;
+        }
+        i = 0;
+        while i < n {
+            let x = self.content_x + ((i % cols) as Float) * (cell + gap);
+            let y = top + ((i / cols) as Float) * (cell + gap);
+            let item = ids.get(i);
+            var fill = 1;
+            if item >= 0 { fill = 0; }
+            if over == i && self.drag_key.length() > 0 && self.drag_slot != i || (over == i && item >= 0) { fill = 4; }
+            if self.drag_key == name && self.drag_slot == i && self.down { fill = 1; }
+            if self.carry_key == name && self.carry_slot == i { fill = 1; }
+            var ink = 2;
+            if i == selected && item >= 0 { fill = 3; ink = 0; }
+            self.paper_box(x, y, cell, cell, 6.0f, fill, 2, 0.0f);
+            if item >= 0 && !(self.drag_key == name && self.drag_slot == i && self.down) {
+                var label = "{item}";
+                if item < names.length() { label = names.get(item); }
+                let room = ((cell - 8.0f) / self.tw("M", 1.0f)) as Int;
+                if label.length() > room && room > 0 { label = label.substring(0, room); }
+                self.push_text(label, x + 4.0f, y + 4.0f, 1.0f, ink);
+                if i < counts.length() && ((all_counts && counts.get(i) >= 0) || counts.get(i) > 1) {
+                    let count_text = "{counts.get(i)}";
+                    var count_ink = 3;
+                    if i == selected { count_ink = 0; }
+                    if counts.get(i) == 0 { count_ink = 5; }
+                    self.push_text(count_text, x + cell - self.tw(count_text, 1.0f) - 4.0f, y + cell - self.th(1, 1.0f) - 4.0f, 1.0f, count_ink);
+                }
+            }
+            i = i + 1;
+        }
+        // keyboard and controller: every slot is a place for the ring; the activate button clicks it, the second button picks an item up and puts it down
+        if self.panel >= 0 {
+            var s = 0;
+            while s < n {
+                let id = self.next_id;
+                self.next_id = self.next_id + 1;
+                let sx = self.content_x + ((s % cols) as Float) * (cell + gap);
+                let sy = top + ((s / cols) as Float) * (cell + gap);
+                self.nav_next.push(id as Float); self.nav_next.push(sx); self.nav_next.push(sy); self.nav_next.push(cell); self.nav_next.push(cell); self.nav_next.push(0.0f);
+                if self.nav_on && self.nav_focus == id {
+                    self.nav_show(sx, sy, cell, cell);
+                    if self.nav_go { ev.clicked = s; }
+                    if self.nav_alt {
+                        if self.carry_key.length() == 0 {
+                            if ids.get(s) >= 0 {
+                                self.carry_key = name;
+                                self.carry_slot = s;
+                                var held = "{ids.get(s)}";
+                                if ids.get(s) < names.length() { held = names.get(ids.get(s)); }
+                                self.carry_label = held;
+                            }
+                        } else if self.carry_key == name && self.carry_slot == s {
+                            self.carry_key = "";
+                        } else {
+                            ev.from = self.carry_slot;
+                            ev.to = s;
+                            ev.from_grid = self.carry_key;
+                            self.carry_key = "";
+                        }
+                    }
+                    if self.carry_key.length() > 0 {
+                        self.tip = "holding {self.carry_label}";
+                        self.tip_x = (sx + cell) ;
+                        self.tip_y = sy;
+                    }
+                }
+                s = s + 1;
+            }
+        }
+        // pressing on an item starts a drag
+        if over >= 0 && self.pressed && self.drag_key.length() == 0 && ids.get(over) >= 0 {
+            self.drag_key = name;
+            self.drag_slot = over;
+            var label = "{ids.get(over)}";
+            if ids.get(over) < names.length() { label = names.get(ids.get(over)); }
+            self.drag_label = label;
+        }
+        // letting go
+        if !self.down && self.drag_key.length() > 0 && over >= 0 {
+            if self.drag_key == name {
+                if over == self.drag_slot { ev.clicked = over; } else { ev.from = self.drag_slot; ev.to = over; ev.from_grid = name; }
+            } else {
+                ev.from = self.drag_slot;
+                ev.to = over;
+                ev.from_grid = self.drag_key;
+            }
+        }
+        return ev;
+    }
+}

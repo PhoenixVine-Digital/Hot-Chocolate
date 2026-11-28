@@ -1,0 +1,95 @@
+// `use fs;` plus the new empty-map constructors. Works in a scratch directory it creates and removes.
+use fs;
+use collections;
+
+fn main() {
+    print(path_join("src/", "main"));                          // src/main
+    print(path_join("src", "main"));                           // src/main
+    print(path_file_name("a/b/c.txt"));                        // c.txt
+    print(path_parent("a/b/c.txt"));                           // a/b
+    print(path_extension("a/b/c.txt"));                        // txt
+    print("[{path_extension("a/.gitignore")}]");               // []
+    print(path_stem("a/b/c.txt"));                             // c
+
+    let dir = "hc_fs_demo_dir";
+    print(fs_create_dirs(dir));                                // true
+    print(fs_is_dir(dir));                                     // true
+    let file = path_join(dir, "notes.txt");
+    print(fs_exists(file));                                    // false
+
+    match fs_write_file(file, "first\n") {
+        Ok { value } => { print("wrote"); }                    // wrote
+        Err { error } => { print("write failed"); }
+    }
+    match fs_append_file(file, "second\n") {
+        Ok { value } => { print("appended"); }                 // appended
+        Err { error } => { print("append failed"); }
+    }
+    match fs_read_file(file) {
+        Ok { value } => { print("{value.length()} chars"); }   // 13 chars
+        Err { error } => { print("read failed"); }
+    }
+    print(fs_file_size(file));                                 // 13
+
+    fs_write_file(path_join(dir, "a.txt"), "x");
+    let names = fs_list_dir(dir);
+    print("{names.length()} {names.get(0)} {names.get(1)}");   // 2 a.txt notes.txt
+
+    match fs_read_file(path_join(dir, "missing.txt")) {
+        Ok { value } => { print("unexpected"); }
+        Err { error } => { print("missing file reported"); }   // missing file reported
+    }
+
+    fs_delete(path_join(dir, "a.txt"));
+    fs_delete(file);
+
+    // lines in, lines out
+    var todo = vec_of("buy milk");
+    todo.push("write code");
+    fs_write_lines(path_join(dir, "todo.txt"), &todo);
+    match fs_read_lines(path_join(dir, "todo.txt")) {
+        Some { value } => { print("{value.length()} lines: {value.get(0)} / {value.get(1)}"); }   // 2 lines: buy milk / write code
+        None => { print("no file"); }
+    }
+    fs_write_file(path_join(dir, "crlf.txt"), "one\r\ntwo\r\n\r\nfour\n");
+    match fs_read_lines(path_join(dir, "crlf.txt")) {
+        Some { value } => { print("{value.length()} [{value.get(1)}] [{value.get(2)}] [{value.get(3)}]"); }   // 4 [two] [] [four]
+        None => { print("no file"); }
+    }
+    fs_write_file(path_join(dir, "bar.txt"), "bar\r\nfoo\n");
+    match fs_read_lines(path_join(dir, "bar.txt")) {
+        Some { value } => { print("{value.get(0)} {value.get(1)}"); }   // bar foo  (a line ending in 'r' keeps its 'r')
+        None => { print("no file"); }
+    }
+    match fs_read_lines(path_join(dir, "nope.txt")) {
+        Some { value } => { print("unexpected"); }
+        None => { print("unreadable gives none"); }       // unreadable gives none
+    }
+
+    // a whole tree at once
+    let deep = path_join(dir, "a/b/c");
+    print(fs_create_dirs(deep));                               // true
+    fs_write_file(path_join(deep, "leaf.txt"), "x");
+    fs_write_file(path_join(dir, "a/top.txt"), "y");
+    print(fs_delete(dir));                                     // false (not empty)
+    print(fs_delete_all(dir));                                 // true
+    print(fs_exists(dir));                                     // false
+    print(fs_delete_all(dir));                                 // false (already gone)
+
+    var seen = hash_set_empty();
+    print("{seen.is_empty()}");                                // true
+    seen.add("x");
+    seen.add("x");
+    print("{seen.length()} {seen.contains("x")} {seen.is_empty()}");   // 1 true false
+
+    var counts = hash_map_empty(0);
+    counts.register("a", 2);
+    print("{counts.get_or("a", 9)} {counts.get_or("b", 9)}");  // 2 9
+    var by_id = int_hash_map_empty("none");
+    print("{by_id.is_empty()}");                                // true
+    by_id.register(3, "three");
+    print("{by_id.get_or(3, "?")} {by_id.get_or(1, "?")} {by_id.length()}");   // three ? 1
+    var ints = int_hash_set_empty();
+    ints.add(7);
+    print("{ints.contains(7)} {ints.contains(8)}");            // true false
+}

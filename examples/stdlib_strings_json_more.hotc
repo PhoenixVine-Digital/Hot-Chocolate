@@ -1,0 +1,36 @@
+// More of `strings` and `json`: parsing numbers, lines and words, and dotted JSON paths. Prints what the comments show.
+use strings;
+use json;
+
+fn main() {
+    if let Some { value: n } = str_parse_int("-42") { print(n); }                                  // -42
+    if let Some { value: _x } = str_parse_int("4x2") { print("bad"); } else { print("not a number"); }   // not a number
+    if let Some { value: d } = str_parse_double("2.5") { print(d); }                               // 2.5
+    print(str_is_blank("   "));                                                                    // true
+    print(str_strip_prefix("v1.2", "v"));                                                          // 1.2
+    print(str_strip_suffix("file.hotc", ".hotc"));                                                 // file
+    print(str_capitalize("fig"));                                                                  // Fig
+    print(str_reverse("abc"));                                                                     // cba
+    print(str_count("banana", "an"));                                                              // 2
+    print("[" + str_center("ab", 7, "*") + "]");                                                   // [**ab***]
+    let lines = str_lines("one\r\ntwo\nthree\n");
+    print("{lines.length()} {lines.get(1)}");                                                      // 3 two
+    let words = str_words("  the quick   fox ");
+    print("{words.length()} {words.get(2)}");                                                      // 3 fox
+
+    match json_parse("\{\"servers\": [\{\"host\": \"a\", \"port\": 80\}, \{\"host\": \"b\"\}], \"mode\": \"fast\"\}") {
+        Ok { value } => {
+            print(json_as_string(&json_path(&value, "servers.1.host"), "?"));                      // b
+            print(json_as_int(&json_path(&value, "servers.0.port"), -1));                          // 80
+            print(json_is_null(&json_path(&value, "servers.5.host")));                             // true
+            print(json_has(&value, "mode"));                                                       // true
+            json_remove(&value, "mode");
+            print(json_has(&value, "mode"));                                                       // false
+            let extra = json_object();
+            json_set(&extra, "debug", json_bool(true));
+            json_merge(&value, &extra);
+            print(json_to_string(&value));
+        }
+        Err { error } => { print(error); }
+    }
+}

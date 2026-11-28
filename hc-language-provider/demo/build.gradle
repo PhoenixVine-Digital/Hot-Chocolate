@@ -1,0 +1,76 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.143'
+    id 'hc'
+}
+
+group = 'digital.phoenixvine.hcdemo'
+version = '0.1.0'
+base.archivesName = 'hc_loader_demo'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+    maven { url = 'https://maven.parchmentmc.org' }
+}
+
+neoForge {
+    version = '21.1.248'
+
+    runs {
+        configureEach {
+            systemProperty 'neoforge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+        server {
+            server()
+            gameDirectory = file('run/server')
+            programArguments.addAll('--nogui')
+        }
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+    }
+
+    mods {
+        hc_loader_demo {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+hotChocolate {
+    compilerHome = file("$rootDir/../../build/install/hotchocolate")
+    sourceDirs file('src/main/hotc')
+    driverPackage = 'digital.phoenixvine.hcdemo.hc'
+}
+
+// The Hot Chocolate compile reads the Minecraft classes to check `extern` signatures, and 1.21.1's are Java 21 class files.
+tasks.withType(JavaExec).matching { it.name.startsWith('hcCompile') }.configureEach {
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+// A language provider must be a jar in the mods folder (FML loads it on the plugin layer), so put the built one there before a run.
+def providerJar = file('../provider/build/libs/hotchocolate-loader-0.1.0.jar')
+['server', 'client'].each { side ->
+    tasks.register("installLoader${side.capitalize()}", Copy) {
+        from providerJar
+        into "run/${side}/mods"
+    }
+}
+tasks.matching { it.name == 'runServer' }.configureEach { dependsOn 'installLoaderServer' }
+tasks.matching { it.name == 'runClient' }.configureEach { dependsOn 'installLoaderClient' }
+
+tasks.named('processResources', ProcessResources).configure {
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(project: project)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(21)
+}

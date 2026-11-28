@@ -1,0 +1,485 @@
+// --- Analyze: the IDE-facing, non-throwing front end of the compiler ---
+//
+// `analyze_sources` runs the SAME pipeline a real build does (lex -> parse -> merge -> `prepare_program` ->
+// the type checker) over a set of in-memory source files, but instead of stopping at the first thrown
+// error or printing strings it returns structured `Diag`s: which file, which line, and a source range.
+// It stops before code generation (`set_check_only_mode`), so it never writes a class file.
+//
+// Why it exists: the IntelliJ plugin used to carry a second, hand-written Kotlin lexer/parser/checker that
+// had to be re-taught every language change and so lagged the compiler (valid code flagged as errors). With
+// this entry point the plugin asks the compiler itself, so "what is an error" has exactly one definition.
+//
+// Position precision, honestly:
+//   * lexer / parse errors   -- exact token range (the lexer records every token's start/end offset);
+//   * type-check errors      -- the exact span of the expression being checked when the error was raised (the
+//                               parser records each expression's source span in a side table, ast/Spans.hotc);
+//                               nodes a pass synthesized have none and inherit the enclosing expression's span,
+//                               failing that the statement's whole line (leading/trailing blanks trimmed);
+//   * anything else (a pass that throws without a position, e.g. the duplicate-declaration check) --
+//                               `file = -1`, shown as a project-level problem.
+// A type-check error is attributed to a FILE through the name of the fn/method it was found in (a
+// `name -> file` table built from each file's own declarations before they are merged); if two files both
+// declare a method with the same name the first wins.
+
+pub struct Diag {
+    file: Int,
+    line: Int,
+    start: Int,
+    end: Int,
+    message: String,
+    // 0 = error, 1 = warning
+    severity: Int,
+    // Extra information a quick fix needs (e.g. `start:end:context` of the move behind a "use of moved value"), "" if none.
+    hint: String,
+}
+
+// Where an `impl Iface for Struct` header sits (file index + source range), so a diagnostic about the impl as a whole --
+// raised outside any fn, under the pseudo fn name `impl:Iface:Struct` -- can be placed on that header.
+pub struct ImplSite {
+    file: Int,
+    start: Int,
+    end: Int,
+}
+
+pub fn diag_vec_new() -> Vec<Diag> {
+    var v = vec_of(Diag { file: -1, line: 0, start: -1, end: -1, message: "", severity: 0, hint: "" });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub struct LineRange {
+    start: Int,
+    end: Int,
+}
+
+// The trimmed [start, end) of 1-based line `line` in `src`; (-1, -1) if the line doesn't exist.
+pub fn line_range(src: String, line: Int) -> LineRange {
+    var cur = 1;
+    var i = 0;
+    while i < src.length() && cur < line {
+        if src.codePointAt(i) == 10 { cur = cur + 1; }
+        i = i + 1;
+    }
+    if cur != line { return LineRange { start: -1, end: -1 }; }
+    var e = i;
+    while e < src.length() && src.codePointAt(e) != 10 {
+        e = e + 1;
+    }
+    var s0 = i;
+    while s0 < e && (src.codePointAt(s0) == 32 || src.codePointAt(s0) == 9) {
+        s0 = s0 + 1;
+    }
+    var e0 = e;
+    while e0 > s0 && (src.codePointAt(e0 - 1) == 32 || src.codePointAt(e0 - 1) == 9 || src.codePointAt(e0 - 1) == 13) {
+        e0 = e0 - 1;
+    }
+    return LineRange { start: s0, end: e0 };
+}
+
+// 1-based line and column of `offset` in `src`.
+pub struct LineCol {
+    line: Int,
+    col: Int,
+}
+
+pub fn line_col(src: String, offset: Int) -> LineCol {
+    var line = 1;
+    var last_nl = -1;
+    var i = 0;
+    while i < offset && i < src.length() {
+        if src.codePointAt(i) == 10 {
+            line = line + 1;
+            last_nl = i;
+        }
+        i = i + 1;
+    }
+    return LineCol { line: line, col: offset - last_nl };
+}
+
+// A checker error carries `@@<fn>@@<line>@@<message>` in check-only mode (see `TyChecker.error`).
+pub struct Marked {
+    positioned: Bool,
+    fn_name: String,
+    line: Int,
+    span_start: Int,
+    span_end: Int,
+    message: String,
+}
+
+pub fn parse_marked(err: String) -> Marked {
+    if err.length() < 2 || err.substring(0, 2) != "@@" {
+        return Marked { positioned: false, fn_name: "", line: 0, span_start: -1, span_end: -1, message: err };
+    }
+    let rest = err.substring(2, err.length());
+    let c1 = rest.indexOf("@@");
+    if c1 < 0 { return Marked { positioned: false, fn_name: "", line: 0, span_start: -1, span_end: -1, message: err }; }
+    let fn_name = rest.substring(0, c1);
+    let rest2 = rest.substring(c1 + 2, rest.length());
+    let c2 = rest2.indexOf("@@");
+    if c2 < 0 { return Marked { positioned: false, fn_name: "", line: 0, span_start: -1, span_end: -1, message: err }; }
+    let line = JInteger::parseInt(rest2.substring(0, c2));
+    let rest3 = rest2.substring(c2 + 2, rest2.length());
+    let c3 = rest3.indexOf("@@");
+    if c3 < 0 { return Marked { positioned: false, fn_name: "", line: 0, span_start: -1, span_end: -1, message: err }; }
+    let span_text = rest3.substring(0, c3);
+    let colon = span_text.indexOf(":");
+    var span_start = -1;
+    var span_end = -1;
+    if colon > 0 {
+        span_start = JInteger::parseInt(span_text.substring(0, colon));
+        span_end = JInteger::parseInt(span_text.substring(colon + 1, span_text.length()));
+    }
+    let message = rest3.substring(c3 + 2, rest3.length());
+    return Marked { positioned: true, fn_name: fn_name, line: line, span_start: span_start, span_end: span_end, message: message };
+}
+
+fn analyze_copy_ints(v: &Vec<Int>) -> Vec<Int> {
+    var out = empty_int_vec_ev();
+    var i = 0;
+    while i < v.length() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn analyze_register_impls(sites: &mut Registry<ImplSite>, p: &Program, file: Int) {
+    var k = 0;
+    while k < p.impls.length() {
+        let im = p.impls.get(k);
+        var iface = "";
+        if let Some { value: n } = im.interface_name { iface = n; }
+        if iface != "" {
+            let found = span_lookup_impl(&im);
+            if found != null {
+                let sp = found as Span;
+                sites.register("impl:{iface}:{im.struct_name}", ImplSite { file: file, start: sp.start, end: sp.end });
+            }
+        }
+        k = k + 1;
+    }
+}
+
+// Where `name` is declared on 1-based `line` of `src`: the identifier right after `let`/`var` (falling back to the first
+// whole-word occurrence on the line, then to the whole trimmed line).
+fn analyze_is_ident_char(c: Int) -> Bool {
+    return c == 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn analyze_name_range(src: String, line: Int, name: String) -> LineRange {
+    let lr = line_range(src, line);
+    if lr.start < 0 { return lr; }
+    let text = src.substring(lr.start, lr.end);
+    var at = 0;
+    var found = -1;
+    while found < 0 && at + name.length() <= text.length() {
+        if text.substring(at, at + name.length()) == name {
+            let before_ok = at == 0 || !analyze_is_ident_char(text.codePointAt(at - 1));
+            let after_ok = at + name.length() >= text.length() || !analyze_is_ident_char(text.codePointAt(at + name.length()));
+            if before_ok && after_ok { found = at; }
+        }
+        at = at + 1;
+    }
+    if found < 0 { return lr; }
+    return LineRange { start: lr.start + found, end: lr.start + found + name.length() };
+}
+
+fn analyze_unused_warnings(out: &mut Vec<Diag>, p: &Program, src: String, file: Int) {
+    let unused = find_unused_locals(p);
+    var i = 0;
+    while i < unused.length() {
+        let u = unused.get(i);
+        let r = analyze_name_range(src, u.line, u.name);
+        out.push(Diag { file: file, line: u.line, start: r.start, end: r.end, message: "unused variable '" + u.name + "'", severity: 1, hint: "" });
+        i = i + 1;
+    }
+}
+
+// The 1-based line of a top-level `static NAME` (or `pub static NAME`) declaration, or 0 when the text has none.
+fn analyze_static_line(src: String, name: String) -> Int {
+    var line_no = 1;
+    var start = 0;
+    var i = 0;
+    while i <= src.length() {
+        if i == src.length() || src.codePointAt(i) == 10 {
+            let line = src.substring(start, i);
+            let plain = "static " + name;
+            if line.length() > plain.length() && line.substring(0, plain.length()) == plain { return line_no; }
+            let public = "pub static " + name;
+            if line.length() > public.length() && line.substring(0, public.length()) == public { return line_no; }
+            line_no = line_no + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn analyze_static_warnings(out: &mut Vec<Diag>, p: &Program, src: String, file: Int) {
+    let hazards = find_static_hazards(p);
+    var i = 0;
+    while i < hazards.length() {
+        let h = hazards.get(i);
+        let line = analyze_static_line(src, h.name);
+        if line > 0 {
+            let r = analyze_name_range(src, line, h.name);
+            out.push(Diag { file: file, line: line, start: r.start, end: r.end, message: "static '" + h.name + "' calls into Minecraft ('" + h.type_name + "') while the class loads, which fails wherever the game is not bootstrapped (plain unit tests); build it lazily inside a function", severity: 1, hint: "" });
+        }
+        i = i + 1;
+    }
+}
+
+fn analyze_unreachable_warnings(out: &mut Vec<Diag>, p: &Program, src: String, file: Int) {
+    let dead = find_unreachable(p);
+    var i = 0;
+    while i < dead.length() {
+        let d = dead.get(i);
+        let r = line_range(src, d.line);
+        out.push(Diag { file: file, line: d.line, start: r.start, end: r.end, message: "unreachable code", severity: 1, hint: "" });
+        i = i + 1;
+    }
+}
+
+fn analyze_clamp(i: Int, hi: Int) -> Int {
+    if i < 0 { return 0; }
+    if i > hi { return hi; }
+    return i;
+}
+
+fn analyze_register_fns(files: &mut Registry<Int>, p: &Program, file: Int) {
+    var i = 0;
+    while i < p.fns.length() {
+        files.register(p.fns.get(i).name, file);
+        i = i + 1;
+    }
+    var j = 0;
+    while j < p.impls.length() {
+        let im = p.impls.get(j);
+        var k = 0;
+        while k < im.methods.length() {
+            files.register(im.methods.get(k).name, file);
+            k = k + 1;
+        }
+        var m = 0;
+        while m < im.static_methods.length() {
+            files.register(im.static_methods.get(m).name, file);
+            m = m + 1;
+        }
+        j = j + 1;
+    }
+}
+
+// Lex + parse every source, merge the ones that parsed, run the full pre-codegen pipeline and the type
+// checker on the merged program. `target` is the JDK target (17/21/25).
+pub static analyze_lock: JReentrantLockAn = JReentrantLockAn::new();
+
+extern class JReentrantLockAn = "java.util.concurrent.locks.ReentrantLock" {
+    fn new() -> Self;
+    fn lock(&self);
+    fn unlock(&self);
+}
+
+// Analysis uses process-wide state (check-only mode, the span table), so concurrent callers -- the IDE runs annotators on
+// a thread pool -- are serialized.
+pub fn analyze_sources(sources: &Vec<String>, target: Int) -> Vec<Diag> {
+    analyze_lock.lock();
+    span_clear();
+    var result = diag_vec_new();
+    try {
+        result = analyze_sources_locked(sources, target);
+    } finally {
+        span_clear();
+        set_check_only_mode(false);
+        analyze_lock.unlock();
+    }
+    return result;
+}
+
+fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
+    var diags = diag_vec_new();
+    var merged = parse_source_string("");
+    var fn_files = registry_new("__init__", -1);
+    var impl_sites = registry_new("__init__", ImplSite { file: -1, start: -1, end: -1 });
+    var all_parsed = true;
+    var warnings = diag_vec_new();
+
+    var i = 0;
+    while i < sources.length() {
+        let src = sources.get(i);
+        var lex = lexer_new(src);
+        var toks = lexer_new("").tokenize();
+        var lexed = false;
+        try {
+            toks = lex.tokenize();
+            lexed = true;
+        } catch (le: JRuntimeExceptionWatchCli) {
+            diags.push(Diag { file: i, line: 0, start: lex.pos, end: lex.pos + 1, message: le.getMessage(), severity: 0, hint: "" });
+            all_parsed = false;
+        }
+        if lexed {
+            var parser = parser_new(toks);
+            parser.tok_starts = analyze_copy_ints(&lex.starts);
+            parser.tok_ends = analyze_copy_ints(&lex.ends);
+            var file_prog = parse_source_string("");
+            var parsed = false;
+            try {
+                file_prog = parser.parse_program();
+                parsed = true;
+            } catch (pe: JRuntimeExceptionWatchCli) {
+                let at = analyze_clamp(parser.pos, lex.starts.length() - 1);
+                let s0 = lex.starts.get(at);
+                var e0 = lex.ends.get(at);
+                if e0 <= s0 { e0 = s0 + 1; }
+                diags.push(Diag { file: i, line: 0, start: s0, end: e0, message: pe.getMessage(), severity: 0, hint: "" });
+                all_parsed = false;
+            }
+            if parsed {
+                analyze_register_fns(&mut fn_files, &file_prog, i);
+                analyze_register_impls(&mut impl_sites, &file_prog, i);
+                analyze_unused_warnings(&mut warnings, &file_prog, src, i);
+                analyze_unreachable_warnings(&mut warnings, &file_prog, src, i);
+                analyze_static_warnings(&mut warnings, &file_prog, src, i);
+                merged = merge_program(merged, file_prog);
+            }
+        }
+        i = i + 1;
+    }
+
+    if all_parsed {
+        let dead_uses = find_unused_uses(sources);
+        var du = 0;
+        while du < dead_uses.length() {
+            let uu = dead_uses.get(du);
+            let ur2 = analyze_name_range(sources.get(uu.file), uu.line, uu.name);
+            warnings.push(Diag { file: uu.file, line: uu.line, start: ur2.start, end: ur2.end, message: "unused import '" + uu.name + "'", severity: 1, hint: "" });
+            du = du + 1;
+        }
+        let dead_fns = find_unused_functions(sources);
+        var df = 0;
+        while df < dead_fns.length() {
+            let uf = dead_fns.get(df);
+            let ur = analyze_name_range(sources.get(uf.file), uf.line, uf.name);
+            warnings.push(Diag { file: uf.file, line: uf.line, start: ur.start, end: ur.end, message: "unused function '" + uf.name + "'", severity: 1, hint: "" });
+            df = df + 1;
+        }
+    }
+
+    if all_parsed {
+        var errs = empty_str_vec2();
+        var checked = false;
+        try {
+            let prepared = prepare_program(merged, target, true, "");
+            set_check_only_mode(true);
+            errs = run_compile_program(prepared, "Analyzed", "Analyzed.class", target, false, empty_str_vec2(), true, "");
+            set_check_only_mode(false);
+            checked = true;
+        } catch (ce: JRuntimeExceptionWatchCli) {
+            set_check_only_mode(false);
+            diags.push(Diag { file: -1, line: 0, start: -1, end: -1, message: ce.getMessage(), severity: 0, hint: "" });
+        }
+        if checked {
+            var k = 0;
+            while k < errs.length() {
+                let raw = errs.get(k);
+                if raw != "" {
+                    let m = parse_marked(raw);
+                    var file = -1;
+                    var start = -1;
+                    var end = -1;
+                    if m.positioned && m.fn_name.length() > 5 && m.fn_name.substring(0, 5) == "impl:" {
+                        let site_found = impl_sites.get(m.fn_name);
+                        if let Some { value: site } = site_found {
+                            file = site.file;
+                            start = site.start;
+                            end = site.end;
+                        }
+                    } else if m.positioned {
+                        let found = fn_files.get(m.fn_name);
+                        if let Some { value: f } = found {
+                            file = f;
+                            if f >= 0 && m.span_start >= 0 && m.span_end > m.span_start {
+                                start = m.span_start;
+                                end = m.span_end;
+                            } else {
+                                if f >= 0 && m.line > 0 {
+                                    let r = line_range(sources.get(f), m.line);
+                                    start = r.start;
+                                    end = r.end;
+                                }
+                            }
+                        }
+                    }
+                    var shown = m.message;
+                    var hint = "";
+                    let trailer = shown.indexOf("~~moved:");
+                    if trailer >= 0 {
+                        hint = shown.substring(trailer + 8, shown.length());
+                        shown = shown.substring(0, trailer);
+                    }
+                    diags.push(Diag { file: file, line: m.line, start: start, end: end, message: shown, severity: 0, hint: hint });
+                }
+                k = k + 1;
+            }
+        }
+    }
+    // Warnings last, and only once the program is otherwise error-free -- fixing the errors first is what matters.
+    if diags.length() == 0 {
+        var w = 0;
+        while w < warnings.length() {
+            diags.push(warnings.get(w));
+            w = w + 1;
+        }
+    }
+    return diags;
+}
+
+// `SelfhostCLI check [--target N] <file-or-dir>...` -- prints one `path:line:col: error: message` per
+// diagnostic (`path: error: message` when it can't be pinned to a file) and exits 1 if there were any.
+pub fn run_check_cli(args: [String], off: Int, target: Int) {
+    var names = empty_str_vec2();
+    var sources = empty_str_vec2();
+    var a = off + 1;
+    while a < args.length {
+        let p = args[a];
+        let f = JFileCli::new(p);
+        if f.isDirectory() {
+            let files = sort_str_vec(collect_hotc_files(p));
+            var j = 0;
+            while j < files.length() {
+                names.push(files.get(j));
+                sources.push(read_source_file(files.get(j)));
+                j = j + 1;
+            }
+        } else {
+            names.push(p);
+            sources.push(read_source_file(p));
+        }
+        a = a + 1;
+    }
+    let diags = analyze_sources(&sources, target);
+    var errors = 0;
+    var n = 0;
+    while n < diags.length() {
+        let d = diags.get(n);
+        var kind = "error";
+        if d.severity == 1 { kind = "warning"; }
+        if d.file >= 0 {
+            var line = d.line;
+            var col = 1;
+            if d.start >= 0 {
+                let lc = line_col(sources.get(d.file), d.start);
+                line = lc.line;
+                col = lc.col;
+            }
+            let path = names.get(d.file);
+            print("{path}:{line}:{col}: {kind}: {d.message}");
+        } else {
+            print("<project>: {kind}: {d.message}");
+        }
+        if d.severity == 0 { errors = errors + 1; }
+        n = n + 1;
+    }
+    if errors > 0 {
+        JSystemCli::exit(1);
+    }
+    print("check: no errors");
+}

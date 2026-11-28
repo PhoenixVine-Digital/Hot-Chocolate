@@ -1,0 +1,1999 @@
+// The engine shell -- one object that owns the window and everything a game draws and measures with, so a game is its own code and little else.
+// `use engine;`
+//
+//     use engine;
+//
+//     fn main() {
+//         var eng = Engine::start("My game", 1280, 720);
+//         var turn = 0.0f;
+//         while eng.begin_frame() {
+//             turn = turn + eng.dt;
+//             if eng.key_down(256) { eng.quit(); }                                  // Esc
+//
+//             let cam = Camera3::orbit(0.0f, 0.5f, 0.0f, turn * 0.3f, 0.5f, 8.0f);
+//             eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);                              // clear to a sky colour, set up the camera and the light
+//             eng.draw_box(0.0f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f, 0.49f, 0.34f, 0.75f);     // a lit box: centre, half sizes, colour
+//             eng.end_3d();                                                         // the 3D picture goes to the window through the post effects
+//
+//             eng.begin_2d();
+//             eng.batch.rect(10.0f, 10.0f, 220.0f, 34.0f, 0.97f, 0.95f, 0.9f, 0.9f);
+//             eng.end_2d();
+//             eng.text("{eng.fps()} fps", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+//
+//             eng.ui.begin_panel("Options", 900.0f, 20.0f, 240.0f, 120.0f);        // panels: declare them anywhere in the frame, they are drawn last
+//             if eng.ui.button("Ping") { eng.play(ping, 0.8f); }                    // `let ping = eng.load_sound("assets/ping.wav");` before the loop
+//             eng.ui.end_panel();
+//             eng.end_frame();
+//         }
+//         eng.stop();
+//     }
+//
+// What it holds, all usable directly: `window`, `input`, `batch` (a `SpriteBatch`), `fx` (the `PostFx` settings: fog, outlines, vignette...), `target` (the
+// picture the 3D scene is drawn into), `ui` (the paper and ink panel toolkit: its frame is begun and ended for you, and its text fields get the keyboard),
+// `mixer` and `scape` (sound: the mixer is kept fed for you; `load_sound`, `play` and `play_at` cover the usual cases), `stats` (frame times; `stats.begin("name")` / `stats.end("name")` time a part of the frame), `lit` (the plain lit
+// shader), `dt` (seconds since the last frame, at most 0.05), `time`, `frame`, `width`, `height`, `mouse_x`, `mouse_y`, `scroll`.
+//
+// Light and shadow: the sun is `light_dir` / `light_color` / `ambient`. `eng.add_light(x, y, z, reach, r, g, b)` adds a point light for this frame (a lamp, a
+// glow; up to 8). `eng.enable_shadows(2048, 40.0f)` once, then each frame, before `begin_3d`, draw what casts shadows a first time:
+//
+//     if eng.begin_shadow(player_x, player_y, player_z) {      // the shadows cover `range` units round this point
+//         draw_scene(&eng);                                     // the same drawing as below (`draw_box`, your meshes after `use_shader`)
+//         eng.end_shadow();
+//     }
+//     eng.begin_3d(&cam, ...);
+//     draw_scene(&eng);
+//     eng.end_3d();
+//
+// Models: `let m = model_load("assets/models/tree.obj");` (OBJ or glTF files, with animation and skinning), then `eng.draw_model(&m, x, y, z, height, yaw, r, g, b)` in both passes.
+//
+// Your own meshes: between `begin_3d` and `end_3d`, call `eng.use_shader(&shader)` with a `lit_shader()` / `lit_ao_shader()` style shader (it is given the
+// camera and the light), bind a texture, and draw. `eng.view_projection` is what `VoxelWorld::draw_visible` wants.
+//
+// The window: it can be resized by dragging its edges (the 3D picture, the panels and the text follow: `eng.width` and `eng.height` are always the drawing
+// size, so lay things out from them each frame), F11 toggles fullscreen, and `set_fullscreen`, `set_window_size`, `set_vsync` and `set_msaa` change it from
+// code. The 3D picture is smoothed with 4 samples a pixel unless told otherwise (`ENGINE_MSAA=0` for none, `=8`). On a high-density screen the mouse position
+// is scaled to drawing pixels, so `eng.mouse_x` always matches `eng.width`.
+//
+// Every game gets these for free, as environment variables: `ENGINE_VSYNC=0` (uncapped frame rate, for measuring), `ENGINE_AUTOCLOSE=s` (quit after s
+// seconds), `ENGINE_SNAPSHOT=file.png` (write the frame as a picture at frame `ENGINE_SNAPSHOT_FRAME`, 90 by default; time then steps evenly so the
+// picture is the same every run), `ENGINE_POST=off` (skip the render target and effects), `ENGINE_MUTE=1` (silence), `ENGINE_UI=off` (no panels drawn), `ENGINE_STATS=1`, `ENGINE_MSAA=n` (samples a pixel, 0 for none),
+// `ENGINE_FULLSCREEN=1` (start fullscreen), `ENGINE_MOUSE=<frame>:<x>,<y>,<down>;...` (from that frame on the mouse is there, the left button down when 1: a click is two entries, down then up) and `ENGINE_KEYS=<frame>:<key>;...` (that key is pressed in that frame), `ENGINE_RESIZE=<w>x<h>@<frame>` (resize the window at that frame: a test hook) (print the frame times when the game stops).
+
+extern class EnvEng = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+    static fn nanoTime() -> Long;
+    static fn currentTimeMillis() -> Long;
+}
+
+extern class JIntegerEng = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+extern class JByteBufferEng = "java.nio.ByteBuffer" {
+    fn get(&self, index: Int) -> Byte;
+}
+
+extern class JFloatBufferEng = "java.nio.FloatBuffer" {
+    fn get(&self, index: Int) -> Float;
+}
+
+extern class BufferUtilsEng = "org.lwjgl.BufferUtils" {
+    static fn createByteBuffer(size: Int) -> JByteBufferEng;
+    static fn createFloatBuffer(size: Int) -> JFloatBufferEng;
+}
+
+extern class GL11Eng = "org.lwjgl.opengl.GL11" {
+    static fn glDrawBuffer(buf: Int) -> Unit;
+    static fn glReadBuffer(src: Int) -> Unit;
+    static fn glReadPixels(x: Int, y: Int, width: Int, height: Int, format: Int, type: Int, pixels: JByteBufferEng) -> Unit;
+    static fn glReadPixels(x: Int, y: Int, width: Int, height: Int, format: Int, type: Int, pixels: JFloatBufferEng) -> Unit;
+}
+
+extern class JFileWriterEng = "java.io.FileWriter" {
+    fn new(path: String) -> Self;
+    fn write(&self, s: String) -> Unit;
+    fn close(&self) -> Unit;
+}
+
+extern class JImageEng = "java.awt.image.BufferedImage" {
+    fn new(width: Int, height: Int, type: Int) -> Self;
+    fn setRGB(&self, x: Int, y: Int, rgb: Int) -> Unit;
+}
+
+extern class JRenderedEng = "java.awt.image.RenderedImage" {}
+
+extern class JFileEng = "java.io.File" {
+    fn new(path: String) -> Self;
+}
+
+extern class ImageIOEng = "javax.imageio.ImageIO" {
+    static fn write(image: JRenderedEng, format: String, output: JFileEng) -> Bool;
+}
+
+// Writes what is in the window (`width` by `height` pixels) to a PNG file.
+pub fn engine_save_picture(path: String, width: Int, height: Int) {
+    let pixels = BufferUtilsEng::createByteBuffer(width * height * 4);
+    GL11Eng::glReadPixels(0, 0, width, height, 6408, 5121, pixels);
+    let image = JImageEng::new(width, height, 1);
+    var y = 0;
+    while y < height {
+        var x = 0;
+        while x < width {
+            let at = ((height - 1 - y) * width + x) * 4;
+            let r = (pixels.get(at) as Int) & 255;
+            let g = (pixels.get(at + 1) as Int) & 255;
+            let b = (pixels.get(at + 2) as Int) & 255;
+            image.setRGB(x, y, (r << 16) | (g << 8) | b);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    ImageIOEng::write(image as JRenderedEng, "png", JFileEng::new(path));
+    print("picture written: {path}");
+}
+
+// A camera in the 3D world: where it is, what it looks at, how wide it sees (`fov`, the vertical angle in radians) and how near and far.
+pub struct Camera3 {
+    eye_x: Float,
+    eye_y: Float,
+    eye_z: Float,
+    target_x: Float,
+    target_y: Float,
+    target_z: Float,
+    fov: Float,
+    near: Float,
+    far: Float,
+}
+
+// A ray in the world: where it starts and which way it goes (a direction of length 1).
+pub struct EngineRay {
+    x: Float,
+    y: Float,
+    z: Float,
+    dx: Float,
+    dy: Float,
+    dz: Float,
+}
+
+impl Camera3 {
+    // A camera at (ex, ey, ez) looking at (tx, ty, tz).
+    static fn look(ex: Float, ey: Float, ez: Float, tx: Float, ty: Float, tz: Float) -> Camera3 {
+        return Camera3 { eye_x: ex, eye_y: ey, eye_z: ez, target_x: tx, target_y: ty, target_z: tz, fov: 0.87f, near: 0.1f, far: 400.0f };
+    }
+
+    // A camera circling (tx, ty, tz) at `distance`: `yaw` turns it round, `pitch` lifts it (0 level, 1.5 nearly overhead). A follow or editor camera.
+    static fn orbit(tx: Float, ty: Float, tz: Float, yaw: Float, pitch: Float, distance: Float) -> Camera3 {
+        let cp = Math::cos(pitch as Double) as Float;
+        return Camera3::look(tx + distance * cp * (Math::cos(yaw as Double) as Float), ty + distance * (Math::sin(pitch as Double) as Float),
+            tz + distance * cp * (Math::sin(yaw as Double) as Float), tx, ty, tz);
+    }
+
+    fn eye(&self) -> Vec3 {
+        return Vec3 { x: self.eye_x, y: self.eye_y, z: self.eye_z };
+    }
+
+    fn view(&self) -> Mat4 {
+        return Mat4::look_at(&self.eye(), &Vec3 { x: self.target_x, y: self.target_y, z: self.target_z }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
+    }
+
+    fn projection(&self, aspect: Float) -> Mat4 {
+        return Mat4::perspective(self.fov, aspect, self.near, self.far);
+    }
+
+    // The direction the camera looks in.
+    fn forward(&self) -> Vec3 {
+        return Vec3 { x: self.target_x - self.eye_x, y: self.target_y - self.eye_y, z: self.target_z - self.eye_z }.normalize();
+    }
+
+    // The ray from the camera through the window pixel (px, py) of a window `width` by `height`: what the mouse points at.
+    fn ray(&self, width: Float, height: Float, px: Float, py: Float) -> EngineRay {
+        let f = self.forward();
+        let r = f.cross(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }).normalize();
+        let u = r.cross(&f).normalize();
+        let tan_half = (Math::sin((self.fov * 0.5f) as Double) / Math::cos((self.fov * 0.5f) as Double)) as Float;
+        let sx = ((px / width) * 2.0f - 1.0f) * tan_half * (width / height);
+        let sy = (1.0f - (py / height) * 2.0f) * tan_half;
+        let d = Vec3 { x: f.x + r.x * sx + u.x * sy, y: f.y + r.y * sx + u.y * sy, z: f.z + r.z * sx + u.z * sy }.normalize();
+        return EngineRay { x: self.eye_x, y: self.eye_y, z: self.eye_z, dx: d.x, dy: d.y, dz: d.z };
+    }
+}
+
+// What a model viewer panel (`Engine::model_viewer_panel`) remembers: how it is turned, how far away, and whether it keeps turning; `slot` is where its picture goes.
+pub struct ModelViewer {
+    yaw: Float,
+    pitch: Float,
+    zoom: Float,
+    spin: Bool,
+    slot: PreviewSlot,
+}
+
+impl ModelViewer {
+    static fn new() -> ModelViewer {
+        return ModelViewer { yaw: 0.6f, pitch: 0.35f, zoom: 1.0f, spin: true, slot: PreviewSlot { x: 0.0f, y: 0.0f, w: 0.0f, h: 0.0f, drag_x: 0.0f, drag_y: 0.0f, wheel: 0.0f } };
+    }
+}
+
+// Where ENGINE_PROFILE says to write the profile (empty when it does not).
+fn engine_profile_path() -> String {
+    let p = EnvEng::getenv("ENGINE_PROFILE");
+    if p == null { return ""; }
+    return p;
+}
+
+// Prints how long it has been since `since` (a nanoTime) when logging is on.
+fn engine_mark(on: Bool, label: String, since: Long) {
+    if on { print("engine startup: {label} done at {(EnvEng::nanoTime() - since) / 1000000L} ms"); }
+}
+
+// The six sides of the view `view_projection` shows (left, right, bottom, top, near, far), each as a plane a, b, c, d with (a, b, c) of length 1 pointing into
+// the view: 24 numbers.
+pub fn frustum_planes(vp: &Mat4) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    var side = 0;
+    while side < 6 {
+        // a side is the fourth row of the matrix plus or minus one of the first three
+        let row = side / 2;
+        var sign = 1.0f;
+        if side % 2 == 1 { sign = 0.0f - 1.0f; }
+        var a = vp.m30 + sign * vp.m00;
+        var b = vp.m31 + sign * vp.m01;
+        var c = vp.m32 + sign * vp.m02;
+        var d = vp.m33 + sign * vp.m03;
+        if row == 1 { a = vp.m30 + sign * vp.m10; b = vp.m31 + sign * vp.m11; c = vp.m32 + sign * vp.m12; d = vp.m33 + sign * vp.m13; }
+        if row == 2 { a = vp.m30 + sign * vp.m20; b = vp.m31 + sign * vp.m21; c = vp.m32 + sign * vp.m22; d = vp.m33 + sign * vp.m23; }
+        var len = Math::sqrt((a * a + b * b + c * c) as Double) as Float;
+        if len < 0.0000001f { len = 1.0f; }
+        out.push(a / len);
+        out.push(b / len);
+        out.push(c / len);
+        out.push(d / len);
+        side = side + 1;
+    }
+    return out;
+}
+
+// Whether any of the sphere at (x, y, z) with radius r can be inside the view whose `frustum_planes` are given (false only when it lies wholly outside a side).
+pub fn frustum_sphere_visible(planes: &Vec<Float>, x: Float, y: Float, z: Float, r: Float) -> Bool {
+    if planes.length() < 24 { return true; }
+    var i = 0;
+    while i < 6 {
+        let dist = planes.get(i * 4) * x + planes.get(i * 4 + 1) * y + planes.get(i * 4 + 2) * z + planes.get(i * 4 + 3);
+        if dist < 0.0f - r { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// How many models `draw_model` and `instance_add` skipped this frame because they were outside the view (reset every `begin_frame`).
+static ENGINE_CULLED: Int = 0;
+
+// How many milliseconds of sound the engine's mixer keeps queued ahead of the sound card (50 by default). It is how long the program can stall (a long frame, a level loading, a window
+// being dragged) before the sound breaks up, and it is also the delay between a sound being asked for and heard, so a game where sounds need not answer at once (one that is mostly music)
+// sets it higher before `Engine::start`; a game of quick reactions leaves it. (With the sound card fed by a thread of its own, as the engine does by default, this is only the delay: a stall of the program does not break the sound up at all.) `ENGINE_AUDIO_AHEAD=<ms>` sets it from the environment (for tests).
+static ENGINE_AUDIO_AHEAD_MS: Int = 50;
+
+fn engine_audio_ahead() -> Int {
+    let text = EnvEng::getenv("ENGINE_AUDIO_AHEAD");
+    var ms = ENGINE_AUDIO_AHEAD_MS;
+    if text != null { ms = JIntegerEng::parseInt(text); }
+    if ms < 20 { ms = 20; }
+    if ms > 500 { ms = 500; }
+    return ms;
+}
+
+// Many copies of one model, drawn in one go per part (see `Engine::instance_add` and `draw_instances`).
+pub struct ModelInstances {
+    buf: InstanceBuffer,
+}
+
+impl ModelInstances {
+    // Room for `capacity` copies.
+    static fn new(capacity: Int) -> ModelInstances {
+        return ModelInstances { buf: InstanceBuffer::new(capacity) };
+    }
+
+    // Forgets the copies added so far (start of each pass).
+    fn clear(&self) {
+        self.buf.clear();
+    }
+
+    // How many copies are waiting to be drawn.
+    fn count(&self) -> Int {
+        return self.buf.count();
+    }
+}
+
+pub struct Engine {
+    window: Window,
+    input: Input,
+    // a point light's shadow: a cube of distances (`ps_tex`, six faces `ps_size` square, drawn into with `ps_fbo`), which of the lights (`ps_light`, -1 none) casts it,
+    // how far its shadow reaches, how strong it is, and where the light is while the faces are drawn
+    ps_tex: Int,
+    ps_fbo: Int,
+    ps_depth: Int,
+    ps_size: Int,
+    ps_range: Float,
+    ps_strength: Float,
+    ps_light: Int,
+    ps_x: Float,
+    ps_y: Float,
+    ps_z: Float,
+    in_point_shadow: Bool,
+    sun_vp: Mat4,
+    // the developer overlay (F3), console (the ` key) and profiler (ENGINE_PROFILE=file.csv): see `devtools.hotc`
+    dbg: DevState,
+    // how long the last frame took, in milliseconds, without the limit on `dt`
+    dev_period_ms: Float,
+    // ENGINE_UI=off: the panels are not drawn (a clean picture of the 3D scene for screenshots and tests)
+    hide_ui: Bool,
+    // how big the panels are drawn: 1.0 normal, 2.0 twice as big (the player's choice; a high-density screen adds its own factor). The size of the window in the units
+    // the panels use is `ui.vw` by `ui.vh`.
+    ui_scale: Float,
+    // the controller buttons of the last frame (for the navigation of the panels, which wants a press, not a hold)
+    nav_prev_pad: Int,
+    // `finish_ui` has run this frame
+    ui_finished: Bool,
+    // the key that turns panel navigation on and off (Tab; a game that uses Tab itself picks another: GLFW key number)
+    nav_key: Int,
+    // whether the last thing the player did was with the controller (a stick or a button) rather than the mouse: a game aims from the middle of the screen then, shows
+    // controller hints, and so on (`using_pad`)
+    pad_active: Bool,
+    pad_mx: Float,
+    pad_my: Float,
+    // whether models and instances outside the camera's view (or the sun's, in the shadow pass) are skipped (true unless ENGINE_CULL=off)
+    culling: Bool,
+    cam_planes: Vec<Float>,
+    light_planes: Vec<Float>,
+    // the instanced shaders (made the first time `instance_add` is called)
+    inst_ready: Bool,
+    lit_inst: Shader,
+    depth_inst: Shader,
+    // how see-through what is drawn next is (1 solid, 0 clear): `draw_box`, `draw_model` and the lit shaders use it, times a model part's own opacity. Only
+    // matters inside `begin_blend` ... `end_blend`
+    alpha: Float,
+    // true between `begin_blend` and `end_blend`
+    blending: Bool,
+    // the named, rebindable actions (keyboard, mouse and controller): add them and their bindings once, then ask `eng.actions.pressed(id)` / `.value(id)`; updated
+    // every frame
+    actions: ActionMap,
+    // the key bindings as the game made them (`remember_default_bindings`), for the controls panel's reset button
+    default_bindings: String,
+    // whether a rebind was waiting for a key when the controls panel was last drawn
+    controls_waiting: Bool,
+    // the first game controller as it was this frame (`pad.connected` is false when there is none)
+    pad: PadState,
+    text_renderer: TextRenderer,
+    batch: SpriteBatch,
+    target: RenderTarget,
+    fx: PostFx,
+    stats: FrameStats,
+    ui: Ui,
+    mixer: Mixer,
+    scape: Soundscape,
+    // models, textures and sounds loaded in the background (see assets.hotc); kept up to date every frame, two things made a frame
+    assets: Assets,
+    // whether `begin_3d` puts the listener (for `play_at` and areas of sound) at the camera; set it false to place the listener yourself with `set_listener`
+    auto_listener: Bool,
+    lit: Shader,
+    cube: Mesh,
+    white: Texture,
+    width: Int,
+    height: Int,
+    // seconds since the last frame (never more than 0.05, so a hitch does not fling things through walls), seconds since the start, frames so far
+    dt: Float,
+    // the simulation's own clock: it runs in equal steps (60 a second unless `set_sim_rate`), however fast the frames come (see `sim_step`)
+    sim: FixedTimestep,
+    sim_left: Int,
+    time: Float,
+    frame: Int,
+    last_ns: Long,
+    mouse_x: Float,
+    mouse_y: Float,
+    scroll: Float,
+    // whether the 3D picture goes through the render target and the post effects (true unless ENGINE_POST=off)
+    post: Bool,
+    // the camera of the current `begin_3d`
+    view: Mat4,
+    projection: Mat4,
+    view_projection: Mat4,
+    eye: Vec3,
+    // the light every lit shader is given: its direction (the way the light travels), its colour, and the fill light where it does not reach
+    light_dir: Vec3,
+    light_color: Vec3,
+    ambient: Vec3,
+    // hemisphere ambient light: the light that comes from everywhere, bluer or brighter from above than from below. `hemisphere` is how much of it replaces the flat
+    // `ambient` (0 none, 1 all); a surface facing up gets `ambient_sky`, one facing down `ambient_ground`, and the sides something between (`set_hemisphere`)
+    ambient_sky: Vec3,
+    ambient_ground: Vec3,
+    hemisphere: Float,
+    // shadows (after `enable_shadows`): the depth picture seen from the sun, how far round the focus it reaches, how dark the shadows are (0 to 1)
+    shadow_fbo: Int,
+    shadow_tex: Int,
+    shadow_size: Int,
+    shadow_range: Float,
+    shadow_strength: Float,
+    light_vp: Mat4,
+    // true between `begin_shadow` and `end_shadow`
+    in_shadow: Bool,
+    depth_shader: Shader,
+    // the same two for skinned models
+    depth_skinned: Shader,
+    lit_skinned: Shader,
+    // this frame's point lights, 7 numbers each: position, reach, colour
+    lights: [Float],
+    light_count: Int,
+    // samples a pixel for the smoothing of the 3D picture (0 for none), and a window resize asked for by the `ENGINE_RESIZE` test hook
+    msaa: Int,
+    resize_w: Int,
+    resize_h: Int,
+    resize_frame: Int,
+    // scripted input, for tests: from frame `script_frames[i]` on the mouse is at (`script_x[i]`, `script_y[i]`) with the left button down or up as `script_down[i]`; `key_frames[i]` is
+    // a frame in which the key `key_codes[i]` is pressed (see `ENGINE_MOUSE` and `ENGINE_KEYS` above)
+    script_frames: Vec<Int>,
+    script_x: Vec<Float>,
+    script_y: Vec<Float>,
+    script_down: Vec<Bool>,
+    key_frames: Vec<Int>,
+    key_codes: Vec<Int>,
+    snapshot_path: String,
+    snapshot_frame: Int,
+    autoclose_ms: Long,
+    started_ms: Long,
+    print_stats: Bool,
+}
+
+// `text` cut at every `sep` (for the test hooks below; the engine does not need `strings` for this).
+fn engine_split(text: String, sep: String) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    var rest = text;
+    var at = rest.indexOf(sep);
+    while at >= 0 {
+        out.push(rest.substring(0, at));
+        rest = rest.substring(at + sep.length(), rest.length());
+        at = rest.indexOf(sep);
+    }
+    out.push(rest);
+    return out;
+}
+
+impl Engine {
+    // Opens a window `width` by `height` pixels and gets everything ready to draw.
+    static fn start(title: String, width: Int, height: Int) -> Engine {
+        return Engine::start_font(title, width, height, 16);
+    }
+
+    // The same, with the text drawn by `text` about `font_px` pixels tall (16 by default).
+    static fn start_font(title: String, width: Int, height: Int, font_px: Int) -> Engine {
+        let t_begin = EnvEng::nanoTime();
+        // two things that need no graphics context are done on other threads while this one starts GLFW and opens the window (which is mostly waiting for the
+        // graphics driver): the picture of the letters (Java's drawing system takes a while to wake up) and the sound device
+        let pool = PhoenixPool::new(2);
+        let atlas_task = pool.spawn(|| text_atlas(font_px) as PhoenixObject);
+        let ahead_ms = engine_audio_ahead();
+        let mixer_task = pool.spawn(|| Mixer::open(44100, ahead_ms) as PhoenixObject);
+        if !GLFW::glfwInit() {
+            print("engine: could not start GLFW");
+        }
+        engine_mark(EnvEng::getenv("ENGINE_STARTUP") != null, "glfw init", t_begin);
+        let window = Window::new(width, height, title);
+        engine_mark(EnvEng::getenv("ENGINE_STARTUP") != null, "window and graphics context", t_begin);
+        if EnvEng::getenv("ENGINE_VSYNC") != null { GLFW::glfwSwapInterval(0); }
+        let input = Input::new();
+        input.enable_scroll(&window);
+        input.enable_text(&window);
+        var mixer = mixer_task.join() as Mixer;
+        engine_mark(EnvEng::getenv("ENGINE_STARTUP") != null, "sound device (waited for)", t_begin);
+        // the sound card is fed by a thread of its own, so a long frame cannot break the sound up (ENGINE_AUDIO_THREAD=0 feeds it from the frame loop, as it used to be). Not in a pictures run
+        // (ENGINE_SNAPSHOT): there the frames count as exact sixtieths of a second whatever the time, and what the audio clock does has to follow the frames to make the same picture every time
+        if EnvEng::getenv("ENGINE_AUDIO_THREAD") != "0" && EnvEng::getenv("ENGINE_SNAPSHOT") == null { mixer.start_pump(); }
+        if EnvEng::getenv("ENGINE_MUTE") != null { mixer.set_volume(0.0f); }
+        var snapshot_frame = 90;
+        let frame_text = EnvEng::getenv("ENGINE_SNAPSHOT_FRAME");
+        if frame_text != null { snapshot_frame = JIntegerEng::parseInt(frame_text); }
+        var autoclose_ms = 0L;
+        let autoclose_text = EnvEng::getenv("ENGINE_AUTOCLOSE");
+        if autoclose_text != null { autoclose_ms = (JIntegerEng::parseInt(autoclose_text) as Long) * 1000L; }
+        GL11::glEnable(GL11::GL_DEPTH_TEST);
+        var msaa = 4;
+        let msaa_text = EnvEng::getenv("ENGINE_MSAA");
+        if msaa_text != null { msaa = JIntegerEng::parseInt(msaa_text); }
+        if EnvEng::getenv("ENGINE_FULLSCREEN") != null { window.set_fullscreen(true); }
+        // ENGINE_RESIZE=800x500@30
+        // ENGINE_MOUSE="10:300,200,0;12:300,200,1;14:300,200,0" and ENGINE_KEYS="20:32;25:257"
+        var script_frames = Vec<Int> { data: [], len: 0 };
+        var script_x = Vec<Float> { data: [], len: 0 };
+        var script_y = Vec<Float> { data: [], len: 0 };
+        var script_down = Vec<Bool> { data: [], len: 0 };
+        let mouse_script = EnvEng::getenv("ENGINE_MOUSE");
+        if mouse_script != null {
+            let entries = engine_split(mouse_script, ";");
+            var e = 0;
+            while e < entries.length() {
+                let colon = entries.get(e).indexOf(":");
+                if colon > 0 {
+                    let parts = engine_split(entries.get(e).substring(colon + 1, entries.get(e).length()), ",");
+                    if parts.length() == 3 {
+                        script_frames.push(JIntegerEng::parseInt(entries.get(e).substring(0, colon)));
+                        script_x.push(JIntegerEng::parseInt(parts.get(0)) as Float);
+                        script_y.push(JIntegerEng::parseInt(parts.get(1)) as Float);
+                        script_down.push(JIntegerEng::parseInt(parts.get(2)) != 0);
+                    }
+                }
+                e = e + 1;
+            }
+        }
+        var key_frames = Vec<Int> { data: [], len: 0 };
+        var key_codes = Vec<Int> { data: [], len: 0 };
+        let key_script = EnvEng::getenv("ENGINE_KEYS");
+        if key_script != null {
+            let entries = engine_split(key_script, ";");
+            var e = 0;
+            while e < entries.length() {
+                let colon = entries.get(e).indexOf(":");
+                if colon > 0 {
+                    key_frames.push(JIntegerEng::parseInt(entries.get(e).substring(0, colon)));
+                    key_codes.push(JIntegerEng::parseInt(entries.get(e).substring(colon + 1, entries.get(e).length())));
+                }
+                e = e + 1;
+            }
+        }
+        var resize_w = 0;
+        var resize_h = 0;
+        var resize_frame = 0 - 1;
+        let resize_text = EnvEng::getenv("ENGINE_RESIZE");
+        if resize_text != null {
+            let x = resize_text.indexOf("x");
+            let at = resize_text.indexOf("@");
+            if x > 0 && at > x {
+                resize_w = JIntegerEng::parseInt(resize_text.substring(0, x));
+                resize_h = JIntegerEng::parseInt(resize_text.substring(x + 1, at));
+                resize_frame = JIntegerEng::parseInt(resize_text.substring(at + 1, resize_text.length()));
+            }
+        }
+        // ENGINE_STARTUP=1 prints how long each part of starting took (milliseconds since the window was asked for)
+        let startup_log = EnvEng::getenv("ENGINE_STARTUP") != null;
+        let text_renderer = TextRenderer::from_atlas(&(atlas_task.join() as TextAtlas), width, height);
+        pool.shutdown();
+        engine_mark(startup_log, "text atlas (waited for)", t_begin);
+        let batch = SpriteBatch::new(20000);
+        engine_mark(startup_log, "sprite batch", t_begin);
+        let target = RenderTarget::new_msaa(width, height, msaa);
+        engine_mark(startup_log, "render target", t_begin);
+        let fx = PostFx::new();
+        engine_mark(startup_log, "post effects", t_begin);
+        let ui = Ui::new(14, width, height);
+        engine_mark(startup_log, "panels (ui)", t_begin);
+        let scape = Soundscape::new();
+        let assets = Assets::new(2, mixer.rate);
+        let lit = lit_shader();
+        engine_mark(startup_log, "lit shader", t_begin);
+        let cube = Mesh::unit_cube_lit();
+        let white = Texture::white();
+        let depth_shader_made = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nout vec3 vWorld;\nvoid main() \{\n    vWorld = (uModel * vec4(aPos, 1.0)).xyz;\n    gl_Position = uMVP * vec4(aPos, 1.0);\n}\n", "#version 330 core\nin vec3 vWorld;\nuniform vec3 uLightPos;\nout vec4 FragColor;\nvoid main() \{\n    FragColor = vec4(length(vWorld - uLightPos), 0.0, 0.0, 1.0);\n}\n");
+        engine_mark(startup_log, "depth shader", t_begin);
+        let depth_skinned_made = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 3) in vec4 aJoints;\nlayout (location = 4) in vec4 aWeights;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nuniform mat4 uJoints[96];\nout vec3 vWorld;\nvoid main() \{\n    mat4 skin = aWeights.x * uJoints[int(aJoints.x)] + aWeights.y * uJoints[int(aJoints.y)] + aWeights.z * uJoints[int(aJoints.z)] + aWeights.w * uJoints[int(aJoints.w)];\n    vec4 p = skin * vec4(aPos, 1.0);\n    vWorld = (uModel * p).xyz;\n    gl_Position = uMVP * p;\n}\n", "#version 330 core\nin vec3 vWorld;\nuniform vec3 uLightPos;\nout vec4 FragColor;\nvoid main() \{\n    FragColor = vec4(length(vWorld - uLightPos), 0.0, 0.0, 1.0);\n}\n");
+        let lit_skinned_made = lit_skinned_shader();
+        engine_mark(startup_log, "skinned shaders", t_begin);
+        var engine = Engine {
+            window: window, input: input, ps_tex: 0, ps_fbo: 0, ps_depth: 0, ps_size: 0, ps_range: 20.0f, ps_strength: 0.0f, ps_light: 0 - 1, ps_x: 0.0f, ps_y: 0.0f, ps_z: 0.0f, in_point_shadow: false, sun_vp: Mat4::identity(), dbg: DevState::new(engine_profile_path()), dev_period_ms: 0.0f, hide_ui: EnvEng::getenv("ENGINE_UI") != null, ui_scale: engine_ui_scale_start(), nav_prev_pad: 0, ui_finished: false, nav_key: 258, pad_active: false, pad_mx: 0.0f, pad_my: 0.0f, sim: FixedTimestep::with_limit(60, 8), sim_left: 0, culling: EnvEng::getenv("ENGINE_CULL") == null, cam_planes: Vec<Float> { data: [], len: 0 }, light_planes: Vec<Float> { data: [], len: 0 }, inst_ready: false, lit_inst: Shader { program: 0 }, depth_inst: Shader { program: 0 }, alpha: 1.0f, blending: false, actions: ActionMap::new(), default_bindings: "", controls_waiting: false, pad: pad_none(), text_renderer: text_renderer, batch: batch,
+            target: target, fx: fx, stats: FrameStats::new(240),
+            ui: ui, mixer: mixer, scape: scape, assets: assets, auto_listener: true,
+            lit: lit, cube: cube, white: white,
+            width: width, height: height, dt: 0.016f, time: 0.0f, frame: 0, last_ns: EnvEng::nanoTime(),
+            mouse_x: 0.0f, mouse_y: 0.0f, scroll: 0.0f, post: EnvEng::getenv("ENGINE_POST") == null,
+            view: Mat4::identity(), projection: Mat4::identity(), view_projection: Mat4::identity(), eye: Vec3 { x: 0.0f, y: 0.0f, z: 0.0f },
+            light_dir: Vec3 { x: -0.4f, y: -1.0f, z: -0.3f }, light_color: Vec3 { x: 1.0f, y: 0.97f, z: 0.9f }, ambient: Vec3 { x: 0.42f, y: 0.4f, z: 0.5f }, ambient_sky: Vec3 { x: 0.42f, y: 0.4f, z: 0.5f }, ambient_ground: Vec3 { x: 0.42f, y: 0.4f, z: 0.5f }, hemisphere: 0.0f,
+            shadow_fbo: 0, shadow_tex: 0, shadow_size: 0, shadow_range: 40.0f, shadow_strength: 0.6f, light_vp: Mat4::identity(), in_shadow: false,
+            depth_shader: depth_shader_made,
+            depth_skinned: depth_skinned_made, lit_skinned: lit_skinned_made,
+            lights: [0.0f; 56], light_count: 0,
+            msaa: msaa, resize_w: resize_w, resize_h: resize_h, resize_frame: resize_frame,
+            script_frames: script_frames, script_x: script_x, script_y: script_y, script_down: script_down, key_frames: key_frames, key_codes: key_codes,
+            snapshot_path: EnvEng::getenv("ENGINE_SNAPSHOT"), snapshot_frame: snapshot_frame,
+            autoclose_ms: autoclose_ms, started_ms: EnvEng::currentTimeMillis(), print_stats: EnvEng::getenv("ENGINE_STATS") != null,
+        };
+        // ENGINE_WATCH=1: files loaded through `eng.assets` are read again when they change
+        if EnvEng::getenv("ENGINE_WATCH") != null { engine.assets.set_watch(true); }
+        // ENGINE_OVERLAY=1 starts with the overlay on; ENGINE_CONSOLE="cmd;cmd" opens the console and runs those commands (for pictures and tests)
+        if EnvEng::getenv("ENGINE_OVERLAY") != null { engine.dbg.overlay = true; }
+        let console_text = EnvEng::getenv("ENGINE_CONSOLE");
+        if console_text != null {
+            engine.dbg.console_open = true;
+            let cmds = str_split(console_text, ";");
+            var ci = 0;
+            while ci < cmds.length() {
+                engine.run_command(cmds.get(ci));
+                ci = ci + 1;
+            }
+        }
+        return engine;
+    }
+
+    // Starts a frame: works out `dt`, reads the mouse, clears the window. Returns false when the game should stop (the window was closed, `quit` was called).
+    fn begin_frame(&mut self) -> Bool {
+        if self.window.should_close() { return false; }
+        self.stats.begin_frame();
+        let now = EnvEng::nanoTime();
+        self.dev_period_ms = ((now - self.last_ns) as Float) / 1000000.0f;
+        var dt = ((now - self.last_ns) as Float) / 1000000000.0f;
+        self.last_ns = now;
+        if dt > 0.05f { dt = 0.05f; }
+        if self.snapshot_path != null { dt = 0.016f; }
+        self.dt = dt;
+        // the simulation owes steps for the real time of this frame (a pictures run counts every frame as exactly 1/60 s, so it is the same every time)
+        var real = self.dev_period_ms / 1000.0f;
+        if real > 0.25f { real = 0.25f; }
+        if self.snapshot_path != null { real = 1.0f / 60.0f; }
+        self.sim_left = self.sim.advance(real);
+        self.time = self.time + dt;
+        ENGINE_CULLED = 0;
+        self.input.update_mouse(&self.window);
+        self.mouse_x = self.input.mouse_x;
+        self.mouse_y = self.input.mouse_y;
+        self.scroll = self.input.scroll;
+        let polled = self.actions.poll_keys();
+        let frame_input = self.input.frame(&self.window, &polled);
+        self.pad = frame_input.pad;
+        self.update_pad_mode(self.input.mouse_button_down(&self.window, 0) || self.input.mouse_button_down(&self.window, 1));
+        if self.dbg.console_open || self.ui.nav_on { self.actions.update(&input_frame_empty()); } else { self.actions.update(&frame_input); }
+        if self.input.just_pressed(&self.window, 292) { self.dbg.overlay = !self.dbg.overlay; }
+        if self.input.just_pressed(&self.window, 96) {
+            self.dbg.console_open = !self.dbg.console_open;
+            // (the ` that opened it was typed too: forget it)
+            let ignored = self.input.take_typed();
+        }
+        self.dbg.lines = Vec<String> { data: [], len: 0 };
+        self.read_dev_signal();
+        if self.dbg.record_until_ms > 0L && EnvEng::currentTimeMillis() >= self.dbg.record_until_ms {
+            self.dbg.record_until_ms = 0L;
+            let frames = self.mixer.stop_recording();
+            self.dbg.print("recording stopped: {frames} frames");
+            print("recording stopped: {frames} frames");
+        }
+        // the window changed size (dragged, fullscreen, a hook): everything that depends on the size follows
+        if self.resize_frame >= 0 && self.frame == self.resize_frame { self.window.set_size(self.resize_w, self.resize_h); }
+        if self.input.just_pressed(&self.window, 300) { self.window.set_fullscreen(!self.window.is_fullscreen()); }
+        let fb_w = self.window.framebuffer_width();
+        let fb_h = self.window.framebuffer_height();
+        if fb_w > 0 && fb_h > 0 && (fb_w != self.width || fb_h != self.height) { self.resized(fb_w, fb_h); }
+        // the mouse is measured in window units, the picture in pixels: scale (they differ on a high-density screen)
+        let win_w = self.window.window_width();
+        let win_h = self.window.window_height();
+        if win_w > 0 && win_h > 0 {
+            self.mouse_x = self.mouse_x * (self.width as Float) / (win_w as Float);
+            self.mouse_y = self.mouse_y * (self.height as Float) / (win_h as Float);
+        }
+        let scripted = self.script_index();
+        if scripted >= 0 {
+            self.mouse_x = self.script_x.get(scripted);
+            self.mouse_y = self.script_y.get(scripted);
+        }
+        self.window.clear(0.0f, 0.0f, 0.0f);
+        self.light_count = 0;
+        self.mixer.update();
+        self.assets.update(&mut self.mixer, 2);
+        // the panels: their frame starts here; while a text field is being edited it is given the keyboard
+        let editing = self.ui.has_focus();
+        var dpi = 1.0f;
+        if win_w > 0 { dpi = (self.width as Float) / (win_w as Float); }
+        if dpi < 1.0f { dpi = 1.0f; }
+        if dpi > 4.0f { dpi = 4.0f; }
+        self.ui.set_scale(self.ui_scale * dpi);
+        self.ui.begin(self.mouse_x, self.mouse_y, self.left_down(), self.scroll);
+        let typed = self.input.take_typed();
+        self.ui.dt = dt;
+        self.ui.set_mouse_right(self.input.mouse_button_down(&self.window, 1));
+        if self.ui.popup_key.length() > 0 && !editing && self.input.just_pressed(&self.window, 256) { self.ui.close_popup(); }
+        self.nav_step(editing);
+        if editing {
+            self.ui.set_keys(typed, self.input.key_repeat(&self.window, 259), self.input.key_repeat(&self.window, 261), self.input.key_repeat(&self.window, 263),
+                self.input.key_repeat(&self.window, 262), self.input.just_pressed(&self.window, 268), self.input.just_pressed(&self.window, 269),
+                self.input.just_pressed(&self.window, 257), self.input.just_pressed(&self.window, 256));
+            self.ui.set_keys_vertical(self.input.key_repeat(&self.window, 265), self.input.key_repeat(&self.window, 264));
+        }
+        return true;
+    }
+
+    // ---- navigating the panels without the mouse ----
+
+    // Switches the keyboard and controller navigation of the panels on or off (the player does it with Tab or the controller's Start button, and leaves it with
+    // Escape or B): one widget has a purple ring, the arrows or D-pad move it, Enter or A presses it. While it is on the game's own actions read nothing and `key_down`
+    // and `key_pressed` hide the arrows, Enter, Escape and Space, so a menu can be worked without the player also walking about.
+    fn ui_navigate(&mut self, on: Bool) {
+        self.ui.nav_enable(on);
+    }
+
+    // Whether the player is playing with the controller right now: true from the moment a button is pressed or a stick moved, false again when the mouse moves or a
+    // mouse button goes down. A game aims from the middle of the screen (or from the character) while it is true, and shows controller hints.
+    fn using_pad(&self) -> Bool {
+        return self.pad_active;
+    }
+
+    // Works out `using_pad` for this frame (called by `begin_frame`; `mouse_x`, `mouse_y` and `pad` are this frame's).
+    fn update_pad_mode(&mut self, mouse_down: Bool) {
+        var moved = engine_abs(self.mouse_x - self.pad_mx) + engine_abs(self.mouse_y - self.pad_my);
+        self.pad_mx = self.mouse_x;
+        self.pad_my = self.mouse_y;
+        if moved > 3.0f || mouse_down { self.pad_active = false; }
+        if self.pad.connected {
+            let pushed = engine_abs(self.pad.lx) > 0.3f || engine_abs(self.pad.ly) > 0.3f || engine_abs(self.pad.rx) > 0.3f || engine_abs(self.pad.ry) > 0.3f || self.pad.lt > 0.3f || self.pad.rt > 0.3f;
+            if pushed || self.pad.buttons != 0 { self.pad_active = true; }
+        }
+    }
+
+    // Whether panel navigation is on.
+    fn navigating(&self) -> Bool {
+        return self.ui.nav_on;
+    }
+
+    // One frame of navigation: turns it on and off and passes the presses to the panels (called by `begin_frame`, right after the panels' frame starts).
+    fn nav_step(&mut self, editing: Bool) {
+        let now = self.pad.buttons;
+        let before = self.nav_prev_pad;
+        self.nav_prev_pad = now;
+        if editing || self.dbg.console_open { return; }
+        let tab = self.input.just_pressed(&self.window, self.nav_key);
+        if tab || pad_edge(now, before, PAD_START) {
+            self.ui.nav_enable(!self.ui.nav_on);
+            return;
+        }
+        if !self.ui.nav_on { return; }
+        if self.input.just_pressed(&self.window, 256) || pad_edge(now, before, PAD_B) {
+            self.ui.nav_enable(false);
+            return;
+        }
+        let up = self.input.key_repeat(&self.window, 265) || pad_edge(now, before, PAD_UP);
+        let down = self.input.key_repeat(&self.window, 264) || pad_edge(now, before, PAD_DOWN);
+        let left = self.input.key_repeat(&self.window, 263) || pad_edge(now, before, PAD_LEFT);
+        let right = self.input.key_repeat(&self.window, 262) || pad_edge(now, before, PAD_RIGHT);
+        self.ui.set_nav_alt(self.input.just_pressed(&self.window, 71) || pad_edge(now, before, PAD_X));
+        let go = self.input.just_pressed(&self.window, 257) || self.input.just_pressed(&self.window, 335) || self.input.just_pressed(&self.window, 32) || pad_edge(now, before, PAD_A);
+        self.ui.set_nav(up, down, left, right, go);
+    }
+
+    // Draws the panels and the developer tools now (`end_frame` does it if you have not). Call it before `draw_model_preview` so that the picture comes after the panels.
+    fn finish_ui(&mut self) {
+        if self.ui_finished { return; }
+        self.dev_draw();
+        self.dev_record();
+        if !self.hide_ui { self.ui.end(); }
+        self.ui_finished = true;
+    }
+
+    // Draws `model` turning at angle `yaw`, seen from `pitch` radians above and `zoom` times the usual distance, into the rectangle a panel set aside (`ui.preview_slot`)
+    // on a pale background, lit by the sun alone. It is drawn straight onto the finished window, so call it after `finish_ui` and before `end_frame`, and it is over
+    // anything else in that place (the effects and the anti-aliasing do not reach it). The model is made 2 units tall.
+    fn draw_model_preview(&mut self, model: &Model, slot: &PreviewSlot, yaw: Float, pitch: Float, zoom: Float) {
+        if slot.w < 4.0f || slot.h < 4.0f { return; }
+        let ix = slot.x as Int;
+        let iw = slot.w as Int;
+        let ih = slot.h as Int;
+        let iy = self.height - (slot.y as Int) - ih;
+        GL11::glViewport(ix, iy, iw, ih);
+        GL11Ui::glEnable(3089);
+        GL11Ui::glScissor(ix, iy, iw, ih);
+        self.window.clear(0.93f, 0.90f, 0.83f);
+        var distance = 4.2f * zoom;
+        if distance < 1.5f { distance = 1.5f; }
+        let cam = Camera3::orbit(0.0f, 1.0f, 0.0f, 1.2f, pitch, distance);
+        self.view = cam.view();
+        self.projection = cam.projection(slot.w / slot.h);
+        self.view_projection = self.projection.multiply(&self.view);
+        self.eye = cam.eye();
+        self.cam_planes = frustum_planes(&self.view_projection);
+        let saved_lights = self.light_count;
+        let saved_shadow = self.shadow_strength;
+        self.light_count = 0;
+        self.shadow_strength = 0.0f;
+        GL11::glEnable(GL11::GL_DEPTH_TEST);
+        self.use_shader(&self.lit);
+        self.white.bind();
+        self.draw_model(model, 0.0f, 0.0f, 0.0f, 2.0f, yaw, 1.0f, 1.0f, 1.0f);
+        self.light_count = saved_lights;
+        self.shadow_strength = saved_shadow;
+        GL11Ui::glDisable(3089);
+        GL11::glViewport(0, 0, self.width, self.height);
+    }
+
+    // A panel that shows a model turning, with what is known about it: the picture (drag to turn it, the wheel zooms), then its size, how many triangles and parts it has,
+    // which parts are see-through or bumpy, and its animations. Call it between `ui.begin` and `ui.end` like any panel, and then, after `finish_ui`, `draw_viewer` with the
+    // same model to put the picture in. For looking at a model made in Blockbench or Blender from inside the engine (with `ENGINE_WATCH=1` it changes as the file is saved).
+    fn model_viewer_panel(&mut self, title: String, x: Float, y: Float, w: Float, h: Float, model: &Model, v: &mut ModelViewer) {
+        self.ui.begin_panel(title, x, y, w, h);
+        var slot_h = h - 36.0f - 225.0f;
+        if slot_h < 80.0f { slot_h = 80.0f; }
+        v.slot = self.ui.preview_slot(slot_h);
+        v.yaw = v.yaw + v.slot.drag_x * 0.012f;
+        v.pitch = v.pitch + v.slot.drag_y * 0.01f;
+        if v.pitch > 1.4f { v.pitch = 1.4f; }
+        if v.pitch < -0.2f { v.pitch = -0.2f; }
+        v.zoom = v.zoom * (1.0f - 0.1f * v.slot.wheel);
+        if v.zoom < 0.4f { v.zoom = 0.4f; }
+        if v.zoom > 3.0f { v.zoom = 3.0f; }
+        if v.spin { v.yaw = v.yaw + self.dt * 0.6f; }
+        if !model.ok {
+            self.ui.label_colored("no model (not read yet, or the file has no triangles)", 5);
+        } else {
+            self.ui.label("{model.triangles} triangles in {model.parts.length()} parts");
+            self.ui.label("size {ui_num(model.size_x)} by {ui_num(model.size_y)} by {ui_num(model.size_z)}");
+            var seen_alpha = 0;
+            var seen_bumpy = 0;
+            var seen_textured = 0;
+            var pi = 0;
+            while pi < model.parts.length() {
+                if model.parts.get(pi).blend { seen_alpha = seen_alpha + 1; }
+                if model.parts.get(pi).has_normal { seen_bumpy = seen_bumpy + 1; }
+                if model.parts.get(pi).textured { seen_textured = seen_textured + 1; }
+                pi = pi + 1;
+            }
+            self.ui.label("{seen_textured} with a picture, {seen_alpha} see-through, {seen_bumpy} bumpy");
+            if model.anims.length() == 0 {
+                self.ui.label_colored("no animations", 3);
+            } else {
+                var ai = 0;
+                while ai < model.anims.length() && ai < 4 {
+                    self.ui.label_colored("{model.anims.get(ai).name}  {ui_num(model.anims.get(ai).duration)} s", 3);
+                    ai = ai + 1;
+                }
+            }
+        }
+        v.spin = self.ui.checkbox("keep turning", v.spin);
+        if self.ui.button("reset the view") {
+            v.yaw = 0.6f;
+            v.pitch = 0.35f;
+            v.zoom = 1.0f;
+        }
+        self.ui.end_panel();
+    }
+
+    // Puts the picture of the model into the viewer panel's rectangle (after `finish_ui`).
+    fn draw_viewer(&mut self, model: &Model, v: &ModelViewer) {
+        if !model.ok { return; }
+        self.draw_model_preview(model, &v.slot, v.yaw, v.pitch, v.zoom);
+    }
+
+    // Ends a frame: shows it, and looks after the snapshot and auto-close hooks.
+    fn end_frame(&mut self) {
+        self.finish_ui();
+        self.ui_finished = false;
+        self.frame = self.frame + 1;
+        if self.snapshot_path != null && self.frame == self.snapshot_frame { engine_save_picture(self.snapshot_path, self.width, self.height); }
+        self.window.present();
+        self.stats.end_frame();
+        if self.autoclose_ms > 0L && EnvEng::currentTimeMillis() - self.started_ms > self.autoclose_ms { self.window.request_close(); }
+    }
+
+    // Everything that depends on the size of the drawing area, for a new size: the viewport, the 3D picture, the text, the panels.
+    fn resized(&mut self, w: Int, h: Int) {
+        self.width = w;
+        self.height = h;
+        GL11::glViewport(0, 0, w, h);
+        self.target.free();
+        self.target = RenderTarget::new_msaa(w, h, self.msaa);
+        self.text_renderer.set_screen(w, h);
+        self.ui.set_screen(w, h);
+    }
+
+    // Changes the smoothing of the 3D picture: samples a pixel (0 for none, 2, 4, 8).
+    fn set_msaa(&mut self, samples: Int) {
+        if samples == self.msaa { return; }
+        self.msaa = samples;
+        self.target.free();
+        self.target = RenderTarget::new_msaa(self.width, self.height, samples);
+    }
+
+    fn set_fullscreen(&self, on: Bool) {
+        self.window.set_fullscreen(on);
+    }
+
+    fn set_window_size(&self, w: Int, h: Int) {
+        self.window.set_size(w, h);
+    }
+
+    fn set_vsync(&self, on: Bool) {
+        self.window.set_vsync(on);
+    }
+
+    // Lets the window's edges be dragged (the default), or not (for a game laid out for one size).
+    fn set_resizable(&self, on: Bool) {
+        self.window.set_resizable(on);
+    }
+
+    // Asks the game to stop: the next `begin_frame` returns false.
+    fn quit(&self) {
+        self.window.request_close();
+    }
+
+    // Closes the window. Call once after the frame loop.
+    fn stop(&self) {
+        if self.print_stats { print("engine: {self.stats.report()}"); }
+        self.dev_write_profile();
+        self.assets.shutdown();
+        self.mixer.close();
+        self.window.close();
+    }
+
+    // ---- settings and controls ----
+
+    // Applies saved settings (`use settings;`) to the engine: `volume`, `fullscreen`, `vsync`, `msaa`, `ui_scale` and `bindings` (the key bindings as `actions.save_text()` gave them).
+    // A setting that was never saved leaves the engine as it is.
+    fn apply_settings(&mut self, s: &Settings) {
+        self.mixer.set_volume(s.get_float("volume", self.mixer.volume));
+        if s.has("fullscreen") && s.get_bool("fullscreen", false) != self.window.is_fullscreen() { self.set_fullscreen(s.get_bool("fullscreen", false)); }
+        if s.has("vsync") { self.set_vsync(s.get_bool("vsync", true)); }
+        if s.has("msaa") && s.get_int("msaa", self.msaa) != self.msaa { self.set_msaa(s.get_int("msaa", self.msaa)); }
+        if s.has("ui_scale") { self.ui_scale = s.get_float("ui_scale", 1.0f); }
+        if s.has("bindings") {
+            let loaded = self.actions.load_text(s.get_string("bindings", ""));
+        }
+    }
+
+    // Writes the engine's current options into `s` (then `s.save()`): the same names `apply_settings` reads.
+    fn capture_settings(&self, s: &mut Settings) {
+        s.set_float("volume", self.mixer.volume);
+        s.set_bool("fullscreen", self.window.is_fullscreen());
+        s.set_int("msaa", self.msaa);
+        s.set_float("ui_scale", self.ui_scale);
+        s.set_string("bindings", self.actions.save_text());
+    }
+
+    // Remembers the key bindings as they are now (call it once the game has made its actions) so that the controls panel can offer to put them back.
+    fn remember_default_bindings(&mut self) {
+        self.default_bindings = self.actions.save_text();
+    }
+
+    // A panel that lists every action of `eng.actions` with its keys and buttons (as `describe` words): click one and press the key, mouse button or controller button
+    // it should have (Escape cancels). Draw it between frames like any panel. Returns true on the frame a binding changed (a moment to save the settings).
+    fn controls_panel(&mut self, title: String, x: Float, y: Float, w: Float, h: Float) -> Bool {
+        let was_capturing = self.controls_waiting;
+        self.ui.begin_panel(title, x, y, w, h);
+        var a = 0;
+        while a < self.actions.count() {
+            self.ui.row(2);
+            self.ui.label(self.actions.name(a));
+            var shown = self.actions.describe(a);
+            if self.actions.capturing() && self.actions.capture_action == a { shown = "press a key..."; }
+            if self.ui.button(shown) {
+                if self.actions.capturing() { self.actions.cancel_capture(); }
+                self.actions.start_capture(a, 0);
+            }
+            a = a + 1;
+        }
+        if self.default_bindings.length() > 0 {
+            self.ui.spacer(6.0f);
+            if self.ui.button("put the keys back") {
+                let loaded = self.actions.load_text(self.default_bindings);
+                if self.actions.capturing() { self.actions.cancel_capture(); }
+            }
+        }
+        self.ui.end_panel();
+        self.controls_waiting = self.actions.capturing();
+        return was_capturing && !self.actions.capturing();
+    }
+
+    // ---- the simulation clock ----
+    //
+    // `dt` changes with every frame; a game's physics and rules want the same step every time, so that a jump is as high at 30 frames a second as at 144 and the same
+    // inputs give the same result. Each frame runs the simulation as many fixed steps as the real time calls for (none, one or several):
+    //
+    //     while eng.sim_step() { player.step(&world, eng.sim_dt()); }
+    //     let shown = lerp(before_the_last_step, after, eng.sim_alpha());      // what to draw, so that 60 steps a second still look smooth at 144 frames a second
+    //
+    // A frame that took very long runs at most 8 steps and the rest of its time is dropped (see `sim_dropped`), so a hitch never snowballs.
+
+    // Sets how many simulation steps run a second (60 to start with).
+    fn set_sim_rate(&mut self, steps_per_second: Int) {
+        var hz = steps_per_second;
+        if hz < 1 { hz = 1; }
+        var cap = hz / 8;
+        if cap < 4 { cap = 4; }
+        self.sim = FixedTimestep::with_limit(hz, cap);
+        self.sim_left = 0;
+    }
+
+    // True once for each simulation step this frame owes: `while eng.sim_step() { ... }`.
+    fn sim_step(&mut self) -> Bool {
+        if self.sim_left <= 0 { return false; }
+        self.sim_left = self.sim_left - 1;
+        return true;
+    }
+
+    // The length of a simulation step in seconds: give it to the simulation as its `dt`.
+    fn sim_dt(&self) -> Float {
+        return self.sim.step_seconds();
+    }
+
+    // How far this frame is into the next step, 0 up to just under 1: blend the state before the last step and after it by this when drawing.
+    fn sim_alpha(&self) -> Float {
+        return self.sim.alpha();
+    }
+
+    // Steps given up because a frame took too long.
+    fn sim_dropped(&self) -> Int {
+        return self.sim.dropped_steps();
+    }
+
+    // ---- developer tools ----
+
+    // Adds a line to the overlay for this frame (call it every frame you want it shown): `eng.dev_line("pieces {n}")`.
+    fn dev_line(&mut self, text: String) {
+        self.dbg.lines.push(text);
+    }
+
+    // Writes a line in the console.
+    fn console_print(&mut self, text: String) {
+        self.dbg.print(text);
+    }
+
+    // The next command the engine did not know (typed in the console), or "" when there is none. Answer it with `console_print`.
+    fn console_command(&mut self) -> String {
+        if self.dbg.pending.length() == 0 { return ""; }
+        return self.dbg.pending.remove(0);
+    }
+
+    // Whether the console is open (a game may want to stop its own mouse handling too).
+    fn console_is_open(&self) -> Bool {
+        return self.dbg.console_open;
+    }
+
+    // ENGINE_DEV_SIGNAL=path: every few frames, if that file exists, its lines are read and the file is deleted. A line `quit` closes the program the ordinary way (so
+    // it saves as it does when the player quits), any other line is run as a console command. `tools/hc_dev.py` uses this to restart a game after a rebuild and to
+    // talk to it from outside.
+    fn read_dev_signal(&mut self) {
+        if self.dbg.signal_path.length() == 0 || self.frame % 15 != 0 { return; }
+        if !fs_is_file(self.dbg.signal_path) { return; }
+        let lines = fs_read_lines(self.dbg.signal_path);
+        fs_delete(self.dbg.signal_path);
+        if !lines.is_some() { return; }
+        let all = lines.unwrap();
+        var i = 0;
+        while i < all.length() {
+            let line = all.get(i);
+            if line == "quit" { self.window.request_close(); } else if line.length() > 0 { self.run_command(line); }
+            i = i + 1;
+        }
+    }
+
+    // Does what a console line says.
+    fn run_command(&mut self, line: String) {
+        self.dbg.print("> {line}");
+        self.dbg.history.push(line);
+        let w = dev_words(line);
+        if w.length() == 0 { return; }
+        let c = w.get(0);
+        var arg = "";
+        if w.length() > 1 { arg = w.get(1); }
+        if c == "help" {
+            self.dbg.print("overlay [on|off]  vsync on|off  fullscreen  msaa n  cull on|off  volume 0..1");
+            self.dbg.print("sun r g b  ambient r g b  watch on|off  record <file> [seconds]|stop  stats  clear  quit");
+            self.dbg.print("fx fog|outline|vignette|grain|saturation|contrast|ssao|bloom|pixel value");
+            self.dbg.print("(anything else goes to the game)");
+        } else if c == "clear" {
+            self.dbg.log = Vec<String> { data: [], len: 0 };
+        } else if c == "overlay" {
+            self.dbg.overlay = dev_flag(arg, !self.dbg.overlay);
+        } else if c == "vsync" {
+            let on = dev_flag(arg, true);
+            self.set_vsync(on);
+            self.dbg.print("vsync {on}");
+        } else if c == "fullscreen" {
+            self.set_fullscreen(!self.window.is_fullscreen());
+        } else if c == "msaa" {
+            let n = dev_number(arg, 4.0f) as Int;
+            self.set_msaa(n);
+            self.dbg.print("msaa {n}");
+        } else if c == "cull" {
+            self.culling = dev_flag(arg, !self.culling);
+            self.dbg.print("culling {self.culling}");
+        } else if c == "uiscale" {
+            self.ui_scale = dev_number(arg, 1.0f);
+            self.dbg.print("ui scale {self.ui_scale}");
+        } else if c == "volume" {
+            self.mixer.set_volume(dev_number(arg, 1.0f));
+            self.dbg.print("volume {self.mixer.volume}");
+        } else if c == "sun" && w.length() >= 4 {
+            self.light_color = Vec3 { x: dev_number(w.get(1), 1.0f), y: dev_number(w.get(2), 1.0f), z: dev_number(w.get(3), 1.0f) };
+        } else if c == "ambient" && w.length() >= 4 {
+            self.ambient = Vec3 { x: dev_number(w.get(1), 0.4f), y: dev_number(w.get(2), 0.4f), z: dev_number(w.get(3), 0.4f) };
+            self.hemisphere = 0.0f;
+        } else if c == "watch" {
+            let on = dev_flag(arg, true);
+            self.assets.set_watch(on);
+            self.dbg.print("watching files: {on}");
+        } else if c == "record" {
+            // record <file> [seconds]: everything heard goes into a WAV file (for that many seconds, or until `record stop`)
+            if arg == "stop" || arg == "" {
+                let frames = self.mixer.stop_recording();
+                self.dbg.record_until_ms = 0L;
+                self.dbg.print("recording stopped: {frames} frames");
+            } else if self.mixer.start_recording(arg) {
+                self.dbg.print("recording to {arg}");
+                if w.length() > 2 { self.dbg.record_until_ms = EnvEng::currentTimeMillis() + ((dev_number(w.get(2), 10.0f) * 1000.0f) as Long); }
+            } else {
+                self.dbg.print("could not record to {arg}");
+            }
+        } else if c == "stats" {
+            self.dbg.print(self.stats.report());
+        } else if c == "quit" {
+            self.window.request_close();
+        } else if c == "fx" && w.length() >= 2 {
+            var v = 0.0f;
+            if w.length() > 2 { v = dev_number(w.get(2), 0.0f); }
+            var known = true;
+            if arg == "fog" { self.fx.fog_density = v; }
+            else if arg == "outline" { self.fx.outline = v; }
+            else if arg == "vignette" { self.fx.vignette = v; }
+            else if arg == "grain" { self.fx.grain = v; }
+            else if arg == "saturation" { self.fx.saturation = v; }
+            else if arg == "contrast" { self.fx.contrast = v; }
+            else if arg == "ssao" { self.fx.ssao = v; }
+            else if arg == "bloom" { self.fx.bloom = v; }
+            else if arg == "pixel" { self.fx.pixel_size = v; }
+            else { known = false; }
+            if known { self.dbg.print("{arg} {v}"); } else { self.dbg.print("no effect called {arg}: see help"); }
+        } else {
+            self.dbg.pending.push(line);
+        }
+    }
+
+    // Draws the overlay and the console (called at the end of every frame, over everything else).
+    fn dev_draw(&mut self) {
+        if self.dbg.overlay {
+            // the frame graph: the last 120 frames, one bar each, 50 ms tall; green is within 60 frames a second, orange within 30, red beyond
+            let gw = 248.0f;
+            let gh = 100.0f;
+            let gx = (self.width as Float) - gw - 12.0f;
+            let gy = (self.height as Float) - gh - 12.0f;
+            self.begin_2d();
+            self.batch.rect(gx - 4.0f, gy - 20.0f, gw + 8.0f, gh + 24.0f, 0.96f, 0.93f, 0.86f, 0.9f);
+            let n = self.stats.periods.length();
+            var shown = 120;
+            if n < shown { shown = n; }
+            var i = 0;
+            while i < shown {
+                // the newest last
+                var at = self.stats.next - shown + i;
+                if self.stats.periods.length() < self.stats.cap { at = n - shown + i; }
+                while at < 0 { at = at + n; }
+                at = at % n;
+                let ms = self.stats.periods.get(at);
+                var h = ms / 50.0f * gh;
+                if h > gh { h = gh; }
+                let bar_kind = dev_frame_class(ms);
+                var cr = 0.45f; var cg = 0.75f; var cb = 0.55f;
+                if bar_kind == 1 { cr = 0.95f; cg = 0.65f; cb = 0.25f; }
+                if bar_kind == 2 { cr = 0.9f; cg = 0.3f; cb = 0.3f; }
+                self.batch.rect(gx + (i as Float) * 2.0f, gy + gh - h, 2.0f, h, cr, cg, cb, 1.0f);
+                i = i + 1;
+            }
+            // the 60 and 30 frames a second lines
+            self.batch.rect(gx, gy + gh - 16.7f / 50.0f * gh, gw, 1.0f, 0.2f, 0.15f, 0.3f, 0.7f);
+            self.batch.rect(gx, gy + gh - 33.3f / 50.0f * gh, gw, 1.0f, 0.2f, 0.15f, 0.3f, 0.7f);
+            self.end_2d();
+            self.text("frame time, 50 ms tall", gx, gy - 18.0f, 0.15f, 0.1f, 0.25f);
+            // the numbers and where the time goes
+            self.ui.begin_panel("Dev  (F3 hides)", 10.0f, 10.0f, 330.0f, 360.0f);
+            self.ui.label("{self.fps()} fps   {dev_ms(self.stats.avg_ms())} ms");
+            self.ui.label("1% {dev_ms(self.stats.percentile_ms(0.99f))}  worst {dev_ms(self.stats.max_ms())}  work {dev_ms(self.stats.work_ms())}");
+            self.ui.label("hitches {self.stats.hitch_count()}   frame {self.frame}   {self.width} by {self.height}");
+            var s = 0;
+            while s < self.stats.names.length() {
+                let name = self.stats.names.get(s);
+                let ms = self.stats.section_ms(name);
+                var frac = ms / 16.7f;
+                if frac > 1.0f { frac = 1.0f; }
+                self.ui.progress(frac, "{name} {dev_ms(ms)} ms");
+                s = s + 1;
+            }
+            self.ui.label("culled {ENGINE_CULLED}  lights {self.light_count}  voices {self.mixer.voice_count()}  loading {self.assets.pending()}");
+            var l = 0;
+            while l < self.dbg.lines.length() {
+                self.ui.label(self.dbg.lines.get(l));
+                l = l + 1;
+            }
+            self.ui.end_panel();
+        }
+        if self.dbg.console_open {
+            var w = 760.0f;
+            var cx = 350.0f;
+            if self.ui.vw - cx - 20.0f < w { w = self.ui.vw - cx - 20.0f; }
+            if w < 300.0f { w = 300.0f; cx = 20.0f; }
+            let key = "{self.ui.panel_count}:>";
+            self.ui.begin_panel("Console  (` closes)", cx, 20.0f, w, 300.0f);
+            var first = self.dbg.log.length() - 8;
+            if first < 0 { first = 0; }
+            while first < self.dbg.log.length() {
+                self.ui.label(self.dbg.log.get(first));
+                first = first + 1;
+            }
+            let entered = self.ui.text_field(">", "");
+            self.ui.end_panel();
+            if entered.length() > 0 { self.run_command(entered); }
+            // the line to type in always has the keyboard
+            if !self.ui.has_focus() { self.ui.want_focus(key, "", false); }
+        }
+    }
+
+    // One line of the profile for this frame (when `ENGINE_PROFILE` asked for one).
+    fn dev_record(&mut self) {
+        if self.dbg.profile_path.length() == 0 { return; }
+        var row = "{self.frame},{self.dev_period_ms}";
+        var s = 0;
+        while s < self.stats.names.length() {
+            row = row + "," + "{self.stats.section_ms(self.stats.names.get(s))}";
+            s = s + 1;
+        }
+        self.dbg.profile_rows.push(row);
+        // (the last 20000 frames at most)
+        if self.dbg.profile_rows.length() > 20000 { self.dbg.profile_rows.remove(0); }
+    }
+
+    fn dev_write_profile(&self) {
+        if self.dbg.profile_path.length() == 0 { return; }
+        let out = JFileWriterEng::new(self.dbg.profile_path);
+        var header = "frame,period_ms";
+        var s = 0;
+        while s < self.stats.names.length() {
+            header = header + "," + self.stats.names.get(s);
+            s = s + 1;
+        }
+        out.write(header + "\n");
+        var r = 0;
+        while r < self.dbg.profile_rows.length() {
+            out.write(self.dbg.profile_rows.get(r) + "\n");
+            r = r + 1;
+        }
+        out.close();
+        print("profile written: {self.dbg.profile_path} ({self.dbg.profile_rows.length()} frames)");
+    }
+
+    // ---- input ----
+
+    // Whether a key is held (GLFW key numbers: 65 is A, 32 Space, 256 Esc, 262 to 265 the arrows right, left, down, up).
+    fn key_down(&self, key: Int) -> Bool {
+        if self.dbg.console_open || (self.ui.nav_on && nav_key(key)) { return false; }
+        return self.window.is_key_down(key);
+    }
+
+    // Whether a key went down this frame (true once per press).
+    fn key_pressed(&mut self, key: Int) -> Bool {
+        if self.dbg.console_open || (self.ui.nav_on && nav_key(key)) { return false; }
+        var k = 0;
+        while k < self.key_frames.length() {
+            if self.key_frames.get(k) == self.frame && self.key_codes.get(k) == key { return true; }
+            k = k + 1;
+        }
+        return self.input.just_pressed(&self.window, key);
+    }
+
+    // The last entry of the mouse script whose frame has come, or -1 (no script, or not yet).
+    fn script_index(&self) -> Int {
+        var found = -1;
+        var i = 0;
+        while i < self.script_frames.length() {
+            if self.script_frames.get(i) <= self.frame { found = i; }
+            i = i + 1;
+        }
+        return found;
+    }
+
+    // Whether the left mouse button is down: as the mouse script says when there is one.
+    fn left_down(&self) -> Bool {
+        let i = self.script_index();
+        if i >= 0 { return self.script_down.get(i); }
+        return self.input.mouse_button_down(&self.window, 0);
+    }
+
+    // Hides the cursor and holds it in the window so the mouse can turn a camera forever (`mouse_x`/`mouse_y` then stop meaning a place on screen; use the change
+    // between frames, `input.mouse_dx`/`mouse_dy`). Give the cursor back for menus.
+    fn set_mouse_captured(&mut self, captured: Bool) {
+        self.input.set_mouse_captured(&self.window, captured);
+    }
+
+    // Whether a mouse button is held: 0 left, 1 right, 2 middle.
+    fn mouse_down(&self, button: Int) -> Bool {
+        if button == 0 { return self.left_down(); }
+        return self.input.mouse_button_down(&self.window, button);
+    }
+
+    // True while the mouse is over a panel (leave clicks and drags in the world alone then). Ask after the frame's panels are declared.
+    fn mouse_over_ui(&self) -> Bool {
+        return self.ui.wants_mouse();
+    }
+
+    // True while a text field is being edited: the game's own keys should wait.
+    fn typing(&self) -> Bool {
+        return self.ui.has_focus();
+    }
+
+    // ---- loading in the background ----
+
+    // Starts reading a model, picture or sound file on a worker thread and gives a handle at once (`eng.assets.is_ready(h)`, then `eng.assets.model(h)`,
+    // `.texture(h)` or `.sound(h)`). The frame loop never waits for it. See assets.hotc.
+    fn load_model_async(&mut self, path: String) -> Int {
+        return self.assets.load_model(path);
+    }
+
+    fn load_texture_async(&mut self, path: String) -> Int {
+        return self.assets.load_texture(path);
+    }
+
+    fn load_sound_async(&mut self, path: String) -> Int {
+        return self.assets.load_sound(path);
+    }
+
+    // ---- sound ----
+
+    // Loads a WAV file; returns the number to play it with.
+    fn load_sound(&mut self, path: String) -> Int {
+        return self.mixer.load(path);
+    }
+
+    // Plays a sound now, the same everywhere (a menu click, a jingle): `volume` 0 to 1.
+    fn play(&mut self, sound: Int, volume: Float) {
+        self.mixer.play(sound, volume, 0.0f);
+    }
+
+    // Plays a sound now at a place in the world: quieter with distance from the listener and to the side it is on, and kept to its area of sound if it is
+    // in one (`eng.scape.add_zone`).
+    fn play_at(&mut self, sound: Int, x: Float, y: Float, z: Float, volume: Float) {
+        let voice = self.scape.play_at_point(&mut self.mixer, sound, self.mixer.position(), x, y, z, volume);
+    }
+
+    // Starts a sound playing over and over (music, an ambient bed) until `eng.mixer.stop_voice` with the number this returns.
+    fn play_loop(&mut self, sound: Int, volume: Float) -> Int {
+        return self.mixer.play_loop(0, sound, volume, 0.0f);
+    }
+
+    // Puts the listener at a place in the world, with its ears set by the camera of the last `begin_3d` (for a third-person game: the player, not the camera;
+    // set `auto_listener` false first).
+    fn set_listener(&mut self, x: Float, y: Float, z: Float) {
+        self.scape.update(&mut self.mixer, x, y, z, self.view.m00, self.view.m02);
+    }
+
+    // ---- light and shadow ----
+
+    // A point light for this frame at (x, y, z), reaching `reach` units, of colour (r, g, b) (above 1 is brighter). Up to 8; more are ignored. Call before
+    // `begin_3d`.
+    fn add_light(&mut self, x: Float, y: Float, z: Float, reach: Float, r: Float, g: Float, b: Float) {
+        if self.light_count >= 8 { return; }
+        let o = self.light_count * 7;
+        self.lights[o] = x; self.lights[o + 1] = y; self.lights[o + 2] = z; self.lights[o + 3] = reach;
+        self.lights[o + 4] = r; self.lights[o + 5] = g; self.lights[o + 6] = b;
+        self.light_count = self.light_count + 1;
+    }
+
+    // Turns shadows on: a depth picture `size` by `size` pixels (2048 is a good start) covering `range` units round the point given to `begin_shadow`. A
+    // smaller range gives sharper shadows.
+    fn enable_shadows(&mut self, size: Int, range: Float) {
+        self.shadow_tex = postfx_texture(size, size, 33190, 6402, 5126, 9728);
+        self.shadow_fbo = GL30Fx::glGenFramebuffers();
+        GL30Fx::glBindFramebuffer(36160, self.shadow_fbo);
+        GL30Fx::glFramebufferTexture2D(36160, 36096, GL11::GL_TEXTURE_2D, self.shadow_tex, 0);
+        GL11Eng::glDrawBuffer(0);
+        GL11Eng::glReadBuffer(0);
+        if GL30Fx::glCheckFramebufferStatus(36160) != 36053 { print("engine: the graphics card would not make the shadow picture"); }
+        GL30Fx::glBindFramebuffer(36160, 0);
+        self.shadow_size = size;
+        self.shadow_range = range;
+    }
+
+    // Starts the shadow pass, centred on (x, y, z) (the player, the middle of the scene): until `end_shadow`, what you draw is drawn from the sun's side into
+    // the depth picture. Returns false (and does nothing) when shadows are not enabled.
+    fn begin_shadow(&mut self, x: Float, y: Float, z: Float) -> Bool {
+        if self.shadow_fbo == 0 { return false; }
+        let d = self.light_dir.normalize();
+        let range = self.shadow_range;
+        // the focus moves in whole units, so shadows do not swim as it slides
+        let fx = ((x + 0.5f) as Int) as Float;
+        let fy = ((y + 0.5f) as Int) as Float;
+        let fz = ((z + 0.5f) as Int) as Float;
+        let from = Vec3 { x: fx - d.x * range * 2.0f, y: fy - d.y * range * 2.0f, z: fz - d.z * range * 2.0f };
+        let light_view = Mat4::look_at(&from, &Vec3 { x: fx, y: fy, z: fz }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
+        // a box-shaped (orthographic) view: `range` to each side, from just in front of the sun's stand-in to twice as far as the focus
+        var ortho = Mat4::identity();
+        let near = 0.5f;
+        let far = range * 4.0f;
+        ortho.m00 = 1.0f / range;
+        ortho.m11 = 1.0f / range;
+        ortho.m22 = -2.0f / (far - near);
+        ortho.m23 = 0.0f - (far + near) / (far - near);
+        self.light_vp = ortho.multiply(&light_view);
+        self.sun_vp = self.light_vp;
+        self.light_planes = frustum_planes(&self.light_vp);
+        self.view_projection = self.light_vp;
+        GL30Fx::glBindFramebuffer(36160, self.shadow_fbo);
+        GL11::glViewport(0, 0, self.shadow_size, self.shadow_size);
+        GL11::glEnable(GL11::GL_DEPTH_TEST);
+        GL11::glClear(GL11::GL_DEPTH_BUFFER_BIT);
+        self.depth_shader.use_program();
+        self.depth_shader.set_mat4("uMVP", &self.light_vp);
+        self.in_shadow = true;
+        return true;
+    }
+
+    // Turns shadows from a point light on: a cube of distances, each of its six faces `size` pixels square (512 is a good start), for what is within `range` units of
+    // the light. One of the lights added with `add_light` casts it at a time (the one `begin_point_shadow` is given); `strength` (0 to 1) is how dark the shadows are.
+    fn enable_point_shadows(&mut self, size: Int, range: Float) {
+        self.ps_size = size;
+        self.ps_range = range;
+        self.ps_strength = 0.9f;
+        self.ps_tex = GL11::glGenTextures();
+        GL11::glBindTexture(34067, self.ps_tex);
+        var face = 0;
+        while face < 6 {
+            GL11Fx::glTexImage2D(34069 + face, 0, 33326, size, size, 0, 6403, 5126, 0L);
+            face = face + 1;
+        }
+        GL11::glTexParameteri(34067, GL11::GL_TEXTURE_MIN_FILTER, 9728);
+        GL11::glTexParameteri(34067, GL11::GL_TEXTURE_MAG_FILTER, 9728);
+        GL11::glTexParameteri(34067, GL11::GL_TEXTURE_WRAP_S, 33071);
+        GL11::glTexParameteri(34067, GL11::GL_TEXTURE_WRAP_T, 33071);
+        GL11::glTexParameteri(34067, 32882, 33071);
+        self.ps_depth = GL30Fx::glGenRenderbuffers();
+        GL30Fx::glBindRenderbuffer(36161, self.ps_depth);
+        GL30Fx::glRenderbufferStorageMultisample(36161, 0, 33190, size, size);
+        self.ps_fbo = GL30Fx::glGenFramebuffers();
+        GL30Fx::glBindFramebuffer(36160, self.ps_fbo);
+        GL30Fx::glFramebufferTexture2D(36160, 36064, 34069, self.ps_tex, 0);
+        GL30Fx::glFramebufferRenderbuffer(36160, 36096, 36161, self.ps_depth);
+        if GL30Fx::glCheckFramebufferStatus(36160) != 36053 { print("engine: the graphics card would not make the point light's shadow"); }
+        GL30Fx::glBindFramebuffer(36160, 0);
+    }
+
+    // Starts drawing one face (0 to 5: +x, -x, +y, -y, +z, -z) of the shadow of the point light number `light` (the order `add_light` was called in this frame): until
+    // `end_point_shadow`, what you draw goes into the cube. Call it for all six faces each frame, drawing everything that should cast a shadow each time, after
+    // `add_light` and before `begin_3d`. Returns false (and does nothing) when point shadows are not enabled or there is no such light.
+    fn begin_point_shadow(&mut self, face: Int, light: Int) -> Bool {
+        if self.ps_fbo == 0 || light < 0 || light >= self.light_count { return false; }
+        self.ps_light = light;
+        self.ps_x = self.lights[light * 7];
+        self.ps_y = self.lights[light * 7 + 1];
+        self.ps_z = self.lights[light * 7 + 2];
+        var dx = 0.0f; var dy = 0.0f; var dz = 0.0f;
+        var ux = 0.0f; var uy = 0.0f - 1.0f; var uz = 0.0f;
+        if face == 0 { dx = 1.0f; }
+        if face == 1 { dx = 0.0f - 1.0f; }
+        if face == 2 { dy = 1.0f; ux = 0.0f; uy = 0.0f; uz = 1.0f; }
+        if face == 3 { dy = 0.0f - 1.0f; ux = 0.0f; uy = 0.0f; uz = 0.0f - 1.0f; }
+        if face == 4 { dz = 1.0f; }
+        if face == 5 { dz = 0.0f - 1.0f; }
+        let from = Vec3 { x: self.ps_x, y: self.ps_y, z: self.ps_z };
+        let view = Mat4::look_at(&from, &Vec3 { x: self.ps_x + dx, y: self.ps_y + dy, z: self.ps_z + dz }, &Vec3 { x: ux, y: uy, z: uz });
+        self.light_vp = Mat4::perspective(1.5707964f, 1.0f, 0.1f, self.ps_range).multiply(&view);
+        self.light_planes = frustum_planes(&self.light_vp);
+        self.view_projection = self.light_vp;
+        GL30Fx::glBindFramebuffer(36160, self.ps_fbo);
+        GL30Fx::glFramebufferTexture2D(36160, 36064, 34069 + face, self.ps_tex, 0);
+        GL11::glViewport(0, 0, self.ps_size, self.ps_size);
+        GL11::glEnable(GL11::GL_DEPTH_TEST);
+        // far away everywhere, until something is drawn nearer
+        GL11::glClearColor(1000000.0f, 0.0f, 0.0f, 1.0f);
+        GL11::glClear(GL11::GL_COLOR_BUFFER_BIT | GL11::GL_DEPTH_BUFFER_BIT);
+        self.depth_shader.use_program();
+        self.depth_shader.set_mat4("uMVP", &self.light_vp);
+        self.depth_shader.set_vec3("uLightPos", &from);
+        self.depth_skinned.use_program();
+        self.depth_skinned.set_vec3("uLightPos", &from);
+        if self.inst_ready {
+            self.depth_inst.use_program();
+            self.depth_inst.set_vec3("uLightPos", &from);
+        }
+        self.depth_shader.use_program();
+        self.in_shadow = true;
+        self.in_point_shadow = true;
+        return true;
+    }
+
+    // What the point light's shadow cube holds at pixel (x, y) of face `face`: the distance from the light to the nearest thing drawn there (1000000 where nothing
+    // was), or -1 when point shadows are off. For tests and debugging.
+    fn point_shadow_distance(&self, face: Int, x: Int, y: Int) -> Float {
+        if self.ps_fbo == 0 { return 0.0f - 1.0f; }
+        GL30Fx::glBindFramebuffer(36160, self.ps_fbo);
+        GL30Fx::glFramebufferTexture2D(36160, 36064, 34069 + face, self.ps_tex, 0);
+        let buf = BufferUtilsEng::createFloatBuffer(1);
+        GL11Eng::glReadPixels(x, y, 1, 1, 6403, 5126, buf);
+        GL30Fx::glBindFramebuffer(36160, 0);
+        return buf.get(0);
+    }
+
+    // How bright the 3D picture is at pixel (x, y) (0 at the bottom left), 0 to 255 averaged over red, green and blue, as it was drawn before the post effects. For
+    // tests and debugging; ask after `end_3d`.
+    fn picture_brightness(&self, x: Int, y: Int) -> Float {
+        GL30Fx::glBindFramebuffer(36160, self.target.fbo);
+        let px = BufferUtilsEng::createByteBuffer(4);
+        GL11Eng::glReadPixels(x, y, 1, 1, 6408, 5121, px);
+        GL30Fx::glBindFramebuffer(36160, 0);
+        return ((((px.get(0) as Int) & 255) + ((px.get(1) as Int) & 255) + ((px.get(2) as Int) & 255)) as Float) / 3.0f;
+    }
+
+    // The red, green and blue (0 to 255) of the 3D picture at pixel (x, y), as `picture_brightness` reads it. For tests and debugging.
+    fn picture_rgb(&self, x: Int, y: Int) -> Vec<Float> {
+        GL30Fx::glBindFramebuffer(36160, self.target.fbo);
+        let px = BufferUtilsEng::createByteBuffer(4);
+        GL11Eng::glReadPixels(x, y, 1, 1, 6408, 5121, px);
+        GL30Fx::glBindFramebuffer(36160, 0);
+        var out = Vec<Float> { data: [], len: 0 };
+        out.push(((px.get(0) as Int) & 255) as Float);
+        out.push(((px.get(1) as Int) & 255) as Float);
+        out.push(((px.get(2) as Int) & 255) as Float);
+        return out;
+    }
+
+    fn end_point_shadow(&mut self) {
+        GL30Fx::glBindFramebuffer(36160, 0);
+        GL11::glViewport(0, 0, self.width, self.height);
+        self.in_shadow = false;
+        self.in_point_shadow = false;
+    }
+
+    fn end_shadow(&mut self) {
+        GL30Fx::glBindFramebuffer(36160, 0);
+        GL11::glViewport(0, 0, self.width, self.height);
+        self.in_shadow = false;
+    }
+
+    // ---- 3D ----
+
+    // Starts the 3D part of the frame, seen by `camera`, on a background of (r, g, b). Until `end_3d`, drawing goes into the engine's render target.
+    fn begin_3d(&mut self, camera: &Camera3, r: Float, g: Float, b: Float) {
+        self.view = camera.view();
+        self.projection = camera.projection((self.width as Float) / (self.height as Float));
+        self.view_projection = self.projection.multiply(&self.view);
+        self.eye = camera.eye();
+        self.fx.near = camera.near;
+        self.fx.far = camera.far;
+        self.cam_planes = frustum_planes(&self.view_projection);
+        self.fx.proj_x = self.projection.m00;
+        self.fx.proj_y = self.projection.m11;
+        if self.post {
+            self.target.begin(r, g, b);
+        } else {
+            self.window.clear(r, g, b);
+        }
+        GL11::glEnable(GL11::GL_DEPTH_TEST);
+        self.use_shader(&self.lit);
+        self.white.bind();
+        if self.auto_listener { self.scape.update(&mut self.mixer, self.eye.x, self.eye.y, self.eye.z, self.view.m00, self.view.m02); }
+    }
+
+    // Makes `shader` (one in the style of `lit_shader()` or `lit_ao_shader()`) the one being drawn with, and gives it the camera and the light: `uMVP` for
+    // things drawn where their vertices say (set `uMVP` and `uModel` yourself for things you move), `uLightDir`, `uLightColor`, `uAmbient`, `uViewPos`, and
+    // a white `uTint`.
+    fn use_shader(&self, shader: &Shader) {
+        if self.in_shadow {
+            // the shadow pass draws everything with its own depth-only shader
+            self.depth_shader.use_program();
+            self.depth_shader.set_mat4("uMVP", &self.light_vp);
+            self.depth_shader.set_mat4("uModel", &Mat4::identity());
+            return;
+        }
+        shader.use_program();
+        var strength = 0.0f;
+        if self.shadow_fbo != 0 {
+            strength = self.shadow_strength;
+            shader.set_mat4("uLightVP", &self.sun_vp);
+            shader.set_int("uShadowMap", 2);
+            GL13Fx::glActiveTexture(33986);
+            GL11::glBindTexture(GL11::GL_TEXTURE_2D, self.shadow_tex);
+            GL13Fx::glActiveTexture(33984);
+        }
+        postfx_float(shader, "uShadow", strength);
+        shader.set_int("uLightCount", self.light_count);
+        var li = 0;
+        while li < self.light_count {
+            let o = li * 7;
+            shader.set_vec4("uLightPos[{li}]", self.lights[o], self.lights[o + 1], self.lights[o + 2], self.lights[o + 3]);
+            shader.set_vec3("uLightCol[{li}]", &Vec3 { x: self.lights[o + 4], y: self.lights[o + 5], z: self.lights[o + 6] });
+            li = li + 1;
+        }
+        var ps_on = 0.0f;
+        var ps_idx = 0 - 1;
+        if self.ps_tex != 0 && self.ps_light >= 0 && self.ps_light < self.light_count {
+            ps_on = self.ps_strength;
+            ps_idx = self.ps_light;
+            shader.set_int("uPointShadow", 4);
+            GL13Fx::glActiveTexture(33988);
+            GL11::glBindTexture(34067, self.ps_tex);
+            GL13Fx::glActiveTexture(33984);
+            shader.set_vec3("uPSPos", &Vec3 { x: self.lights[ps_idx * 7], y: self.lights[ps_idx * 7 + 1], z: self.lights[ps_idx * 7 + 2] });
+            postfx_float(shader, "uPSFar", self.ps_range);
+        }
+        postfx_float(shader, "uPSOn", ps_on);
+        shader.set_int("uPSIdx", ps_idx);
+        shader.set_mat4("uMVP", &self.view_projection);
+        shader.set_mat4("uModel", &Mat4::identity());
+        shader.set_vec3("uLightDir", &self.light_dir);
+        shader.set_vec3("uLightColor", &self.light_color);
+        shader.set_vec3("uAmbient", &self.ambient);
+        shader.set_vec3("uAmbientSky", &self.ambient_sky);
+        shader.set_vec3("uAmbientGround", &self.ambient_ground);
+        postfx_float(shader, "uHemi", self.hemisphere);
+        shader.set_vec3("uViewPos", &self.eye);
+        shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+        postfx_float(shader, "uNormalOn", 0.0f);
+    }
+
+    // ---- many copies of one model ----
+    //
+    // Models drawn one by one cost a few graphics-card calls for every part of every copy. Copies of the same model can instead be collected and drawn with one
+    // call per part:
+    //
+    //     let trees = ModelInstances::new(2000);            // once
+    //     ...in each pass (the shadow pass and the main one both draw):
+    //     trees.clear();
+    //     eng.instance_add(&mut trees, &tree, x, y, z, height, yaw);     // as many times as there are trees: ones outside the view are left out
+    //     eng.draw_instances(&tree, &trees, 0.5, 0.74, 0.55);            // one colour for them all
+    //
+    // Only models whose parts do not move (no skin, no animation) are drawn; solid and see-through parts follow the same rules as `draw_model`.
+    fn make_instancing(&mut self) {
+        self.lit_inst = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nlayout (location = 4) in mat4 aInst;\nuniform mat4 uViewProj;\nuniform mat4 uLocal;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    mat4 m = aInst * uLocal;\n    vec4 w = m * vec4(aPos, 1.0);\n    gl_Position = uViewProj * w;\n    vWorldPos = w.xyz;\n    vNormal = mat3(m) * aNormal;\n    vUV = aUV;\n}\n", lit_fragment_source());
+        self.lit_inst.use_program();
+        self.lit_inst.set_int("uTexture", 0);
+        self.depth_inst = Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 4) in mat4 aInst;\nuniform mat4 uViewProj;\nuniform mat4 uLocal;\nout vec3 vWorld;\nvoid main() \{\n    vec4 w = aInst * uLocal * vec4(aPos, 1.0);\n    vWorld = w.xyz;\n    gl_Position = uViewProj * w;\n}\n", "#version 330 core\nin vec3 vWorld;\nuniform vec3 uLightPos;\nout vec4 FragColor;\nvoid main() \{\n    FragColor = vec4(length(vWorld - uLightPos), 0.0, 0.0, 1.0);\n}\n");
+        self.inst_ready = true;
+    }
+
+    // Adds one copy of `model` placed as `draw_model` would place it. Returns false (and adds nothing) when it is outside the view.
+    fn instance_add(&mut self, inst: &ModelInstances, model: &Model, x: Float, y: Float, z: Float, height: Float, yaw: Float) -> Bool {
+        if !self.inst_ready { self.make_instancing(); }
+        if !self.model_visible(model, x, y, z, height) {
+            ENGINE_CULLED = ENGINE_CULLED + 1;
+            return false;
+        }
+        inst.buf.add(&model.placement(x, y, z, height, yaw));
+        return true;
+    }
+
+    // Draws every copy added since `clear`, in colour (r, g, b), then forgets them.
+    fn draw_instances(&self, model: &Model, inst: &ModelInstances, r: Float, g: Float, b: Float) {
+        if !self.inst_ready { return; }
+        let n = inst.buf.upload();
+        if n <= 0 { return; }
+        var i = 0;
+        while i < model.parts.length() {
+            let part = model.parts.get(i);
+            i = i + 1;
+            let wanted = part.skin < 0 && part.blend == self.blending && !(part.blend && self.in_shadow);
+            if wanted && self.in_shadow {
+                self.depth_inst.use_program();
+                self.depth_inst.set_mat4("uViewProj", &self.light_vp);
+                self.depth_inst.set_mat4("uLocal", &part.local);
+            } else if wanted {
+                self.use_shader(&self.lit_inst);
+                if part.textured { part.texture.bind(); } else { self.white.bind(); }
+                self.set_alpha(&self.lit_inst, part.alpha);
+                self.bind_normal(&self.lit_inst, part);
+                self.lit_inst.set_mat4("uViewProj", &self.view_projection);
+                self.lit_inst.set_mat4("uLocal", &part.local);
+                self.lit_inst.set_vec3("uTint", &Vec3 { x: r * part.tint_r, y: g * part.tint_g, z: b * part.tint_b });
+            }
+            if wanted {
+                part.mesh.attach_instances(&inst.buf, 4);
+                part.mesh.draw_instanced(n);
+            }
+        }
+    }
+
+    // Hemisphere ambient light: surfaces facing up are lit by the colour (sr, sg, sb) of the sky, ones facing down by the colour (gr, gg, gb) of the ground, and the
+    // sides by the mix; `amount` (0 to 1) is how much of the flat `eng.ambient` this replaces. Like `ambient` the colours are multiplied by the sun's colour, so a
+    // sky of (0.5, 0.55, 0.7) over a ground of (0.3, 0.25, 0.22) is a blue shade from above and a warm bounce from below.
+    fn set_hemisphere(&mut self, sr: Float, sg: Float, sb: Float, gr: Float, gg: Float, gb: Float, amount: Float) {
+        self.ambient_sky = Vec3 { x: sr, y: sg, z: sb };
+        self.ambient_ground = Vec3 { x: gr, y: gg, z: gb };
+        self.hemisphere = amount;
+    }
+
+    // Starts drawing see-through things (glass, water, ghosts, glows). Draw everything solid first, then call this, then draw what is see-through from the
+    // farthest to the nearest (`far_to_near` gives that order), set `eng.alpha` for each, then `end_blend`. While it is on: colours blend with what is behind
+    // (`additive` adds them instead, for light and fire), nothing is written to the depth picture (so it never hides what is drawn after it, and does not get
+    // the outlines or ambient occlusion), and only model parts that are see-through are drawn from models (solid parts were drawn before).
+    fn begin_blend(&mut self, additive: Bool) {
+        GL11::glEnable(3042);
+        if additive { GL11Spr::glBlendFunc(770, 1); } else { GL11Spr::glBlendFunc(770, 771); }
+        GL11Spr::glDepthMask(false);
+        self.blending = true;
+    }
+
+    fn end_blend(&mut self) {
+        GL11Spr::glDepthMask(true);
+        GL11Spr::glBlendFunc(770, 771);
+        GL11::glDisable(3042);
+        self.blending = false;
+        self.alpha = 1.0f;
+    }
+
+    // The order to draw see-through things in: `points` holds the x, y, z of each thing (three numbers each); the result lists their numbers farthest from the
+    // camera first.
+    fn far_to_near(&self, points: &Vec<Float>) -> Vec<Int> {
+        let n = points.length() / 3;
+        var order = Vec<Int> { data: [], len: 0 };
+        var dist = Vec<Float> { data: [], len: 0 };
+        var i = 0;
+        while i < n {
+            let dx = points.get(i * 3) - self.eye.x;
+            let dy = points.get(i * 3 + 1) - self.eye.y;
+            let dz = points.get(i * 3 + 2) - self.eye.z;
+            let d = dx * dx + dy * dy + dz * dz;
+            // insertion, keeping the list farthest first
+            var at = order.length();
+            while at > 0 && dist.get(at - 1) < d { at = at - 1; }
+            order.insert(at, i);
+            dist.insert(at, d);
+            i = i + 1;
+        }
+        return order;
+    }
+
+    // A lit box of one colour: its centre, its half sizes, its colour. (Uses the engine's own shader; call `use_shader` again before your own meshes.)
+    fn draw_box(&self, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float, r: Float, g: Float, b: Float) {
+        var model = Mat4::translation(cx, cy, cz);
+        model.m00 = hx * 2.0f;
+        model.m11 = hy * 2.0f;
+        model.m22 = hz * 2.0f;
+        if self.in_shadow {
+            self.depth_shader.set_mat4("uMVP", &self.light_vp.multiply(&model));
+            self.depth_shader.set_mat4("uModel", &model);
+            self.cube.draw();
+            return;
+        }
+        self.lit.use_program();
+        self.white.bind();
+        self.set_alpha(&self.lit, 1.0f);
+        postfx_float(&self.lit, "uNormalOn", 0.0f);
+        self.lit.set_mat4("uMVP", &self.view_projection.multiply(&model));
+        self.lit.set_mat4("uModel", &model);
+        self.lit.set_vec3("uTint", &Vec3 { x: r, y: g, z: b });
+        self.cube.draw();
+    }
+
+    // Draws a loaded model (`model_load`) standing on y with its middle over (x, z), `height` units tall, turned by `yaw` radians, in one colour (it is
+    // multiplied by the model's own colours and pictures). Works in the shadow pass too, so models cast shadows. A model with animation is drawn in its
+    // rest pose; `draw_model_pose` draws it in a pose from `model.pose(...)`.
+    fn draw_model(&self, model: &Model, x: Float, y: Float, z: Float, height: Float, yaw: Float, r: Float, g: Float, b: Float) {
+        if !self.model_visible(model, x, y, z, height) {
+            ENGINE_CULLED = ENGINE_CULLED + 1;
+            return;
+        }
+        if model.skins.length() > 0 || model.anims.length() > 0 {
+            let rest = model.pose(0 - 1, 0.0f);
+            self.draw_model_pose(model, &rest, x, y, z, height, yaw, r, g, b);
+            return;
+        }
+        let m = model.placement(x, y, z, height, yaw);
+        let order = self.part_order(model, &m, &Pose { world: Vec<Mat4> { data: [], len: 0 }, skin_mats: Vec<Vec<Float>> { data: [], len: 0 } }, false);
+        var k = 0;
+        while k < order.length() {
+            let part = model.parts.get(order.get(k));
+            let pm = m.multiply(&part.local);
+            self.draw_part(&part, &pm, r, g, b);
+            k = k + 1;
+        }
+    }
+
+    // The order to draw a model's parts in: file order, except while blending, when the parts are sorted farthest from the camera first (by the middle of each
+    // part's box, in the pose given when `posed`).
+    fn part_order(&self, model: &Model, m: &Mat4, pose: &Pose, posed: Bool) -> Vec<Int> {
+        var order = Vec<Int> { data: [], len: 0 };
+        var dist = Vec<Float> { data: [], len: 0 };
+        var i = 0;
+        while i < model.parts.length() {
+            var d = 0.0f;
+            if self.blending {
+                let part = model.parts.get(i);
+                var pm = m.multiply(&part.local);
+                if posed && part.node >= 0 && part.node < pose.world.length() && part.skin < 0 { pm = m.multiply(&pose.world.get(part.node)); }
+                let wx = pm.m00 * part.cx + pm.m01 * part.cy + pm.m02 * part.cz + pm.m03 - self.eye.x;
+                let wy = pm.m10 * part.cx + pm.m11 * part.cy + pm.m12 * part.cz + pm.m13 - self.eye.y;
+                let wz = pm.m20 * part.cx + pm.m21 * part.cy + pm.m22 * part.cz + pm.m23 - self.eye.z;
+                d = wx * wx + wy * wy + wz * wz;
+            }
+            var at = order.length();
+            if self.blending { while at > 0 && dist.get(at - 1) < d { at = at - 1; } }
+            order.insert(at, i);
+            dist.insert(at, d);
+            i = i + 1;
+        }
+        return order;
+    }
+
+    // The same, in the pose `pose` (from `model.pose(animation, seconds)`: `eng.draw_model_pose(&m, &m.pose(0, eng.time), ...)` plays animation 0).
+    fn draw_model_pose(&self, model: &Model, pose: &Pose, x: Float, y: Float, z: Float, height: Float, yaw: Float, r: Float, g: Float, b: Float) {
+        if !self.model_visible(model, x, y, z, height) {
+            ENGINE_CULLED = ENGINE_CULLED + 1;
+            return;
+        }
+        let m = model.placement(x, y, z, height, yaw);
+        let order = self.part_order(model, &m, pose, true);
+        var oi = 0;
+        while oi < order.length() {
+            let i = order.get(oi);
+            let part = model.parts.get(i);
+            if part.skin >= 0 {
+                self.draw_skinned_part(model, &part, pose, &m, r, g, b);
+            } else {
+                var pm = m.multiply(&part.local);
+                if part.node >= 0 && part.node < pose.world.length() { pm = m.multiply(&pose.world.get(part.node)); }
+                self.draw_part(&part, &pm, r, g, b);
+            }
+            oi = oi + 1;
+        }
+    }
+
+    // The opacity of what is drawn with `shader` next: `eng.alpha` times `part_alpha` while blending (solid otherwise, with the low cut-off for clear
+    // picture edges only while blending).
+    fn set_alpha(&self, shader: &Shader, part_alpha: Float) {
+        var a = 1.0f;
+        var cutoff = 0.5f;
+        if self.blending {
+            a = self.alpha * part_alpha;
+            cutoff = 0.02f;
+        }
+        postfx_float(shader, "uAlpha", a);
+        postfx_float(shader, "uCutoff", cutoff);
+    }
+
+    // Whether a sphere is in the view being drawn (the sun's during the shadow pass); always true when culling is off.
+    fn sphere_visible(&self, x: Float, y: Float, z: Float, r: Float) -> Bool {
+        if !self.culling { return true; }
+        if self.in_shadow { return frustum_sphere_visible(&self.light_planes, x, y, z, r); }
+        return frustum_sphere_visible(&self.cam_planes, x, y, z, r);
+    }
+
+    // Whether the model placed like `draw_model` places it is in the view: a sphere round its box (a little roomier for a model that moves its parts, which can
+    // reach past its rest box).
+    fn model_visible(&self, model: &Model, x: Float, y: Float, z: Float, height: Float) -> Bool {
+        if !self.culling { return true; }
+        var s = 1.0f;
+        if model.size_y > 0.000001f { s = height / model.size_y; }
+        var r = 0.5f * Math::sqrt((model.size_x * model.size_x + model.size_y * model.size_y + model.size_z * model.size_z) as Double) as Float * s;
+        if model.skins.length() > 0 || model.anims.length() > 0 { r = r * 1.6f; }
+        return self.sphere_visible(x, y + height * 0.5f, z, r * 1.02f + 0.05f);
+    }
+
+    // Gives the shader the part's normal map (picture unit 3) when it has one, and switches it off when not.
+    fn bind_normal(&self, shader: &Shader, part: &ModelPart) {
+        if part.has_normal {
+            shader.set_int("uNormalMap", 3);
+            GL13Fx::glActiveTexture(33987);
+            part.normal_texture.bind();
+            GL13Fx::glActiveTexture(33984);
+            postfx_float(shader, "uNormalOn", part.normal_scale);
+        } else {
+            postfx_float(shader, "uNormalOn", 0.0f);
+        }
+    }
+
+    // One ordinary part, with its own matrix.
+    fn draw_part(&self, part: &ModelPart, pm: &Mat4, r: Float, g: Float, b: Float) {
+        // solid parts are drawn outside `begin_blend`, see-through ones inside it (and never in the shadow pass: glass casts no shadow)
+        if part.blend != self.blending { return; }
+        if part.blend && self.in_shadow { return; }
+        if self.in_shadow {
+            self.depth_shader.use_program();
+            self.depth_shader.set_mat4("uMVP", &self.light_vp.multiply(pm));
+            self.depth_shader.set_mat4("uModel", pm);
+        } else {
+            self.lit.use_program();
+            if part.textured { part.texture.bind(); } else { self.white.bind(); }
+            self.set_alpha(&self.lit, part.alpha);
+            self.bind_normal(&self.lit, part);
+            self.lit.set_mat4("uMVP", &self.view_projection.multiply(pm));
+            self.lit.set_mat4("uModel", pm);
+            self.lit.set_vec3("uTint", &Vec3 { x: r * part.tint_r, y: g * part.tint_g, z: b * part.tint_b });
+        }
+        part.mesh.draw();
+    }
+
+    // A skinned part: the joint matrices of the pose bend it (each joint's matrix in the model's space, times the matrix that undoes the rest shape).
+    fn draw_skinned_part(&self, model: &Model, part: &ModelPart, pose: &Pose, m: &Mat4, r: Float, g: Float, b: Float) {
+        if part.blend != self.blending { return; }
+        if part.blend && self.in_shadow { return; }
+        let skin = model.skins.get(part.skin);
+        if self.in_shadow {
+            self.depth_skinned.use_program();
+            self.depth_skinned.set_mat4("uMVP", &self.light_vp.multiply(m));
+            self.depth_skinned.set_mat4("uModel", m);
+            if part.skin < pose.skin_mats.length() {
+                let mats = pose.skin_mats.get(part.skin);
+                self.depth_skinned.set_mat4_array("uJoints[0]", &mats, mats.length() / 16);
+            } else {
+                var j = 0;
+                while j < skin.joints.length() && j < 96 {
+                    self.depth_skinned.set_mat4("uJoints[{j}]", &pose.world.get(skin.joints.get(j)).multiply(&skin.ibm.get(j)));
+                    j = j + 1;
+                }
+            }
+        } else {
+            self.use_shader(&self.lit_skinned);
+            self.set_alpha(&self.lit_skinned, part.alpha);
+            self.bind_normal(&self.lit_skinned, part);
+            if part.textured { part.texture.bind(); } else { self.white.bind(); }
+            self.lit_skinned.set_mat4("uMVP", &self.view_projection.multiply(m));
+            self.lit_skinned.set_mat4("uModel", m);
+            self.lit_skinned.set_vec3("uTint", &Vec3 { x: r * part.tint_r, y: g * part.tint_g, z: b * part.tint_b });
+            if part.skin < pose.skin_mats.length() {
+                let mats = pose.skin_mats.get(part.skin);
+                self.lit_skinned.set_mat4_array("uJoints[0]", &mats, mats.length() / 16);
+            } else {
+                var j = 0;
+                while j < skin.joints.length() && j < 96 {
+                    self.lit_skinned.set_mat4("uJoints[{j}]", &pose.world.get(skin.joints.get(j)).multiply(&skin.ibm.get(j)));
+                    j = j + 1;
+                }
+            }
+        }
+        part.mesh.draw();
+    }
+
+    // Ends the 3D part: the picture goes to the window through the post effects (`fx`). What is drawn after this is not touched by them.
+    fn end_3d(&mut self) {
+        if self.post {
+            self.target.end(self.width, self.height);
+            self.fx.time = self.time;
+            self.fx.draw(&self.target);
+        }
+    }
+
+    // ---- 2D ----
+
+    // Starts sprites in window pixels: draw with `eng.batch` until `end_2d`.
+    fn begin_2d(&mut self) {
+        self.batch.begin(self.width, self.height);
+    }
+
+    // Starts sprites seen by a 2D camera: the world point (cam_x, cam_y) is in the middle of the window, one world unit is `zoom` pixels.
+    fn begin_2d_camera(&mut self, cam_x: Float, cam_y: Float, zoom: Float) {
+        self.batch.begin_camera(self.width, self.height, cam_x, cam_y, zoom);
+    }
+
+    fn end_2d(&mut self) {
+        self.batch.end();
+    }
+
+    // Text with its top left corner at (x, y) pixels, in a colour. (Not inside `begin_2d`..`end_2d`: after it, so it is on top.)
+    fn text(&self, text: String, x: Float, y: Float, r: Float, g: Float, b: Float) {
+        self.text_renderer.draw(text, x, y, 1.0f, r, g, b, 1.0f);
+    }
+
+    // The same at `scale` times the size, with opacity `a`.
+    fn text_scaled(&self, text: String, x: Float, y: Float, scale: Float, r: Float, g: Float, b: Float, a: Float) {
+        self.text_renderer.draw(text, x, y, scale, r, g, b, a);
+    }
+
+    // ---- measuring ----
+
+    // Frames a second, averaged over the last few seconds, as a whole number.
+    fn fps(&self) -> Int {
+        return (self.stats.fps() + 0.5f) as Int;
+    }
+
+    // The average time of a frame in milliseconds.
+    fn frame_ms(&self) -> Float {
+        return self.stats.avg_ms();
+    }
+}
+
+// The panel size an engine starts with: 1.0, or the number in the environment variable ENGINE_UI_SCALE (a test or a tweak).
+fn engine_ui_scale_start() -> Float {
+    let v = EnvEng::getenv("ENGINE_UI_SCALE");
+    if v == null { return 1.0f; }
+    let n = str_parse_double(v);
+    if n.is_some() { return n.unwrap() as Float; }
+    return 1.0f;
+}
+
+// Whether a button of the controller went down between two frames (`now` and `before` are `PadState.buttons`).
+fn pad_edge(now: Int, before: Int, button: Int) -> Bool {
+    return ((now >> button) & 1) == 1 && ((before >> button) & 1) == 0;
+}
+
+// The keys the panels' navigation uses: the arrows, Enter (and the keypad's), Space, Escape.
+fn nav_key(key: Int) -> Bool {
+    return (key >= 262 && key <= 265) || key == 257 || key == 335 || key == 32 || key == 256;
+}
+
+fn engine_abs(v: Float) -> Float {
+    if v < 0.0f { return 0.0f - v; }
+    return v;
+}
