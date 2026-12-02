@@ -1,0 +1,247 @@
+module hc.intellij.front;
+
+// --- Basic completion (Ctrl+Space): what to suggest ---
+//
+// Dispatches on the shape of the completion position's own parent. During completion the platform inserts a dummy identifier at the caret and re-parses, so the real parser
+// reads the code around the caret into a real (if throwaway) tree, and the same node-shape knowledge as go-to-declaration (`References.hotc`) applies in the other direction.
+// Three contexts:
+//  - the dummy name sits in a `TYPE_REF` (`let x: <caret>`, `fn f(p: <caret>)`): type names -- structs, enums, interfaces, extern classes and the primitive type names (ordinary
+//    names in this grammar, not keywords);
+//  - it sits in a `FIELD_ACCESS_EXPR`/`METHOD_CALL_EXPR` with a real `.` before it (not the `::` static reading): the receiver's fields and methods, or every struct's when the
+//    receiver's type is not known (an imprecise suggestion is harmless, unlike an imprecise error);
+//  - anything else: the keywords that can start a statement or expression, every local binding in the enclosing function, and every top-level name (functions, statics, enum
+//    variants, and struct/enum/interface/extern-class names, since `Point { .. }` and `Status::Active` both start as a bare name).
+// The answer is a flat list, three strings per suggestion: the text, the type text shown beside it ("" for none) and how to draw it: "keyword", "call" (with a `()` tail) or
+// "plain". `HcCompletion.kt` turns them into lookup elements. Names start with `cp_` (one flat namespace, see `PsiTree.hotc`).
+
+fn cp_keywords() -> [String] {
+    return ["fn", "struct", "enum", "interface", "extern", "impl", "let", "var", "if", "else", "while",
+        "for", "in", "match", "return", "break", "continue", "true", "false", "null", "self", "arena",
+        "static", "module", "pub", "try", "catch", "throw", "sealed", "dev", "mut",
+        "use", "component", "system", "resource", "unit", "parallel", "sequence", "typestate",
+        "state", "event", "handle", "finally"];
+}
+
+fn cp_primitives() -> [String] { return ["Int", "Long", "Float", "Double", "Bool", "String", "Char"]; }
+
+fn cp_add(out: &TiArrayList, name: String, type_text: String, style: String) {
+    ti_add_str(out, name);
+    ti_add_str(out, type_text);
+    ti_add_str(out, style);
+}
+
+// the kind of a top-level declaration, "" when it is none of the kinds completion offers
+fn cp_decl_kind(decl: &TiElem) -> String {
+    if ti_is(decl, Et::FN_DECL) { return "function"; }
+    if ti_is(decl, Et::STRUCT_DECL) { return "struct"; }
+    if ti_is(decl, Et::ENUM_DECL) { return "enum"; }
+    if ti_is(decl, Et::INTERFACE_DECL) { return "interface"; }
+    if ti_is(decl, Et::EXTERN_CLASS_DECL) { return "extern class"; }
+    if ti_is(decl, Et::STATIC_DECL) { return "static"; }
+    return "";
+}
+
+fn cp_is_type_kind(kind: String) -> Bool {
+    return kind == "struct" || kind == "enum" || kind == "interface" || kind == "extern class";
+}
+
+fn cp_type_names(file: &TiFile, out: &TiArrayList) {
+    let prims = cp_primitives();
+    var p = 0;
+    while p < prims.length {
+        cp_add(out, prims[p], "primitive", "plain");
+        p = p + 1;
+    }
+    let files = ti_files(file);
+    var f = 0;
+    while f < files.length() {
+        let decls = ti_kids(&files.get(f));
+        var d = 0;
+        while d < decls.length() {
+            let decl = decls.get(d);
+            let kind = cp_decl_kind(&decl);
+            let name = ti_name(&decl);
+            if cp_is_type_kind(kind) && name != "" { cp_add(out, name, kind, "plain"); }
+            d = d + 1;
+        }
+        f = f + 1;
+    }
+}
+
+// every struct name in scope
+fn cp_struct_names(file: &TiFile) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    let files = ti_files(file);
+    var f = 0;
+    while f < files.length() {
+        let decls = ti_kids(&files.get(f));
+        var d = 0;
+        while d < decls.length() {
+            let decl = decls.get(d);
+            let name = ti_name(&decl);
+            if ti_is(&decl, Et::STRUCT_DECL) && name != "" { out.push(name); }
+            d = d + 1;
+        }
+        f = f + 1;
+    }
+    return out;
+}
+
+// the fields of the first struct called `struct_name`
+fn cp_add_fields(struct_name: String, file: &TiFile, out: &TiArrayList) {
+    let files = ti_files(file);
+    var f = 0;
+    while f < files.length() {
+        let decls = ti_kids(&files.get(f));
+        var d = 0;
+        while d < decls.length() {
+            let decl = decls.get(d);
+            if ti_is(&decl, Et::STRUCT_DECL) && ti_name(&decl) == struct_name {
+                let members = ti_kids(&decl);
+                var m = 0;
+                while m < members.length() {
+                    let name = ti_name(&members.get(m));
+                    if ti_is(&members.get(m), Et::FIELD_DECL) && name != "" { cp_add(out, name, struct_name, "plain"); }
+                    m = m + 1;
+                }
+                return;
+            }
+            d = d + 1;
+        }
+        f = f + 1;
+    }
+}
+
+// the methods of every `impl` block for `struct_name`
+fn cp_add_methods(struct_name: String, file: &TiFile, out: &TiArrayList) {
+    let files = ti_files(file);
+    var f = 0;
+    while f < files.length() {
+        let decls = ti_kids(&files.get(f));
+        var d = 0;
+        while d < decls.length() {
+            let decl = decls.get(d);
+            if ti_is(&decl, Et::IMPL_DECL) && ti_impl_target(&decl) == struct_name {
+                let members = ti_kids(&decl);
+                var m = 0;
+                while m < members.length() {
+                    let name = ti_name(&members.get(m));
+                    if ti_is(&members.get(m), Et::FN_DECL) && name != "" { cp_add(out, name, struct_name, "call"); }
+                    m = m + 1;
+                }
+            }
+            d = d + 1;
+        }
+        f = f + 1;
+    }
+}
+
+fn cp_members(host: &TiElem, file: &TiFile, out: &TiArrayList) {
+    let first = ti_first_child(host);
+    if first.length() == 0 { return; }
+    let fn_decl = rf_enclosing_fn_decl(host);
+    let struct_name = rf_receiver_base_type(&first.get(0), &fn_decl, rf_enclosing_impl_target(host));
+    var names = Vec<String> { data: [], len: 0 };
+    if struct_name != "" { names.push(struct_name); } else { names = cp_struct_names(file); }
+    var i = 0;
+    while i < names.length() {
+        let current = names.get(i);
+        cp_add_fields(current, file, out);
+        cp_add_methods(current, file, out);
+        i = i + 1;
+    }
+}
+
+// Every name bound in the function: parameters (`self` too), `let`, `for`, `using`, `catch`, the names a `match`/`if let` pattern binds and lambda parameters.
+fn cp_add_locals(fn_decl: &TiElem, out: &TiArrayList) {
+    let named = [Et::PARAM, Et::LET_STMT, Et::FOR_STMT, Et::USING_STMT, Et::CATCH_CLAUSE];
+    var k = 0;
+    while k < named.length {
+        let els = ti_all_of(fn_decl, named[k]);
+        var i = 0;
+        while i < els.length() {
+            let name = ti_name(&els.get(i));
+            if name != "" { cp_add(out, name, "local", "plain"); }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    let patterns = ti_all_of(fn_decl, Et::VARIANT_PATTERN);
+    var p = 0;
+    while p < patterns.length() {
+        let kids = ti_kids(&patterns.get(p));
+        var seen_brace = false;
+        var i = 0;
+        while i < kids.length() {
+            if seen_brace && ti_is(&kids.get(i), Tt::IDENT) { cp_add(out, kids.get(i).getText(), "local", "plain"); }
+            if ti_is(&kids.get(i), Tt::LBRACE) { seen_brace = true; }
+            i = i + 1;
+        }
+        p = p + 1;
+    }
+    let lambdas = ti_all_of(fn_decl, Et::LAMBDA_EXPR);
+    var l = 0;
+    while l < lambdas.length() {
+        let kids = ti_kids(&lambdas.get(l));
+        var i = 0;
+        while i < kids.length() {
+            if ti_is(&kids.get(i), Tt::IDENT) { cp_add(out, kids.get(i).getText(), "local", "plain"); }
+            i = i + 1;
+        }
+        l = l + 1;
+    }
+}
+
+fn cp_general(position: &TiElem, file: &TiFile, out: &TiArrayList) {
+    let kws = cp_keywords();
+    var k = 0;
+    while k < kws.length {
+        cp_add(out, kws[k], "", "keyword");
+        k = k + 1;
+    }
+    let fn_decl = rf_enclosing_fn_decl(position);
+    if fn_decl.length() > 0 { cp_add_locals(&fn_decl.get(0), out); }
+    let files = ti_files(file);
+    var f = 0;
+    while f < files.length() {
+        let decls = ti_kids(&files.get(f));
+        var d = 0;
+        while d < decls.length() {
+            let decl = decls.get(d);
+            let kind = cp_decl_kind(&decl);
+            let name = ti_name(&decl);
+            if kind == "function" && name != "" { cp_add(out, name, kind, "call"); }
+            if (kind == "static" || cp_is_type_kind(kind)) && name != "" { cp_add(out, name, kind, "plain"); }
+            if ti_is(&decl, Et::ENUM_DECL) {
+                let variants = ti_kids(&decl);
+                var v = 0;
+                while v < variants.length() {
+                    let vname = ti_name(&variants.get(v));
+                    if ti_is(&variants.get(v), Et::ENUM_VARIANT) && vname != "" { cp_add(out, vname, "variant", "plain"); }
+                    v = v + 1;
+                }
+            }
+            d = d + 1;
+        }
+        f = f + 1;
+    }
+}
+
+// What the plugin calls (by reflection, from HcCompletion.kt): the suggestions at `position` (a leaf of the throwaway completion copy of the file) as triples of strings.
+// `file` is the real, physical file: the copy has no directory, so it cannot find the sibling files in scope.
+pub fn cp_complete(position: TiElem, file: TiFile) -> TiArrayList {
+    let out = TiArrayList::new();
+    let parents = ti_parent(&position);
+    if parents.length() == 0 { return out; }
+    let parent = parents.get(0);
+    if ti_is(&parent, Et::TYPE_REF) {
+        cp_type_names(&file, &out);
+        return out;
+    }
+    if (ti_is(&parent, Et::FIELD_ACCESS_EXPR) || ti_is(&parent, Et::METHOD_CALL_EXPR)) && ti_has_child(&parent, Tt::DOT) {
+        cp_members(&parent, &file, &out);
+        return out;
+    }
+    cp_general(&position, &file, &out);
+    return out;
+}

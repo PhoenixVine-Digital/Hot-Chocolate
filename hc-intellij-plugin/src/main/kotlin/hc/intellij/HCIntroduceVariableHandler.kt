@@ -46,66 +46,25 @@ class HCIntroduceVariableHandler : RefactoringActionHandler {
     override fun invoke(project: Project, elements: Array<out PsiElement>, dataContext: DataContext?) {}
 }
 
-private val EXPRESSION_KINDS = setOf(
-    HCElementTypes.LITERAL_EXPR, HCElementTypes.BINARY_EXPR, HCElementTypes.UNARY_EXPR, HCElementTypes.CALL_EXPR,
-    HCElementTypes.METHOD_CALL_EXPR, HCElementTypes.STATIC_CALL_EXPR, HCElementTypes.FIELD_ACCESS_EXPR,
-    HCElementTypes.REF_EXPR, HCElementTypes.STRUCT_LIT_EXPR, HCElementTypes.PAREN_EXPR, HCElementTypes.INDEX_EXPR,
-    HCElementTypes.SLICE_EXPR,
-    HCElementTypes.ARRAY_LIT_EXPR, HCElementTypes.IF_EXPR, HCElementTypes.MATCH_EXPR, HCElementTypes.STRING_INTERP_EXPR,
-    HCElementTypes.INSTANCE_OF_EXPR, HCElementTypes.CAST_EXPR, HCElementTypes.BORROW_EXPR, HCElementTypes.CLASS_LIT_EXPR,
-)
-
-private fun isExpressionKind(element: PsiElement): Boolean = EXPRESSION_KINDS.contains(element.node?.elementType)
-
-// A real editor selection is honored EXACTLY (extended up to the smallest real expression node
-// whose own range matches it, same as a real IDE's own "Introduce Variable" selection handling);
-// with no selection, the expression directly at the caret is used instead.
+// Which node is the expression to extract, and which statement to insert before, is decided in Hot Chocolate (`Handlers.hotc`).
+//
+// A real editor selection is honored EXACTLY (extended up to the smallest real expression node whose own range matches it, same as a real IDE's own "Introduce Variable"
+// selection handling); with no selection, the expression directly at the caret is used instead.
 private fun findTargetExpression(editor: Editor, file: PsiFile): PsiElement? {
     if (editor.selectionModel.hasSelection()) {
         val start = editor.selectionModel.selectionStart
         val end = editor.selectionModel.selectionEnd
-        var el: PsiElement = file.findElementAt(start) ?: return null
-        while (el.textRange.startOffset > start || el.textRange.endOffset < end) {
-            el = el.parent ?: return null
-        }
-        var cur: PsiElement? = el
-        while (cur != null) {
-            if (isExpressionKind(cur) && cur.textRange.startOffset == start && cur.textRange.endOffset == end) return cur
-            cur = cur.parent
-        }
-        cur = el
-        while (cur != null) {
-            if (isExpressionKind(cur)) return cur
-            cur = cur.parent
-        }
-        return null
+        val el = file.findElementAt(start) ?: return null
+        return HcHandlers.exprForSelection(el, start, end)
     }
-    var el: PsiElement = file.findElementAt(editor.caretModel.offset)
+    val el = file.findElementAt(editor.caretModel.offset)
         ?: file.findElementAt(editor.caretModel.offset - 1)
         ?: return null
-    while (!isExpressionKind(el)) {
-        el = el.parent ?: return null
-    }
-    // A bare `REF_EXPR` serving as a `CALL_EXPR`'s own callee (the caret landed inside a function
-    // NAME, e.g. `fo|o()`) is almost never the useful thing to extract on its own -- extracting
-    // just `foo` and replacing the callee with it turns a real call into `extracted()`, calling a
-    // plain variable as if it were a function, which is nonsensical. Prefer the whole call instead.
-    if (el.node?.elementType == HCElementTypes.REF_EXPR && el.parent?.node?.elementType == HCElementTypes.CALL_EXPR) {
-        return el.parent
-    }
-    return el
+    return HcHandlers.exprAtCaret(el)
 }
 
-// The nearest ancestor whose own direct PARENT is a `BLOCK` -- the real statement-level node to
-// insert the new `let` declaration right before.
-private fun findEnclosingStatement(expr: PsiElement): PsiElement? {
-    var p: PsiElement = expr
-    while (true) {
-        val parent = p.parent ?: return null
-        if (parent.node?.elementType == HCElementTypes.BLOCK) return p
-        p = parent
-    }
-}
+// The nearest ancestor whose own direct PARENT is a `BLOCK` -- the real statement-level node to insert the new `let` declaration right before.
+private fun findEnclosingStatement(expr: PsiElement): PsiElement? = HcHandlers.enclosingStatement(expr)
 
 private fun leadingWhitespaceOf(document: Document, offset: Int): String {
     val lineStart = document.getLineStartOffset(document.getLineNumber(offset))

@@ -20,8 +20,7 @@ import com.intellij.util.containers.MultiMap
 // bodies, `self`, generics) not attempted here.
 class HCInlineHandler : InlineHandler {
     override fun canInlineElement(element: PsiElement): Boolean =
-        element.language == HCLanguage && element.node?.elementType == HCTokenTypes.IDENT &&
-            element.parent?.node?.elementType == HCElementTypes.LET_STMT
+        element.language == HCLanguage && HcHandlers.canInline(element)
 
     override fun prepareInlineElement(element: PsiElement, editor: Editor?, invokedOnReference: Boolean): InlineHandler.Settings? {
         val letStmt = element.parent ?: return null
@@ -33,7 +32,7 @@ class HCInlineHandler : InlineHandler {
         // first place (`sequence` is a statement-shaped construct, never a value usable with `.`
         // chaining directly -- see `HCPsiParser.letStmt`'s own header for the narrow, dedicated
         // special case that lets it appear here at all).
-        if (initExpr.node?.elementType == HCElementTypes.SEQUENCE_STMT) return null
+        if (HcHandlers.isSequence(initExpr)) return null
         return object : InlineHandler.Settings {
             override fun isOnlyOneReferenceToInline(): Boolean = false
         }
@@ -51,17 +50,8 @@ class HCInlineHandler : InlineHandler {
     }
 }
 
-// A precedence-safety rule, not a style preference: inlining `let x = a + b;` into `x * c` MUST
-// become `(a + b) * c`, not the silently-wrong `a + b * c`. Every OTHER expression kind used here
-// already binds as tightly as (or tighter than) any surrounding context could need (a bare
-// literal/ident, any call/access/index chain, a parenthesized/struct-literal/array-literal
-// expression, ...), so wrapping them too would just be visual noise, not a correctness need.
-private val NEEDS_PARENS_KINDS = setOf(
-    HCElementTypes.BINARY_EXPR, HCElementTypes.UNARY_EXPR, HCElementTypes.CAST_EXPR,
-    HCElementTypes.INSTANCE_OF_EXPR, HCElementTypes.IF_EXPR, HCElementTypes.MATCH_EXPR, HCElementTypes.LAMBDA_EXPR,
-)
-
-private fun needsParensWhenInlined(expr: PsiElement): Boolean = NEEDS_PARENS_KINDS.contains(expr.node?.elementType)
+// Whether the inlined text needs parentheses (a precedence rule) is decided in Hot Chocolate (`Handlers.hotc`).
+private fun needsParensWhenInlined(expr: PsiElement): Boolean = HcHandlers.needsParens(expr)
 
 private class HCInliner(private val replacementText: String) : InlineHandler.Inliner {
     override fun getConflicts(reference: PsiReference, referenced: PsiElement): MultiMap<PsiElement, String> = MultiMap.empty()
@@ -76,3 +66,6 @@ private class HCInliner(private val replacementText: String) : InlineHandler.Inl
         PsiDocumentManager.getInstance(project).commitDocument(document)
     }
 }
+
+// The initializer of a `let` (its last child that is neither whitespace nor `;`).
+private fun letInitExprOf(letStmt: PsiElement): PsiElement? = HcHandlers.letInit(letStmt)

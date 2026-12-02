@@ -1946,7 +1946,7 @@ types rather than the *callee's* declared parameter types — harmless as long a
 argument and parameter types were always identical, which was true everywhere
 until interfaces introduced actual subtyping (passing a concrete `Player` where
 `&dyn Describable` is expected). Now fixed to always build descriptors from the
-callee's own signature ([CodeGen.kt](../src/main/kotlin/hc/codegen/CodeGen.kt)),
+callee's own signature (`fn_descriptor` in [`Codegen.hotc`](../selfhost/codegen/Codegen.hotc)),
 which is what should have been happening all along.
 
 #### Generic structs implementing interfaces
@@ -2461,7 +2461,7 @@ rather than paying dynamic dispatch on every subsequent call.
 
 Two things worth having, and neither needed new compiler machinery to
 build: they're just ordinary Hot Chocolate source
-([`Prelude.kt`](../src/main/kotlin/hc/Prelude.kt)), parsed and merged into
+(`prelude_source` in [`Driver.hotc`](../selfhost/Driver.hotc), once `Prelude.kt`), parsed and merged into
 every compiled program before checking — real "eating your own dog food,"
 not special-cased in the compiler. Since generic declarations are only
 ever checked once instantiated, including this unconditionally costs
@@ -3259,28 +3259,33 @@ fn describe_security_manager() -> String {
 - **A still-nullable value used in a method call or field access is a
   real compile error** — *"possibly-null value of type '...' used
   without a null check"* — verified directly.
-- **Guard-clause narrowing, two idioms**:
-  - `if x == null { <block ending in return/throw> }`, with or without an
-    `else` — narrows `x` non-null for every statement AFTER the whole
-    `if`, in the same enclosing block (reachable only via a path where
-    `x` was proven non-null); an `else` block, if present, is ALSO
-    narrowed within itself (reaching it means the condition was false).
-  - `if x != null { ... }` — narrows `x` non-null WITHIN that `then`
-    block only, never leaking to an `else` or to code after the `if`.
-  Recognized via a **3-token lookahead over the raw token stream**
-  (`IDENT (EQEQ|BANGEQ) NULL`) done by `Parser.hotc`'s own `if_stmt`,
-  BEFORE the condition itself is parsed — not by re-inspecting the built
-  condition `Expr` downstream in the checker/codegen. This is a real,
-  deliberate design choice, not an arbitrary implementation detail: `Expr`
-  is move-only in this compiler, and the condition still has to reach
-  `check_expr`/`gen_expr` completely unchanged either way, so there is no
-  way to inspect its shape a SECOND time downstream without consuming the
-  one copy that call needs. Two new fields on `Stmt.If` itself
-  (`narrow_name`, `narrow_is_eq` — `""` when the shape wasn't recognized)
-  carry the parser's own finding forward; `Checker.hotc`'s `check_stmt`
-  and `Codegen.hotc`'s `gen_stmt` each read them directly (duplicated
-  independently, per this compiler's usual checker/codegen split) rather
-  than re-deriving anything.
+- **Narrowing: a nullable local is not null where the code has just shown it.**
+  *(Rewritten 2026-11-28. It used to recognize only a bare `if x == null` / `if x != null`, through a
+  three-token lookahead in the parser that set `Stmt.If.narrow_name`/`narrow_is_eq`; those two fields are
+  still parsed but nothing reads them. The checker now reads the condition itself.)*
+  A condition proves things about nullable locals and parameters: `x != null` proves `x` when true,
+  `x == null` proves it when false (`null` may be on either side), `a && b` proves what each proves when
+  true, `a || b` proves what each proves when false, and `!c` swaps true and false. Where that is used:
+  - **The branches of an `if`**: the `then` branch under what the condition proves when true, the `else`
+    branch under what it proves when false.
+  - **A guard clause**: when a branch always leaves (its last statement is `return`, `throw`, `continue`
+    or `break`), what follows the whole `if`, in the same block, runs only when the *other* branch did, so
+    it is checked under what the condition proves in that case: `if x == null { continue; }`,
+    `if a == null || b == null { return; }`.
+  - **The right side of `&&` and `||`**: `x != null && x.f()` and `x == null || x.f()`.
+  - **The body of a `while`**: `while x != null { ... }` (the proof holds at the top of each pass).
+  - **An assignment ends the proof** for the statements after it (`x = x.next()` makes `x` nullable
+    again, so the next use needs a new check), and assigning a value that is not null proves it again
+    until the next assignment. A new `let` of the same name is a different variable.
+  What is proven ends with the block (or branch, or loop body) it was proven in. Only locals and
+  parameters are narrowed, not fields (`self.f != null` proves nothing about a later `self.f`: a call in
+  between can change it), so copy a nullable field into a local first (`let f = self.f; if f != null ...`).
+  The checker keeps the proofs in `TyChecker.nn_names`/`nn_types` and applies them in `lookup_var`, the one
+  place a variable's type is read, so every consumer sees the narrowed type; `null_facts` and
+  `stmt_list_exits_chk` in `Checker.hotc` are the condition analysis. Codegen needs only that a member
+  access on a still-`?`-typed receiver looks the member up on the type without the `?`, since the checker
+  has already rejected every use that was not proven (`non_null_type_cg`). Example:
+  `examples/nullable_narrowing.hotc`.
 - **A non-null value passed where a nullable one is expected is legal
   widening** (`Type` -> `Type?`, e.g. passing an already-narrowed local
   into a `Type?`-declared param) — the reverse direction still needs
@@ -3538,6 +3543,19 @@ fn main() {
   the real Forge classpath (`javap` confirms the generated class really
   `extends net.minecraft.world.item.Item`, and the full mod build links
   against it).
+
+### What Java sees of a struct: `boolean`, varargs, nullable fields
+
+**Added 2026-11-28**, found writing the Gradle plugin in Hot Chocolate (`hc-gradle-plugin/src/main/hc/`), where a build script is Java/Kotlin code calling methods of an HC struct.
+
+- **`Bool` is a `boolean` in a method's descriptor.** A `Bool` parameter or result of a struct's or an interface's method is `Z`, so Java sees `void setOn(boolean)` and a Kotlin `x.on = true` type-checks. A struct's *fields* and *constructor*, top-level functions and static methods still use `int` for `Bool` internally (an earlier attempt to change the field descriptor broke the bootstrap with a field/constructor mismatch; methods never had that problem because every descriptor for them comes from one table, `fn_descriptor_m`).
+- **Varargs.** A method marked `@"java.lang.SafeVarargs"` gets `ACC_VARARGS`: `fn total(&self, parts: [Int])` is `int total(int...)` to a Java or Kotlin caller.
+- **`T` into `T?`.** A value of type `T` can be assigned to a field of type `T?` (it could always be passed as an argument or returned).
+- **`[] as [T]`** is an empty array whose element type the cast states (a bare `[]` has nothing to infer it from, except as a struct field of a declared array type).
+- **More `String` methods are built in:** `compareTo`, `compareToIgnoreCase`, `equalsIgnoreCase`, `startsWith`, `endsWith`, `lastIndexOf`, `replace` and `repeat`, beside `length`, `indexOf`, `substring`, `trim` and the others.
+- **The extern signature check covers `&dyn Interface` parameters.** A method with such a parameter used to be skipped by `--classpath` verification because the interface had no reflection key; it is now the Java interface the `extern interface` names, so a wrong declaration (a return type of `Object` for a method that returns `WorkResult`) is a compile error instead of a `NoSuchMethodError`.
+
+Examples: `examples/gap_java_methods.hotc`, `gap_nullable_field.hotc`, `gap_string_methods.hotc`, `gap_empty_array_cast.hotc`.
 
 ### Logical operators: `&&` / `||`
 
@@ -4542,7 +4560,7 @@ artifact, so all four had been silently broken for a while:
    case-sensitive, so the capitalized `HotChocolate` 404s.
 4. **The published jar never contained the compiler, or the stdlib.**
    The plain `jar` task only ever packages `sourceSets.main.output`
-   (just `CodegenShim.class` since the self-hosted migration) — the
+   (nothing at all now: no Java or Kotlin source is left in the compiler) — the
    real compiler classes (`SelfhostCLI`, all of `hc/selfhost/**`) come
    from the checked-in `selfhost/bootstrap` seed, and every stdlib
    topic's own `.hotc` SOURCE file (`stdlib/*.hotc`) comes from the

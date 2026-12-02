@@ -1,0 +1,102 @@
+module hc.intellij.front;
+
+// --- Move Declaration: which text moves ---
+//
+// A leading `@annotation`, `pub`/`open` keyword and doc comment are siblings of the declaration in the tree, not children of it (the parser reads them at file level before the
+// declaration's own node starts), so the declaration's own range alone would leave them behind. This works out what to copy and what to cut; `HCMoveDeclarationHandler.kt`
+// keeps the editor side (the dialog, the two document edits). Names start with `md_` (one flat namespace, see `PsiTree.hotc`).
+
+fn md_is_trivia(sib: &TiElem) -> Bool {
+    if ti_is(sib, Tt::LINE_COMMENT) || ti_is(sib, Tt::DOC_COMMENT) || ti_is(sib, Et::ANNOTATION) { return true; }
+    if ti_is(sib, Tt::KEYWORD) {
+        let t = sib.getText();
+        return t == "pub" || t == "open";
+    }
+    return false;
+}
+
+fn md_newlines(text: String) -> Int {
+    var n = 0;
+    var i = 0;
+    while i < text.length() {
+        if text.substring(i, i + 1) == "\n" { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+// whether anything but whitespace follows the declaration in its file
+fn md_has_following(decl: &TiElem) -> Bool {
+    var cur = ti_next(decl);
+    while cur.length() > 0 {
+        let el = cur.get(0);
+        if !ti_is_ws(&el) { return true; }
+        cur = ti_next(&el);
+    }
+    return false;
+}
+
+// Where the declaration starts counting its modifiers and doc comment (walking back through whitespace that holds no blank line).
+fn md_modifiers_start(decl: &TiElem) -> Int {
+    var start = decl.getTextRange().getStartOffset();
+    var sib = ti_prev(decl);
+    while sib.length() > 0 {
+        let el = sib.get(0);
+        if ti_is_ws(&el) {
+            if md_newlines(el.getText()) >= 2 { sib = Vec<TiElem> { data: [], len: 0 }; } else { sib = ti_prev(&el); }
+        } else {
+            if md_is_trivia(&el) {
+                start = el.getTextRange().getStartOffset();
+                sib = ti_prev(&el);
+            } else {
+                sib = Vec<TiElem> { data: [], len: 0 };
+            }
+        }
+    }
+    return start;
+}
+
+// Where to start cutting from the source file. With something after the declaration the cut starts at its modifiers; as the last item it reaches back through the
+// whitespace and trivia before it (past the blank line), so the file does not end in a dangling blank line.
+fn md_cut_start(decl: &TiElem, modifiers_start: Int, has_following: Bool) -> Int {
+    if has_following { return modifiers_start; }
+    var s = modifiers_start;
+    var cur = ti_prev(decl);
+    while cur.length() > 0 {
+        let el = cur.get(0);
+        if ti_is_ws(&el) || md_is_trivia(&el) {
+            s = el.getTextRange().getStartOffset();
+            cur = ti_prev(&el);
+        } else {
+            cur = Vec<TiElem> { data: [], len: 0 };
+        }
+    }
+    return s;
+}
+
+// The four offsets, one after the other as strings: where the cut from the source starts and ends, and where the text to paste starts and ends (the modifiers and
+// doc comment through the declaration's closing token, never the blank-line separator).
+pub fn md_decl_span(decl: TiElem) -> TiArrayList {
+    let out = TiArrayList::new();
+    let following = md_has_following(&decl);
+    let mods = md_modifiers_start(&decl);
+    let cut_start = md_cut_start(&decl, mods, following);
+    var cut_end = decl.getTextRange().getEndOffset();
+    let next = ti_next(&decl);
+    if following && next.length() > 0 && ti_is_ws(&next.get(0)) { cut_end = next.get(0).getTextRange().getEndOffset(); }
+    ti_add_str(&out, "{cut_start}");
+    ti_add_str(&out, "{cut_end}");
+    ti_add_str(&out, "{mods}");
+    let content_end = decl.getTextRange().getEndOffset();
+    ti_add_str(&out, "{content_end}");
+    return out;
+}
+
+// What goes between the destination's existing text and the moved declaration: nothing for an empty file or one already ending in a blank line, one newline after a
+// single line ending, otherwise a blank line.
+pub fn md_separator(dest_text: String) -> String {
+    if dest_text.isEmpty() { return ""; }
+    if dest_text.endsWith("\n\n") { return ""; }
+    if dest_text.endsWith("\n") { return "\n"; }
+    return "\n\n";
+}

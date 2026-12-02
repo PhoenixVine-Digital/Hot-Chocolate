@@ -1,0 +1,481 @@
+module hc.intellij.front;
+
+// --- Quick fixes for the compiler's diagnostics: what text to change ---
+//
+// The compiler hands the IDE a message and an exact source range; each fix is worked out from just those two things plus the file text -- no syntax tree, no second analysis --
+// as one insertion (or one deletion). `HcCompilerFixes.kt` keeps the editor side (the `IntentionAction`); the Hot Chocolate annotator asks it for the fixes of a diagnostic,
+// and it asks `fx_fix` below. Names start with `fx_`/`Fx` (one flat namespace, see `PsiTree.hotc`). Messages and the file text are read by hand with the string methods:
+// the compiler has no regular-expression support of its own.
+
+pub struct FxEdit {
+    label: String,
+    offset: Int,
+    text: String,
+    delete: Int,
+}
+
+// ---- reading text ----
+
+fn fx_ch(s: &String, i: Int) -> String { return s.substring(i, i + 1); }
+
+fn fx_is_space_at(s: &String, i: Int) -> Bool {
+    let cp = s.codePointAt(i);
+    return cp == 32 || (cp >= 9 && cp <= 13);
+}
+
+// a letter, digit or underscore
+fn fx_is_word_at(s: &String, i: Int) -> Bool {
+    let cp = s.codePointAt(i);
+    return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95 || cp > 127;
+}
+
+fn fx_skip_ws(s: &String, from: Int) -> Int {
+    var i = from;
+    while i < s.length() && fx_is_space_at(s, i) { i = i + 1; }
+    return i;
+}
+
+// whether `word` is in `s` starting at `at`
+fn fx_starts(s: &String, at: Int, word: &String) -> Bool {
+    if at < 0 || at + word.length() > s.length() { return false; }
+    return s.substring(at, at + word.length()) == word;
+}
+
+// a non-negative whole number, or -1
+fn fx_parse_int(s: &String) -> Int {
+    if s.length() == 0 { return -1; }
+    var n = 0;
+    var i = 0;
+    while i < s.length() {
+        let d = s.codePointAt(i) - 48;
+        if d < 0 || d > 9 { return -1; }
+        n = n * 10 + d;
+        i = i + 1;
+    }
+    return n;
+}
+
+// the `n`th (from 0) piece of the message between single quotes, "" when there is none
+fn fx_quoted(msg: &String, n: Int) -> String {
+    var pos = 0;
+    var k = 0;
+    while true {
+        let a = msg.indexOf("'", pos);
+        if a < 0 { return ""; }
+        let b = msg.indexOf("'", a + 1);
+        if b < 0 { return ""; }
+        if k == n { return msg.substring(a + 1, b); }
+        k = k + 1;
+        pos = b + 1;
+    }
+    return "";
+}
+
+// `head 'x'...`: the message starts with `head`, then a quoted name
+fn fx_is1(msg: &String, head: String) -> Bool {
+    let q0 = fx_quoted(msg, 0);
+    if q0 == "" { return false; }
+    return msg.startsWith(head + q0 + "'");
+}
+
+// `head 'x' mid 'y'`: two quoted names around `mid` (which ends with the opening quote of the second)
+fn fx_is2(msg: &String, head: String, mid: String) -> Bool {
+    let q0 = fx_quoted(msg, 0);
+    let q1 = fx_quoted(msg, 1);
+    if q0 == "" || q1 == "" { return false; }
+    return msg.startsWith(head + q0 + mid + q1 + "'");
+}
+
+// ---- finding blocks ----
+
+fn fx_skip_string(text: &String, quote: Int) -> Int {
+    var i = quote + 1;
+    while i < text.length() {
+        let c = fx_ch(text, i);
+        if c == "\\" {
+            i = i + 2;
+        } else {
+            if c == "\"" { return i + 1; }
+            i = i + 1;
+        }
+    }
+    return text.length();
+}
+
+// Index of the `}` matching the `{` at `open`, skipping strings and line comments; -1 when there is none.
+fn fx_matching_brace(text: &String, open: Int) -> Int {
+    var depth = 0;
+    var i = open;
+    while i < text.length() {
+        let c = fx_ch(text, i);
+        if c == "\"" { i = fx_skip_string(text, i); continue; }
+        if c == "/" && i + 1 < text.length() && fx_ch(text, i + 1) == "/" {
+            while i < text.length() && fx_ch(text, i) != "\n" { i = i + 1; }
+            continue;
+        }
+        if c == "\{" { depth = depth + 1; }
+        if c == "\}" {
+            depth = depth - 1;
+            if depth == 0 { return i; }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// The index of the `{` that opens `kw name ... {` (`kw` as a whole word), -1 when there is none. With `exact` the `{` must follow the name directly (`impl Name {`);
+// otherwise anything but `{` and `;` may sit between (`struct Name<T> {`).
+fn fx_block_open(text: &String, kw: String, name: String, exact: Bool) -> Int {
+    var from = 0;
+    while from < text.length() {
+        let at = text.indexOf(kw, from);
+        if at < 0 { return -1; }
+        from = at + 1;
+        if at > 0 && fx_is_word_at(text, at - 1) { continue; }
+        let after_kw = at + kw.length();
+        var i = fx_skip_ws(text, after_kw);
+        if i == after_kw { continue; }
+        if !fx_starts(text, i, &name) { continue; }
+        i = i + name.length();
+        if exact {
+            i = fx_skip_ws(text, i);
+            if i < text.length() && fx_ch(text, i) == "\{" { return i; }
+            continue;
+        }
+        if i < text.length() && fx_is_word_at(text, i) { continue; }
+        var scanning = true;
+        while scanning && i < text.length() {
+            let c = fx_ch(text, i);
+            if c == "\{" { return i; }
+            if c == ";" { scanning = false; } else { i = i + 1; }
+        }
+    }
+    return -1;
+}
+
+// Insert one line `line` just inside the block opened at `from + open_rel` (`open_rel` is relative to `from`).
+fn fx_insert_in_block(text: &String, from: Int, open_rel: Int, line: String, label: String) -> FxEdit? {
+    if open_rel < 0 { return null; }
+    let open = from + open_rel;
+    let close = fx_matching_brace(text, open);
+    if close < 0 { return null; }
+    let line_start = text.lastIndexOf("\n", close - 1) + 1;
+    let before = text.substring(line_start, close);
+    if before.trim().isEmpty() {
+        return FxEdit { label: label, offset: line_start, text: before + "    " + line + "\n", delete: 0 };
+    }
+    return FxEdit { label: label, offset: close, text: "\n    " + line + "\n", delete: 0 };
+}
+
+// The `{` opening the match body a "not exhaustive" diagnostic is about. The diagnostic's range is either the whole `match` (its body opens inside the range) or just an
+// arm / the scrutinee inside it, in which case the nearest unclosed `{` before the range is the body.
+fn fx_match_body_open(text: &String, start: Int, range: &String) -> Int {
+    if fx_starts(range, fx_skip_ws(range, 0), "match") {
+        let rel = range.indexOf("\{");
+        if rel < 0 { return -1; }
+        return start + rel;
+    }
+    var depth = 0;
+    var i = start - 1;
+    while i >= 0 {
+        let c = fx_ch(text, i);
+        if c == "\}" { depth = depth + 1; }
+        if c == "\{" {
+            if depth == 0 { return i; }
+            depth = depth - 1;
+        }
+        i = i - 1;
+    }
+    return -1;
+}
+
+// ---- stubs for calls ----
+
+// How many top-level arguments the call text `range` holds.
+fn fx_arg_count(range: &String) -> Int {
+    let open = range.indexOf("(");
+    if open < 0 { return 0; }
+    var depth = 0;
+    var count = 0;
+    var saw_content = false;
+    var i = open + 1;
+    while i < range.length() {
+        let c = fx_ch(range, i);
+        if c == "\"" {
+            i = fx_skip_string(range, i);
+            saw_content = true;
+            continue;
+        }
+        var done = false;
+        if c == "(" || c == "[" || c == "\{" {
+            depth = depth + 1;
+            saw_content = true;
+            done = true;
+        }
+        if !done && (c == ")" || c == "]" || c == "\}") {
+            if depth == 0 { i = range.length(); } else { depth = depth - 1; }
+            done = true;
+        }
+        if !done && c == "," && depth == 0 {
+            count = count + 1;
+            done = true;
+        }
+        if !done && !fx_is_space_at(range, i) { saw_content = true; }
+        i = i + 1;
+    }
+    if saw_content { return count + 1; }
+    return 0;
+}
+
+// Parameters for a stub standing in for a call: `lead`, then one `argN: Int` per argument in `range`.
+fn fx_stub_params(range: &String, lead: String) -> String {
+    let n = fx_arg_count(range);
+    var out = lead;
+    var i = 0;
+    while i < n {
+        if out != "" { out = out + ", "; }
+        out = out + "arg{i}: Int";
+        i = i + 1;
+    }
+    return out;
+}
+
+// `(&self, n: Int) -> String` of `fn method(...) -> T;` inside `interface iface { ... }`, taken verbatim; null when it is not found.
+fn fx_interface_signature(text: &String, iface: String, method: String) -> String? {
+    let open = fx_block_open(text, "interface", iface, false);
+    if open < 0 { return null; }
+    let close = fx_matching_brace(text, open);
+    if close < 0 { return null; }
+    let body = text.substring(open + 1, close);
+    var from = 0;
+    while from < body.length() {
+        let at = body.indexOf("fn", from);
+        if at < 0 { return null; }
+        from = at + 1;
+        if at > 0 && fx_is_word_at(&body, at - 1) { continue; }
+        let after_kw = at + 2;
+        var i = fx_skip_ws(&body, after_kw);
+        if i == after_kw { continue; }
+        if !fx_starts(&body, i, &method) { continue; }
+        i = fx_skip_ws(&body, i + method.length());
+        if !(i < body.length() && fx_ch(&body, i) == "(") { continue; }
+        let close_paren = body.indexOf(")", i);
+        if close_paren < 0 { continue; }
+        let after_params = close_paren + 1;
+        let j = fx_skip_ws(&body, after_params);
+        if fx_starts(&body, j, "->") {
+            // the return type runs to the first `;` or `{`
+            let semi = body.indexOf(";", j + 2);
+            let brace = body.indexOf("\{", j + 2);
+            var stop = semi;
+            if stop < 0 || (brace >= 0 && brace < stop) { stop = brace; }
+            if stop < 0 || stop <= j + 2 { continue; }
+            return body.substring(i, stop).trim();
+        }
+        if j < body.length() && (fx_ch(&body, j) == ";" || fx_ch(&body, j) == "\{") {
+            return body.substring(i, after_params).trim();
+        }
+    }
+    return null;
+}
+
+// ---- the fixes ----
+
+// Deletes the whole `fn name(...) { ... }` whose NAME is at `start`: from the start of its line (taking the comment and annotation lines directly above it along) through
+// the closing brace and the rest of that line, plus one blank line after so no gap is left behind.
+fn fx_remove_function(text: &String, start: Int, name: String) -> FxEdit? {
+    let params_open = text.indexOf("(", start);
+    if params_open < 0 { return null; }
+    var depth = 0;
+    var i = params_open;
+    var stop = false;
+    while i < text.length() && !stop {
+        let c = fx_ch(text, i);
+        if c == "(" {
+            depth = depth + 1;
+        } else {
+            if c == ")" {
+                depth = depth - 1;
+                if depth == 0 { stop = true; }
+            }
+        }
+        if !stop { i = i + 1; }
+    }
+    let open = text.indexOf("\{", i);
+    if open < 0 { return null; }
+    let close = fx_matching_brace(text, open);
+    if close < 0 { return null; }
+    var from = text.lastIndexOf("\n", start - 1) + 1;
+    var scanning = true;
+    while from > 0 && scanning {
+        let prev_start = text.lastIndexOf("\n", from - 2) + 1;
+        let prev = text.substring(prev_start, from).trim();
+        if prev.startsWith("//") || prev.startsWith("@") { from = prev_start; } else { scanning = false; }
+    }
+    var to = text.indexOf("\n", close);
+    if to < 0 { to = text.length(); } else { to = to + 1; }
+    let next_end = text.indexOf("\n", to);
+    if to < text.length() && next_end >= 0 && text.substring(to, next_end).trim().isEmpty() { to = next_end + 1; }
+    return FxEdit { label: "Remove unused function '" + name + "'", offset: from, text: "", delete: to - from };
+}
+
+// The index of the `(` of `fn callee(`/`fn callee<..>(`, -1 when there is none.
+fn fx_fn_header(text: &String, callee: String) -> Int {
+    var from = 0;
+    while from < text.length() {
+        let at = text.indexOf("fn", from);
+        if at < 0 { return -1; }
+        from = at + 1;
+        if at > 0 && fx_is_word_at(text, at - 1) { continue; }
+        let after_kw = at + 2;
+        var i = fx_skip_ws(text, after_kw);
+        if i == after_kw { continue; }
+        if !fx_starts(text, i, &callee) { continue; }
+        i = fx_skip_ws(text, i + callee.length());
+        if i < text.length() && fx_ch(text, i) == "<" {
+            let gt = text.indexOf(">", i);
+            if gt < 0 { continue; }
+            i = fx_skip_ws(text, gt + 1);
+        }
+        if i < text.length() && fx_ch(text, i) == "(" { return i; }
+    }
+    return -1;
+}
+
+// The compiler's hint for a moved value is `start:end:context` of the position that moved it. A move into a plain `let`/assignment can be turned into a borrow right there;
+// a move into a by-value fn parameter is fixed by making that parameter a reference (a `&` at the call site would not type-check against a by-value parameter).
+fn fx_move_fix(text: &String, name: String, hint: String) -> FxEdit? {
+    let c1 = hint.indexOf(":");
+    if c1 < 0 { return null; }
+    let c2 = hint.indexOf(":", c1 + 1);
+    if c2 < 0 { return null; }
+    let at = fx_parse_int(&hint.substring(0, c1));
+    if at < 0 { return null; }
+    let context = hint.substring(c2 + 1, hint.length());
+    if context == "let" { return FxEdit { label: "Borrow '" + name + "' instead of moving it", offset: at, text: "&", delete: 0 }; }
+    if !context.startsWith("arg|") { return null; }
+    let p1 = context.indexOf("|");
+    let p2 = context.indexOf("|", p1 + 1);
+    if p2 < 0 || context.indexOf("|", p2 + 1) >= 0 { return null; }
+    let callee = context.substring(p1 + 1, p2);
+    let index = fx_parse_int(&context.substring(p2 + 1, context.length()));
+    if index < 0 { return null; }
+    let paren = fx_fn_header(text, callee);
+    if paren < 0 { return null; }
+    var i = paren + 1;
+    var depth = 0;
+    var param = 0;
+    var param_start = i;
+    while i < text.length() {
+        let c = fx_ch(text, i);
+        var done = false;
+        if c == "(" || c == "[" || c == "<" {
+            depth = depth + 1;
+            done = true;
+        }
+        if !done && (c == "]" || c == ">") {
+            depth = depth - 1;
+            done = true;
+        }
+        if !done && c == ")" {
+            if depth == 0 { return null; }
+            depth = depth - 1;
+            done = true;
+        }
+        if !done && c == "," && depth == 0 {
+            param = param + 1;
+            param_start = i + 1;
+        }
+        if param == index && c == ":" && depth == 0 {
+            var j = i + 1;
+            while j < text.length() && fx_ch(text, j) == " " { j = j + 1; }
+            if j < text.length() && fx_ch(text, j) == "&" { return null; }
+            let param_name = text.substring(param_start, i).trim();
+            return FxEdit { label: "Take parameter '" + param_name + "' of '" + callee + "' by reference", offset: j, text: "&", delete: 0 };
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+// The one edit that fixes the diagnostic, or null when there is no fix for it.
+fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint: String) -> FxEdit? {
+    if fx_is1(message, "use of moved value '") { return fx_move_fix(text, fx_quoted(message, 0), hint); }
+    if fx_is2(message, "match on '", "' is not exhaustive, missing variant '") {
+        let en = fx_quoted(message, 0);
+        let variant = fx_quoted(message, 1);
+        return fx_insert_in_block(text, 0, fx_match_body_open(text, start, range), en + "::" + variant + " => \{\}", "Add missing match arm '" + variant + "'");
+    }
+    let dyn_name = fx_quoted(message, 0);
+    if dyn_name.length() > 5 && dyn_name.startsWith("&dyn ") && fx_is2(message, "match on '", "' is not exhaustive, missing '") {
+        let st = fx_quoted(message, 1);
+        return fx_insert_in_block(text, 0, fx_match_body_open(text, start, range), st + " => \{\}", "Add missing match arm '" + st + "'");
+    }
+    if fx_is2(message, "struct '", "' has no field '") {
+        let st = fx_quoted(message, 0);
+        let field = fx_quoted(message, 1);
+        let open = fx_block_open(text, "struct", st, false);
+        if open < 0 { return null; }
+        return fx_insert_in_block(text, 0, open, field + ": Int,", "Add field '" + field + "' to '" + st + "'");
+    }
+    if fx_is2(message, "no method '", "' on '") {
+        let method = fx_quoted(message, 0);
+        let st = fx_quoted(message, 1);
+        let stub = "fn " + method + "(" + fx_stub_params(range, "&self") + ") \{\}";
+        let label = "Add method '" + method + "' to '" + st + "'";
+        let open = fx_block_open(text, "impl", st, true);
+        if open >= 0 { return fx_insert_in_block(text, 0, open, stub, label); }
+        let struct_open = fx_block_open(text, "struct", st, false);
+        if struct_open < 0 { return null; }
+        let close = fx_matching_brace(text, struct_open);
+        if close < 0 { return null; }
+        return FxEdit { label: label, offset: close + 1, text: "\n\nimpl " + st + " \{\n    " + stub + "\n\}", delete: 0 };
+    }
+    if fx_is1(message, "unknown function '") {
+        let name = fx_quoted(message, 0);
+        var gap = "\n\n";
+        if text.endsWith("\n") { gap = "\n"; }
+        return FxEdit { label: "Create function '" + name + "'", offset: text.length(), text: gap + "fn " + name + "(" + fx_stub_params(range, "") + ") \{\n\}\n", delete: 0 };
+    }
+    if fx_is1(message, "unused variable '") {
+        let name = fx_quoted(message, 0);
+        return FxEdit { label: "Rename '" + name + "' to '_" + name + "'", offset: start, text: "_", delete: 0 };
+    }
+    if fx_is1(message, "unused import '") {
+        let name = fx_quoted(message, 0);
+        // delete the whole `use name;` line, newline included
+        let line_start = text.lastIndexOf("\n", start - 1) + 1;
+        var line_end = text.indexOf("\n", start);
+        if line_end < 0 { line_end = text.length(); } else { line_end = line_end + 1; }
+        return FxEdit { label: "Remove unused import '" + name + "'", offset: line_start, text: "", delete: line_end - line_start };
+    }
+    if fx_is1(message, "unused function '") { return fx_remove_function(text, start, fx_quoted(message, 0)); }
+    if fx_is2(message, "missing implementation of '", "' required by interface '") {
+        let method = fx_quoted(message, 0);
+        let iface = fx_quoted(message, 1);
+        let open = text.indexOf("\{", start);
+        if open < 0 { return null; }
+        var sig = "(&self)";
+        let found = fx_interface_signature(text, iface, method);
+        if found != null { sig = found; }
+        return fx_insert_in_block(text, start, open - start, "fn " + method + sig + " \{\}", "Implement '" + method + "'");
+    }
+    return null;
+}
+
+// What the plugin calls (by reflection, from HcCompilerFixes.kt): the fix for one diagnostic as [label, offset, text to insert, how many characters to delete], or an empty
+// list when there is none.
+pub fn fx_fix(text: String, start: Int, end: Int, message: String, hint: String) -> TiArrayList {
+    let out = TiArrayList::new();
+    if start < 0 || end > text.length() || start > end { return out; }
+    let range = text.substring(start, end);
+    let edit = fx_edit_for(&text, start, &range, &message, hint);
+    if edit == null { return out; }
+    ti_add_str(&out, edit.label);
+    let off = edit.offset;
+    ti_add_str(&out, "{off}");
+    ti_add_str(&out, edit.text);
+    let del = edit.delete;
+    ti_add_str(&out, "{del}");
+    return out;
+}

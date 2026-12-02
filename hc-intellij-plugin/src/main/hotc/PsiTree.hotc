@@ -1,0 +1,242 @@
+module hc.intellij.front;
+
+// --- The editor's syntax tree, as the Hot Chocolate code in this folder reads it ---
+//
+// The IntelliJ classes it touches (`PsiElement`, `PsiFile`, the plugin's token and element types), the tree-walking helpers the Kotlin side shares (`HCReferences.kt`), and a few
+// small lookups on top of them. `TypeInference.hotc` and `References.hotc` use these.
+//
+// Every name here starts with `ti_`/`Ti` (or is `Tt`/`Et`): the front end is compiled as one program with the compiler's own sources, in one flat namespace. An element that may be
+// missing is a `Vec<TiElem>` of zero or one elements (this was written when the language narrowed a nullable value only inside a bare `if x != null` block; it now also narrows after a
+// guard clause (`return`, `continue`, ...), in `&&`/`||` and in `while x != null`, so plain nullable values would do, and this could be rewritten that way (it works as it is)).
+
+// ---- the IntelliJ side: just what this file reads ----
+
+extern class TiObj = "java.lang.Object" {}
+extern class TiType = "com.intellij.psi.tree.IElementType" {}
+extern class TiNode = "com.intellij.lang.ASTNode" interface {
+    fn getElementType(&self) -> TiType;
+}
+extern class TiRange = "com.intellij.openapi.util.TextRange" {
+    fn getStartOffset(&self) -> Int;
+    fn getEndOffset(&self) -> Int;
+}
+extern class TiElem = "com.intellij.psi.PsiElement" interface {
+    fn getNode(&self) -> TiNode?;
+    fn getText(&self) -> String;
+    fn getFirstChild(&self) -> TiElem?;
+    fn getPrevSibling(&self) -> TiElem?;
+    fn getNextSibling(&self) -> TiElem?;
+    fn getParent(&self) -> TiElem?;
+    fn getTextRange(&self) -> TiRange;
+}
+extern class TiFile = "com.intellij.psi.PsiFile" interface {}
+extern class TiList = "java.util.List" interface {
+    fn size(&self) -> Int;
+    fn get(&self, index: Int) -> TiObj;
+}
+extern class TiArrayList = "java.util.ArrayList" {
+    fn new() -> Self;
+    fn add(&self, item: TiObj) -> Bool;
+}
+extern class TiMap = "java.util.HashMap" {
+    fn new() -> Self;
+    fn put(&self, key: TiObj, value: TiObj) -> TiObj;
+}
+// the tree-walking helpers the other Kotlin files share (HCReferences.kt)
+extern class TiRefs = "hc.intellij.HCReferencesKt" {
+    static fn directChildren(element: TiElem) -> TiList;
+    static fn declaredName(decl: TiElem) -> TiElem?;
+    static fn elementsOfType(root: TiElem, type: TiType) -> TiList;
+    static fn filesInScope(file: TiFile) -> TiList;
+    static fn implTargetStructName(implDecl: TiElem) -> String?;
+    static fn binaryOpText(expr: TiElem) -> String?;
+}
+extern class TiTokenKind = "com.intellij.psi.TokenType" {
+    static WHITE_SPACE: TiType;
+}
+extern class Tt = "hc.intellij.HCTokenTypes" {
+    static IDENT: TiType;
+    static INT: TiType;
+    static LONG: TiType;
+    static FLOAT: TiType;
+    static DOUBLE: TiType;
+    static STRING: TiType;
+    static CHAR: TiType;
+    static TRUE: TiType;
+    static FALSE: TiType;
+    static KEYWORD: TiType;
+    static OPERATOR: TiType;
+    static LPAREN: TiType;
+    static RPAREN: TiType;
+    static COMMA: TiType;
+    static LINE_COMMENT: TiType;
+    static DOC_COMMENT: TiType;
+    static LBRACKET: TiType;
+    static LBRACE: TiType;
+    static RBRACE: TiType;
+    static DOT: TiType;
+    static COLONCOLON: TiType;
+    static SEMI: TiType;
+    static ARROW: TiType;
+}
+extern class Et = "hc.intellij.HCElementTypes" {
+    static LITERAL_EXPR: TiType;
+    static STRING_INTERP_EXPR: TiType;
+    static PAREN_EXPR: TiType;
+    static BORROW_EXPR: TiType;
+    static UNARY_EXPR: TiType;
+    static INSTANCE_OF_EXPR: TiType;
+    static CAST_EXPR: TiType;
+    static BINARY_EXPR: TiType;
+    static REF_EXPR: TiType;
+    static CALL_EXPR: TiType;
+    static STATIC_CALL_EXPR: TiType;
+    static METHOD_CALL_EXPR: TiType;
+    static FIELD_ACCESS_EXPR: TiType;
+    static STRUCT_LIT_EXPR: TiType;
+    static SEQUENCE_STMT: TiType;
+    static TYPE_REF: TiType;
+    static TYPE_PARAM_LIST: TiType;
+    static FN_DECL: TiType;
+    static IMPL_DECL: TiType;
+    static STRUCT_DECL: TiType;
+    static ENUM_DECL: TiType;
+    static ENUM_VARIANT: TiType;
+    static FIELD_DECL: TiType;
+    static PARAM_LIST: TiType;
+    static PARAM: TiType;
+    static LET_STMT: TiType;
+    static ANNOTATION: TiType;
+    static FIELD_INIT: TiType;
+    static VARIANT_PATTERN: TiType;
+    static CONST_FN_DECL: TiType;
+    static STATIC_DECL: TiType;
+    static CONST_DECL: TiType;
+    static INTERFACE_DECL: TiType;
+    static EXTERN_CLASS_DECL: TiType;
+    static SYSTEM_DECL: TiType;
+    static HANDLE_DECL: TiType;
+    static MACRO_DECL: TiType;
+    static FOR_STMT: TiType;
+    static PARALLEL_STMT: TiType;
+    static USING_STMT: TiType;
+    static COMPREHENSION_EXPR: TiType;
+    static CATCH_CLAUSE: TiType;
+    static LAMBDA_EXPR: TiType;
+    static ARG_LIST: TiType;
+    static BLOCK: TiType;
+    static INDEX_EXPR: TiType;
+    static SLICE_EXPR: TiType;
+    static ARRAY_LIT_EXPR: TiType;
+    static IF_EXPR: TiType;
+    static MATCH_EXPR: TiType;
+    static CLASS_LIT_EXPR: TiType;
+    static IF_STMT: TiType;
+    static IF_LET_STMT: TiType;
+    static DEV_IF_STMT: TiType;
+    static WHILE_STMT: TiType;
+    static MATCH_STMT: TiType;
+    static RETURN_STMT: TiType;
+    static BREAK_STMT: TiType;
+    static CONTINUE_STMT: TiType;
+    static TRY_STMT: TiType;
+    static THROW_STMT: TiType;
+    static EXPR_STMT: TiType;
+    static INTERFACE_METHOD_SIG: TiType;
+}
+
+// ---- tree-walking helpers ----
+
+fn ti_list_elems(list: &TiList) -> Vec<TiElem> {
+    var out = Vec<TiElem> { data: [], len: 0 };
+    var i = 0;
+    while i < list.size() {
+        out.push(list.get(i) as TiElem);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ti_kids(el: &TiElem) -> Vec<TiElem> { return ti_list_elems(&TiRefs::directChildren(el)); }
+fn ti_all_of(root: &TiElem, type: TiType) -> Vec<TiElem> { return ti_list_elems(&TiRefs::elementsOfType(root, type)); }
+
+fn ti_files(file: &TiFile) -> Vec<TiElem> {
+    let list = TiRefs::filesInScope(file);
+    var out = Vec<TiElem> { data: [], len: 0 };
+    var i = 0;
+    while i < list.size() {
+        out.push(list.get(i) as TiElem);
+        i = i + 1;
+    }
+    return out;
+}
+
+// `v` holds the element, or is empty
+fn ti_opt(e: TiElem?) -> Vec<TiElem> {
+    var out = Vec<TiElem> { data: [], len: 0 };
+    if e != null { out.push(e); }
+    return out;
+}
+
+fn ti_prev(el: &TiElem) -> Vec<TiElem> { return ti_opt(el.getPrevSibling()); }
+fn ti_next(el: &TiElem) -> Vec<TiElem> { return ti_opt(el.getNextSibling()); }
+fn ti_parent(el: &TiElem) -> Vec<TiElem> { return ti_opt(el.getParent()); }
+fn ti_first_child(el: &TiElem) -> Vec<TiElem> { return ti_opt(el.getFirstChild()); }
+fn ti_name_el(decl: &TiElem) -> Vec<TiElem> { return ti_opt(TiRefs::declaredName(decl)); }
+
+fn ti_is(el: &TiElem, type: TiType) -> Bool {
+    let node = el.getNode();
+    if node == null { return false; }
+    return node.getElementType() == type;
+}
+
+fn ti_is_ws(el: &TiElem) -> Bool { return ti_is(el, TiTokenKind::WHITE_SPACE); }
+
+// the text of a declaration's name, "" when it has none
+fn ti_name(decl: &TiElem) -> String {
+    let n = ti_name_el(decl);
+    if n.length() > 0 { return n.get(0).getText(); }
+    return "";
+}
+
+// the first direct child of the given type
+fn ti_first_of(el: &TiElem, type: TiType) -> Vec<TiElem> {
+    var out = Vec<TiElem> { data: [], len: 0 };
+    let kids = ti_kids(el);
+    var i = 0;
+    while i < kids.length() && out.length() == 0 {
+        if ti_is(&kids.get(i), type) { out.push(kids.get(i)); }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ti_has_child(el: &TiElem, type: TiType) -> Bool { return ti_first_of(el, type).length() > 0; }
+
+// the text of the first IDENT child, "" when there is none
+fn ti_ident_text(el: &TiElem) -> String {
+    let ident = ti_first_of(el, Tt::IDENT);
+    if ident.length() > 0 { return ident.get(0).getText(); }
+    return "";
+}
+
+fn ti_str_in(items: &Vec<String>, s: String) -> Bool {
+    var i = 0;
+    while i < items.length() {
+        if items.get(i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// the struct an `impl` block is for, "" when it has none
+fn ti_impl_target(impl_decl: &TiElem) -> String {
+    let t = TiRefs::implTargetStructName(impl_decl);
+    if t != null { return t; }
+    return "";
+}
+
+// append a string to a Java list
+fn ti_add_str(out: &TiArrayList, s: String) {
+    let added = out.add(s as TiObj);
+}

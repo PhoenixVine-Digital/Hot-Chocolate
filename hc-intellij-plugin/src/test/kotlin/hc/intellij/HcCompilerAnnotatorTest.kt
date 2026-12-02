@@ -139,6 +139,12 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
         assertTrue(out, out.contains("fn bump(&self, arg0: Int) {}"))
     }
 
+    fun `test add a method to a struct that has no impl block creates one`() {
+        val src = "struct P { n: Int }\nfn main() {\n    let p = P { n: 1 };\n    p.bump(3, 4);\n}\n"
+        val out = applyFix(src, "Add method 'bump' to 'P'")
+        assertTrue(out, out.contains("struct P { n: Int }\n\nimpl P {\n    fn bump(&self, arg0: Int, arg1: Int) {}\n}"))
+    }
+
     // The older library files (hotc-mc) use the `.hc` extension; if the editor does not treat them as Hot Chocolate they
     // silently drop out of the compile set and every extern class they declare looks unknown.
     fun `test names declared in an hc extension sibling resolve`() {

@@ -16,7 +16,23 @@ class HCTypeProvenanceTest : BasePlatformTestCase() {
         val leaf = myFixture.file.findElementAt(offset)!!
         val expr = generateSequence(leaf) { it.parent }.first { EXPR_ELEMENT_TYPES.contains(it.node?.elementType) }
         val fnDecl = generateSequence(expr) { it.parent }.first { it.node?.elementType == HCElementTypes.FN_DECL }
-        return explainExprType(expr, fnDecl, myFixture.file)
+        return HcTypes.explainExprType(expr, fnDecl, myFixture.file)
+    }
+
+    fun `test a call to a function with no known signature says why the type is unknown`() {
+        val text = explain("fn f() {\n    print(1);\n}\n", "(1")
+        assertTrue(text, text.contains("- unknown: 'print's return type isn't a simple, known type name"))
+    }
+
+    // The types of a function's locals as the editor tells them, through the bridge to the Hot Chocolate inference.
+    fun `test local variable types come from parameters, annotations and initializers`() {
+        val src = "struct P {\n    n: Int,\n}\nimpl P {\n    fn get(&self, k: Int) -> String {\n        let a = k + 1;\n        let b: Bool = true;\n        let c = self.n;\n        let d = a * 2.5;\n        return \"\";\n    }\n}\n"
+        myFixture.configureByText("t.hotc", src)
+        val fn = PsiTreeUtil.collectElements(myFixture.file) { it.node?.elementType == HCElementTypes.FN_DECL }.first()
+        assertEquals(
+            mapOf("self" to "P", "k" to "Int", "a" to "Int", "b" to "Bool", "c" to "Int", "d" to "Double"),
+            HcTypes.localVarTypes(fn, myFixture.file),
+        )
     }
 
     fun `test a literal explains its own type directly`() {
@@ -114,7 +130,7 @@ class HCTypeProvenanceTest : BasePlatformTestCase() {
                 if (fnDecl.node?.elementType != HCElementTypes.FN_DECL) continue
                 for (expr in PsiTreeUtil.findChildrenOfType(fnDecl, PsiElement::class.java)) {
                     if (!EXPR_ELEMENT_TYPES.contains(expr.node?.elementType)) continue
-                    explainExprType(expr, fnDecl, myFixture.file)
+                    HcTypes.explainExprType(expr, fnDecl, myFixture.file)
                 }
             }
         }

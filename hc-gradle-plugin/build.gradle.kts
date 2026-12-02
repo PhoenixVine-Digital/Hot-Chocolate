@@ -1,6 +1,8 @@
+// The `hc` Gradle plugin. It is written in Hot Chocolate (`src/main/hc/HotChocolatePlugin.hotc`) and compiled here by the compiler's own checked-in bootstrap
+// (`../selfhost/bootstrap`), so there is no Kotlin or Java source in it: `compileHc` below runs that compiler on it, with the Gradle API on the compiler's `--classpath` so the
+// `extern` declarations are checked against the real Gradle classes, and the classes it writes are this module's main output (what `java-gradle-plugin` packages and publishes).
 plugins {
     `java-gradle-plugin`
-    kotlin("jvm") version "1.9.24"
 }
 
 // Same reasoning as the root build.gradle.kts -- without this, this subproject falls back to
@@ -12,6 +14,55 @@ version = (findProperty("version") as String?) ?: "0.1.0"
 repositories {
     mavenCentral()
     gradlePluginPortal()
+}
+
+dependencies {
+    // only for the compiler's `--classpath` below (it reflects over the real Gradle classes); the plugin itself runs inside Gradle, which has them
+    compileOnly(localGroovy())
+}
+
+// The compiler: the bootstrap seed and the ASM jars it needs.
+val hcCompiler by configurations.creating
+dependencies {
+    hcCompiler("org.ow2.asm:asm:9.7")
+    hcCompiler("org.ow2.asm:asm-util:9.7")
+    hcCompiler(files("../selfhost/bootstrap"))
+}
+
+val hcWork = layout.buildDirectory.dir("hc-compile")
+val hcClasses = layout.buildDirectory.dir("hc-classes")
+
+val compileHc = tasks.register<JavaExec>("compileHc") {
+    group = "build"
+    description = "Compiles the plugin (src/main/hc) with the Hot Chocolate compiler"
+    val sourceDir = layout.projectDirectory.dir("src/main/hc")
+    inputs.dir(sourceDir)
+    inputs.dir(layout.projectDirectory.dir("../selfhost/bootstrap"))
+    inputs.dir(layout.projectDirectory.dir("../stdlib"))
+    outputs.dir(hcWork)
+    classpath = hcCompiler
+    mainClass.set("SelfhostCLI")
+    workingDir = hcWork.get().asFile
+    doFirst {
+        // the compiler reads the standard library as `stdlib/<topic>.hotc` beside its working folder, and writes every class there
+        delete(hcWork)
+        hcWork.get().asFile.mkdirs()
+        copy {
+            from(layout.projectDirectory.dir("../stdlib"))
+            into(hcWork.get().dir("stdlib"))
+        }
+        args("--classpath", configurations.compileClasspath.get().files.joinToString(File.pathSeparator), sourceDir.asFile.absolutePath)
+    }
+}
+
+// Only the classes are the plugin (not the stdlib sources the compile copied beside them).
+val collectHcClasses = tasks.register<Sync>("collectHcClasses") {
+    dependsOn(compileHc)
+    from(hcWork) { include("**/*.class") }
+    into(hcClasses)
+}
+sourceSets.main {
+    output.dir(mapOf("builtBy" to collectHcClasses), hcClasses)
 }
 
 gradlePlugin {
@@ -43,6 +94,9 @@ gradlePlugin {
 // correctly served under it -- verified via an actual JitPack build.log). Leaving it alone is
 // the working state; both silencing attempts are documented here so they aren't retried blind.
 
-kotlin {
-    jvmToolchain(17)
+// Applies to the compile above too: Gradle's own JDK is what runs it.
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
 }

@@ -9,7 +9,7 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.tree.TokenSet
 
 // "Explain inferred type" (Alt+Enter on any expression) -- the user-facing surface for
-// `HCTypeProvenance.kt`'s own reasoning-chain builder. Deliberately an intention rather than a
+// `HcTypes.explainExprType`, the reasoning-chain builder (`TypeInference.hotc`). Deliberately an intention rather than a
 // hover/quick-doc extension: it works uniformly for ANY expression under the caret (a bare local,
 // a chained method call, a struct literal, ...), not just a named symbol hover naturally resolves
 // to, and its result (a real reasoning CHAIN, not a one-line answer) reads better in a hint popup
@@ -31,7 +31,7 @@ class HCExplainTypeIntention : IntentionAction {
     override fun invoke(project: Project, editor: Editor, file: PsiFile) {
         val expr = findExprAtCaret(file, editor.caretModel.offset) ?: return
         val fnDecl = enclosingFnDecl(expr) ?: return
-        val text = explainExprType(expr, fnDecl, file)
+        val text = HcTypes.explainExprType(expr, fnDecl, file)
         val html = "<html>" + text.trimEnd().split("\n").joinToString("<br/>") { line ->
             line.replace("  ", "&nbsp;&nbsp;")
         } + "</html>"

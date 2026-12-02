@@ -2013,14 +2013,12 @@ consuming project's `build.gradle`) is built — see `hc-gradle-plugin/`
 and the ARCHITECTURE.md's "Gradle plugin" section. That's the right-sized version
 of this idea: extending Gradle properly, not replacing it.
 
-### `Bool` as `boolean` in generated signatures -- tried 2026-11-04, blocked
+### `Bool` as `boolean` in generated signatures -- shipped for methods and functions 2026-12-01
 
-Every Hot Chocolate function and method with a `Bool` parameter or result shows up in Java as `int` (so a Java caller passes 0 or 1 and
-tests `!= 0`). Mapping `Bool` to the JVM `Z` descriptor in `descriptor_of_type` / `resolve_descriptor` (`codegen/Codegen.hotc`) builds, but
-the result cannot compile the compiler again: stage 2 fails with a `VerifyError` in a stack-map frame (a `Z` local or field where the frame
-code expects `Integer`). That is the same unexplained mismatch the comment on the `"Bool" { return "I"; }` line already warns about. Not
-worth chasing until the frame computation treats `Z` like `I`; changing it would also break every Java caller written against `int`
-(PhoenixEssentials uses `!= 0`). Until then: `Bool` is `int` at the Java boundary.
+A `Bool` parameter or result is a real JVM `boolean` (`Z`) in the descriptor of every method (earlier), and now of every top-level and static
+function too (`fn_descriptor_m` in `codegen/Codegen.hotc`, used by `gen_fn` and the tables call sites read). Java and reflection see `boolean`;
+`HcBoolBoundaryTest` in the IntelliJ plugin checks it. Fields and constructors still use `int`. A Java caller written against the old `int`
+signature of a `pub fn` (`!= 0`) has to change; the IntelliJ bridges still accept either through tolerant `truth()`/`flag()` helpers.
 
 ### `world.clear()` -- load a new scene into the same world -- shipped 2026-11-10
 

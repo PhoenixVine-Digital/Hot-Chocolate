@@ -10,7 +10,6 @@ import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.codeStyle.CodeStyleManager
-import com.intellij.psi.tree.TokenSet
 
 // Surround With (Ctrl+Alt+T) -- finds the real STATEMENT siblings the selection spans (or the
 // single statement at the caret with no selection), same "direct Document text edit, then
@@ -19,34 +18,13 @@ import com.intellij.psi.tree.TokenSet
 class HCSurroundDescriptor : SurroundDescriptor {
     override fun getElementsToSurround(file: PsiFile, startOffset: Int, endOffset: Int): Array<PsiElement> {
         val start = file.findElementAt(startOffset) ?: return PsiElement.EMPTY_ARRAY
-        val end = file.findElementAt((endOffset - 1).coerceAtLeast(startOffset)) ?: return PsiElement.EMPTY_ARRAY
-        val block = commonBlockAncestor(start, end) ?: return PsiElement.EMPTY_ARRAY
-        val statements = directChildren(block).filter { STATEMENT_KINDS.contains(it.node?.elementType) }
-        val selected = statements.filter { it.textRange.endOffset > startOffset && it.textRange.startOffset < endOffset.coerceAtLeast(startOffset + 1) }
-        if (selected.isNotEmpty()) return selected.toTypedArray()
-        // No real selection (a plain caret) -- fall back to whichever single statement the caret sits in.
-        val atCaret = statements.firstOrNull { it.textRange.containsOffset(startOffset) || it.textRange.startOffset >= startOffset }
-        return if (atCaret != null) arrayOf(atCaret) else PsiElement.EMPTY_ARRAY
+        // which statements of the enclosing block the selection covers is decided in Hot Chocolate (`EditorAids.hotc`)
+        return HcEditorAids.statements(start, startOffset, endOffset).toTypedArray()
     }
 
     override fun getSurrounders(): Array<Surrounder> = arrayOf(HCIfSurrounder(), HCWhileSurrounder(), HCBlockSurrounder(), HCTrySurrounder())
 
     override fun isExclusive(): Boolean = false
-}
-
-private val STATEMENT_KINDS = TokenSet.create(
-    HCElementTypes.LET_STMT, HCElementTypes.IF_STMT, HCElementTypes.IF_LET_STMT, HCElementTypes.DEV_IF_STMT,
-    HCElementTypes.WHILE_STMT, HCElementTypes.FOR_STMT, HCElementTypes.MATCH_STMT, HCElementTypes.RETURN_STMT,
-    HCElementTypes.BREAK_STMT, HCElementTypes.CONTINUE_STMT, HCElementTypes.TRY_STMT, HCElementTypes.THROW_STMT,
-    HCElementTypes.EXPR_STMT, HCElementTypes.BLOCK,
-)
-
-private fun commonBlockAncestor(a: PsiElement, b: PsiElement): PsiElement? {
-    val blockA = generateSequence(a) { it.parent }.firstOrNull { it.node?.elementType == HCElementTypes.BLOCK } ?: return null
-    if (a === b) return blockA
-    return generateSequence(b) { it.parent }.firstOrNull { it === blockA || it.node?.elementType == HCElementTypes.BLOCK }
-        ?.takeIf { it === blockA }
-        ?: blockA
 }
 
 // Wraps `[start, end)` (the span of every surrounded statement's own text) with `prefix`/`suffix`,

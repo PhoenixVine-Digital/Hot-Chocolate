@@ -219,7 +219,6 @@ selfhost/
   Driver.hotc     — CLI entry point (built as SelfhostCLI)
   bootstrap/      — checked-in .class files used to compile selfhost/*.hotc itself
 stdlib/            Option/Result/Vec/Registry/io/Phoenix Flight/ECS — opt-in via `use <topic>;`
-src/main/java/hc/selfhost/codegen/CodegenShim.java  — small Java shim the self-hosted codegen calls into
 examples/          sample .hc programs
 hc-gradle-plugin/  the `hc` Gradle plugin
 hc-intellij-plugin/  IntelliJ platform plugin for HC syntax/tooling support

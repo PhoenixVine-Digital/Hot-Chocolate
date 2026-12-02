@@ -3826,7 +3826,7 @@ impl Parser {
     // Lookahead-only (restores `self.pos` before returning either way) -- tells whether the
     // UPCOMING tokens are a `self`/`&self`/`&mut self` receiver, without committing to consuming
     // them. Needed because an extern method's `static` keyword is OPTIONAL, not required, for a
-    // method with no receiver at all (real `Codegen.hotc` usage: `CodegenShim`'s own methods,
+    // method with no receiver at all (real `Codegen.hotc` usage: the `cg_*` helper fns,
     // e.g. `fn visitInstanceField(cw: &mut ClassWriter2, ...);`, take a plain named first param,
     // never `self`, and are never marked `static` either -- they're invoked via `Alias::method(
     // args)` static-call syntax regardless, same as if `static` HAD been written). `extern_method`

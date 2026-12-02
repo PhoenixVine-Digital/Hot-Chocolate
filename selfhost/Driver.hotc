@@ -182,7 +182,7 @@ extern class JStringValueOfDouble = "java.lang.String" {
 // `java.io.File.pathSeparator` -- the real, platform-correct separator (`;` on Windows, `:`
 // elsewhere) a `--classpath` argument's own multiple entries are joined with, matching exactly
 // what `FileCollection.getAsPath()` already produces on the Gradle-plugin side (`hc-gradle-
-// plugin`'s own `HotChocolatePlugin.kt`). Read once via reflection rather than hardcoded, so this
+// plugin`'s own `HotChocolatePlugin.hotc`). Read once via reflection rather than hardcoded, so this
 // doesn't quietly break if it's ever run somewhere neither convention holds.
 extern class JFilePathSepCli = "java.io.File" {
     static pathSeparator: String;
@@ -1068,11 +1068,14 @@ pub fn run_selfcompile_cli_prep() {
     print("--- building the self-hosted CLI: a real hc-replacement entry point, no hardcoded target ---");
 
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/parser/Parser.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/checker/Checker.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/codegen/Codegen.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/checker/Unused.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/Analyze.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/Driver.hotc"));
     prog = merge_program(prog, parse_source_string(cli_entry_source()));
     prog = merge_program(resolve_stdlib_modules(prog.uses, 17), prog); // internal bootstrap probe -- always resolved at the baseline target
@@ -4219,6 +4222,7 @@ pub fn run_selfcompile_probe() {
     print("--- self-compilation probe: the self-hosted compiler compiling its OWN 6 source files ---");
 
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/parser/Parser.hotc"));
@@ -4270,7 +4274,7 @@ pub fn stage2_entry_source() -> String {
 }
 
 // **Verified, not just compiled**: run manually after this writes `SelfhostStage2Compiler.class`
-// (`java -cp <asm jars>:<hotchocolate.jar, for CodegenShim>:. SelfhostStage2Compiler
+// (`java -cp <asm jars>:<hotchocolate.jar>:. SelfhostStage2Compiler
 // selfhost/demo_program.hcsrc`) -- the resulting standalone executable, with NO Kotlin compiler
 // involved at any point in this step, correctly read, lexed, parsed, checked, and generated
 // bytecode for a real target program, and the class IT wrote (`SelfhostDemoProgram.class`) prints
@@ -4282,11 +4286,14 @@ pub fn run_selfcompile_stage2() {
     print("--- self-compilation stage 2: building a real, standalone, self-hosted-COMPILED compiler executable ---");
 
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/parser/Parser.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/checker/Checker.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/codegen/Codegen.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/checker/Unused.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/Analyze.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/Driver.hotc"));
     prog = merge_program(prog, parse_source_string(stage2_entry_source()));
     prog = merge_program(resolve_stdlib_modules(prog.uses, 17), prog); // internal bootstrap probe -- always resolved at the baseline target
@@ -4354,11 +4361,14 @@ pub fn run_selfcompile_stage3_prep() {
     print("--- self-compilation stage 3 prep: building the executable that will rebuild ITSELF with no Kotlin involved ---");
 
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/parser/Parser.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/checker/Checker.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/codegen/Codegen.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/checker/Unused.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/Analyze.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/Driver.hotc"));
     prog = merge_program(prog, parse_source_string(stage3_entry_source()));
     prog = merge_program(resolve_stdlib_modules(prog.uses, 17), prog); // internal bootstrap probe -- always resolved at the baseline target

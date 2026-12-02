@@ -181,6 +181,12 @@ pub struct TyChecker {
     // instance (`Expr::FieldAccess`/`FieldAssign`, once `on` resolves to a known extern alias
     // instead of a struct) fields alike.
     extern_fields: Registry<ExternFieldInfo>,
+    // The Java class of each `extern interface` (by its name in the program): what a `&dyn Iface` parameter of an extern method is, for checking the declaration against the real method.
+    iface_bins: Registry<String>,
+    // The locals proven non-null at this point of the body (`x != null` was just tested, a guard clause left on `x == null`, ...), each with the nullable type it was declared
+    // as. `lookup_var` shows them without the `?`. An assignment to the name, or leaving the block (or branch) where the proof was made, ends it.
+    nn_names: Vec<String>,
+    nn_types: Vec<String>,
     // struct name -> the extern-class alias it `extends`, present only for a real `extends`
     // struct (see `Ast.hc`'s own `StructDecl.extends` header). `check_static_call`'s `::new`
     // fallback is the only reader.
@@ -475,7 +481,7 @@ pub fn checker_new() -> TyChecker {
     var add_component_types = empty_str_vec2();
     var remove_component_types = empty_str_vec2();
     var queried_component_types = empty_str_vec2();
-    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), move_ctx: "", last_generic_mono: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types };
+    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), move_ctx: "", last_generic_mono: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types };
 }
 
 pub fn empty_bool_vec_chk() -> Vec<Bool> {
@@ -729,6 +735,86 @@ pub fn array_elem_type_name(name: String) -> String {
 // See README's own "Nullable types" section: this pass scopes nullable to `TyStruct`-shaped
 // (struct/extern-class) values only -- `strip_nullable` on a bare `"Int"`/`"Bool"`/etc is never
 // called (nothing ever suffixes those), so it doesn't need to guard against them.
+// The local a comparison names when it is `x == null`, `x != null`, `null == x` or `null != x` ("" for any other comparison).
+pub fn null_compare_name(left: &Expr, right: &Expr) -> String {
+    var right_is_null = false;
+    match right {
+        NullLit => { right_is_null = true; }
+        _ => {}
+    }
+    var left_is_null = false;
+    match left {
+        NullLit => { left_is_null = true; }
+        _ => {}
+    }
+    if right_is_null {
+        match left {
+            Ident { name } => { return name; }
+            _ => {}
+        }
+    }
+    if left_is_null {
+        match right {
+            Ident { name } => { return name; }
+            _ => {}
+        }
+    }
+    return "";
+}
+
+// The locals proven non-null when `cond` evaluates to `when_true`: `x != null` when true, `x == null` when false, both sides of an `&&` when true, both sides of an `||`
+// when false, and `!c` flips what `c` proves. Anything else proves nothing.
+pub fn null_facts(cond: &Expr, when_true: Bool) -> Vec<String> {
+    var out = empty_str_vec2();
+    match cond {
+        Binary { op, left, right } => {
+            if op == "&&" {
+                if when_true {
+                    let a = null_facts(left, true);
+                    let b = null_facts(right, true);
+                    var i = 0;
+                    while i < a.length() { out.push(a.get(i)); i = i + 1; }
+                    i = 0;
+                    while i < b.length() { out.push(b.get(i)); i = i + 1; }
+                }
+            } else if op == "||" {
+                if !when_true {
+                    let a = null_facts(left, false);
+                    let b = null_facts(right, false);
+                    var i = 0;
+                    while i < a.length() { out.push(a.get(i)); i = i + 1; }
+                    i = 0;
+                    while i < b.length() { out.push(b.get(i)); i = i + 1; }
+                }
+            } else if op == "==" || op == "!=" {
+                let name = null_compare_name(left, right);
+                if name != "" {
+                    if (op == "!=" && when_true) || (op == "==" && !when_true) { out.push(name); }
+                }
+            }
+        }
+        Unary { op, expr } => {
+            if op == "!" { out = null_facts(expr, !when_true); }
+        }
+        _ => {}
+    }
+    return out;
+}
+
+// Does the block always leave (its last statement is `return`, `throw`, `continue` or `break`)? What a guard clause needs: the code after `if x == null { continue; }`
+// only runs when `x` is not null. (`stmt_list_diverges_chk` is the narrower question move-checking asks.)
+pub fn stmt_list_exits_chk(body: &Vec<Stmt>) -> Bool {
+    if body.length() == 0 { return false; }
+    let last = body.get(body.length() - 1);
+    match last {
+        Return { value, line } => { return true; }
+        Throw { value, line } => { return true; }
+        Break { line } => { return true; }
+        Continue { line } => { return true; }
+        _ => { return false; }
+    }
+}
+
 pub fn is_nullable_type_name(name: String) -> Bool {
     if name.length() < 2 { return false; }
     return name.codePointAt(name.length() - 1) == 63; // '?'
@@ -1455,6 +1541,15 @@ impl TyChecker {
     // header for why cast-legality checking is out of scope this round). `expr` is still checked
     // for real (its own errors, e.g. an unknown variable inside it, still surface).
     fn check_cast(&mut self, expr: &Expr, target_type: String) -> Ty {
+        // `[] as [T]`: an empty array of the stated type (a bare `[]` has no element to learn its type from)
+        if is_array_type_name(target_type) {
+            var is_empty_literal = false;
+            match expr {
+                ArrayLit { elements } => { if elements.length() == 0 { is_empty_literal = true; } }
+                _ => {}
+            }
+            if is_empty_literal { return ty_from_name(target_type); }
+        }
         self.check_expr(expr);
         return ty_from_name(target_type);
     }
@@ -2182,7 +2277,7 @@ impl TyChecker {
                     }
                     _ => {}
                 }
-            } else if vn != "?" && ft != vn {
+            } else if vn != "?" && ft != vn && self.is_arg_type_mismatch(ft, vn) {
                 self.error("cannot assign " + vn + " to field '" + field + "' of type " + ft);
             }
             return ty_from_name(vn);
@@ -3719,7 +3814,16 @@ impl TyChecker {
 
     fn check_binary(&mut self, op: String, left: &Expr, right: &Expr) -> Ty {
         let lt = self.check_expr(left);
+        // `a != null && a.f()`: the right side runs only when the left was true (for `||`, only when it was false)
+        let short_circuits = op == "&&" || op == "||";
+        let nn_pre_names = self.nn_snapshot_names();
+        let nn_pre_types = self.nn_snapshot_types();
+        if short_circuits {
+            let proven = null_facts(left, op == "&&");
+            self.nn_apply(&proven);
+        }
         let rt = self.check_expr(right);
+        if short_circuits { self.nn_keep_only(&nn_pre_names, &nn_pre_types); }
         var ln = ty_name(lt);
         var rn = ty_name(rt);
         // Operator overloading -- a plain struct's own `impl` method named per a fixed
@@ -5376,9 +5480,9 @@ impl TyChecker {
             // `String`'s built-in methods (compiled in `Codegen.hotc`'s own String method table): their result types are known, so
             // `s.length()` is an `Int` rather than an untyped value
             if rn == "String" {
-                if method == "length" || method == "indexOf" || method == "codePointAt" { return TyInt; }
-                if method == "toUpperCase" || method == "toLowerCase" || method == "trim" || method == "substring" { return TyStr; }
-                if method == "contains" || method == "isEmpty" { return TyBool; }
+                if method == "length" || method == "indexOf" || method == "codePointAt" || method == "compareTo" || method == "compareToIgnoreCase" || method == "lastIndexOf" { return TyInt; }
+                if method == "toUpperCase" || method == "toLowerCase" || method == "trim" || method == "substring" || method == "replace" || method == "repeat" { return TyStr; }
+                if method == "contains" || method == "isEmpty" || method == "startsWith" || method == "endsWith" || method == "equalsIgnoreCase" { return TyBool; }
                 if method == "split" { return ty_from_name("[String]"); }
             }
             return self.check_extension_fallback(method, rn, arg_tys);
@@ -5551,11 +5655,16 @@ impl TyChecker {
         self.move_ctx = "let";
         self.move_check_consumed(value, vn);
         self.move_ctx = "";
-        let existing = self.lookup_var(name);
+        let existing = self.lookup_var_raw(name);
         if let Some { value: et } = existing {
             let en = ty_name(et);
-            if en != "?" && vn != "?" && en != vn {
+            if en != "?" && vn != "?" && en != vn && self.is_arg_type_mismatch(en, vn) {
                 self.error("cannot assign " + vn + " to '" + name + "' of type " + en);
+            }
+            // The old proof ends with an assignment; a value that is not null proves the variable is not null from here on, until the next one.
+            self.nn_remove(name);
+            if is_nullable_type_name(en) && vn == strip_nullable(en) {
+                self.nn_apply(&vec_of(name));
             }
         } else {
             // Not a local -- fall back to a top-level `static`, same "local shadows static"
@@ -5599,6 +5708,7 @@ impl TyChecker {
             // WIDER declared one -- everything else (no annotation, or one that doesn't apply)
             // keeps the plain inferred type, unchanged from before this feature.
             Let { name, mutable, init, declared_type, line } => {
+                self.nn_remove(name);
                 // Consumed exactly ONCE, right here, into plain `Copy`-safe locals -- both the NEW
                 // comprehension special-case below and the EXISTING `dyn`-override check need
                 // `declared_type`, and destructuring an `Option<String>` twice trips the same
@@ -5872,101 +5982,60 @@ impl TyChecker {
                 }
             }
             If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                // What the condition proves about nullable locals (`x != null`, `a && b`, `!(x == null)`, ...): `facts_true` holds in the `then` branch, `facts_false` in the `else`.
+                let facts_true = null_facts(&cond, true);
+                let facts_false = null_facts(&cond, false);
                 let ct = self.check_expr(cond);
                 let cn = ty_name(ct);
                 if cn != "Bool" && cn != "?" {
                     self.error("if condition must be Bool, got " + cn);
                 }
-                // Guard-clause null-narrowing -- see `Ast.hc`'s own `Stmt::If.narrow_name` header
-                // for why the parser, not this fn, already did the "is `cond` exactly `Ident ==
-                // null` / `Ident != null`" recognition, and README's own "Nullable types" section
-                // for the two idioms this drives. `narrow_name` might name a var that ISN'T
-                // actually nullable-typed (`if n == null` where `n: Int`, say -- the parser's own
-                // lookahead has no type information to rule that out) -- `is_nullable_type_name`
-                // below is what actually gates real narrowing, silently no-op-ing otherwise.
-                var do_narrow = false;
-                var narrow_orig_type = "";
-                if narrow_name != "" {
-                    let vfound = self.lookup_var(narrow_name);
-                    if let Some { value: vty } = vfound {
-                        let vtyname = ty_name(vty);
-                        if is_nullable_type_name(vtyname) {
-                            do_narrow = true;
-                            narrow_orig_type = vtyname;
-                        }
-                    }
-                }
-                // Move-checking's own "only one branch actually runs" concern -- see `snapshot_
-                // moved_state`'s own header. Taken BEFORE any of the three narrowing shapes below
-                // touch `then_body`/`eb`, so it's the true pre-`if` state regardless of which
-                // shape this particular `If` takes.
+                // (The parser's own `narrow_name`/`narrow_is_eq`, which saw only a bare `x == null` / `x != null`, are no longer used: `null_facts` reads the condition itself.)
+                // Move-checking's own "only one branch actually runs" concern -- see `snapshot_moved_state`'s own header. Taken BEFORE either branch is checked, so it's the true
+                // pre-`if` state.
                 let if_move_snap = self.snapshot_moved_state();
-                // Divergence for BOTH sides, checked up front (before either `then_body`/`eb` is
-                // handed to `check_block`, which consumes it) -- `merge_if_moved`'s own header
-                // explains why this matters: a branch that unconditionally `return`s/`throw`s
-                // never reaches whatever comes after the whole `if`, so its own moves must not
-                // affect that code either.
+                // Divergence for BOTH sides, checked up front (before either `then_body`/`eb` is handed to `check_block`, which consumes it) -- `merge_if_moved`'s own header
+                // explains why this matters: a branch that unconditionally `return`s/`throw`s never reaches whatever comes after the whole `if`.
                 let then_diverges = stmt_list_diverges_chk(&then_body);
+                let then_exits = stmt_list_exits_chk(&then_body);
                 var else_diverges = false;
+                var else_exits = false;
                 if let Some { value: ebd } = else_body {
                     else_diverges = stmt_list_diverges_chk(&ebd);
+                    else_exits = stmt_list_exits_chk(&ebd);
                 }
-                if do_narrow && !narrow_is_eq {
-                    // `if x != null { ... }` -- narrow WITHIN the then-block only; outside it
-                    // (including any `else`), `x` was never proven non-null.
-                    self.vars.register(narrow_name, ty_from_name(strip_nullable(narrow_orig_type)));
-                    self.check_block(then_body);
-                    self.vars.register(narrow_name, ty_from_name(narrow_orig_type));
-                    let then_move_snap = self.snapshot_moved_state();
-                    self.restore_moved_state(if_move_snap);
-                    if let Some { value: eb } = else_body {
-                        self.check_block(eb);
-                    }
-                    self.merge_if_moved(then_move_snap, then_diverges, else_diverges);
-                } else if do_narrow && narrow_is_eq {
-                    // `if x == null { ... }` -- `x` stays nullable INSIDE this branch (it genuinely
-                    // is null there).
-                    self.check_block(then_body);
-                    let then_move_snap2 = self.snapshot_moved_state();
-                    self.restore_moved_state(if_move_snap);
-                    if let Some { value: eb } = else_body {
-                        // Reaching `else` means the condition was false (`x != null`) -- narrow
-                        // within it, restore after, same as the `!=` case above.
-                        self.vars.register(narrow_name, ty_from_name(strip_nullable(narrow_orig_type)));
-                        self.check_block(eb);
-                        self.vars.register(narrow_name, ty_from_name(narrow_orig_type));
-                    }
-                    self.merge_if_moved(then_move_snap2, then_diverges, else_diverges);
-                    if then_diverges {
-                        // Anything after this whole `if`, in the SAME enclosing block, is only
-                        // reachable via a path where `x` is non-null -- narrow PERMANENTLY. This
-                        // registers directly into `self.vars` as it stands RIGHT NOW (the enclosing
-                        // block's own scope, since `check_block`'s own push/pop for `then_body`/`eb`
-                        // has already returned by this point -- see `TyChecker.var_scopes`'s own
-                        // header for the real, now-real lexical scoping this relies on), so it
-                        // correctly persists for the rest of the current block without any extra
-                        // plumbing, the exact guard-clause idiom README's own "Nullable types"
-                        // section documents.
-                        self.vars.register(narrow_name, ty_from_name(strip_nullable(narrow_orig_type)));
-                    }
-                } else {
-                    self.check_block(then_body);
-                    let then_move_snap3 = self.snapshot_moved_state();
-                    self.restore_moved_state(if_move_snap);
-                    if let Some { value: eb } = else_body {
-                        self.check_block(eb);
-                    }
-                    self.merge_if_moved(then_move_snap3, then_diverges, else_diverges);
+                let nn_if_names = self.nn_snapshot_names();
+                let nn_if_types = self.nn_snapshot_types();
+                self.nn_apply(&facts_true);
+                self.check_block(then_body);
+                self.nn_keep_only(&nn_if_names, &nn_if_types);
+                let then_move_snap = self.snapshot_moved_state();
+                self.restore_moved_state(if_move_snap);
+                if let Some { value: eb } = else_body {
+                    self.nn_apply(&facts_false);
+                    self.check_block(eb);
+                    self.nn_keep_only(&nn_if_names, &nn_if_types);
                 }
+                self.merge_if_moved(then_move_snap, then_diverges, else_diverges);
+                // When one branch always leaves, whatever follows the whole `if`, in the same block, runs only when the OTHER branch did: the guard-clause idiom. This registers
+                // into the enclosing block's own proofs, which end with that block.
+                if then_exits { self.nn_apply(&facts_false); }
+                if else_exits { self.nn_apply(&facts_true); }
             }
             While { cond, body, line } => {
+                let facts_true = null_facts(&cond, true);
                 let ct = self.check_expr(cond);
                 let cn = ty_name(ct);
                 if cn != "Bool" && cn != "?" {
                     self.error("while condition must be Bool, got " + cn);
                 }
                 self.loop_depth = self.loop_depth + 1;
+                // `while x != null { ... }`: `x` is not null at the top of each pass (an assignment to it in the body ends that for the statements after it)
+                let nn_loop_names = self.nn_snapshot_names();
+                let nn_loop_types = self.nn_snapshot_types();
+                self.nn_apply(&facts_true);
                 self.check_block(body);
+                self.nn_keep_only(&nn_loop_names, &nn_loop_types);
                 self.loop_depth = self.loop_depth - 1;
             }
             For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
@@ -6364,6 +6433,8 @@ impl TyChecker {
     // `ensure_method_instantiated`, mid-body) starts from zero enclosing scopes rather than
     // inheriting the calling function's own scope stack.
     fn reset_var_scopes(&mut self) {
+        self.nn_names = empty_str_vec2();
+        self.nn_types = empty_str_vec2();
         var seed = vec_of(self.vars);
         self.var_scopes = Vec { data: seed.data, len: 0 };
         var mseed = vec_of(self.moved);
@@ -6664,7 +6735,110 @@ impl TyChecker {
     // `TyChecker.var_scopes`'s own header. `check_ident`/`check_assign`/anything else that used to
     // read `self.vars.get(name)` directly now goes through this instead, so a read from inside a
     // nested block still finds a binding from an enclosing one.
+    // The type a variable is shown as: its declared type, without the `?` while it is proven non-null (see `nn_names`).
     fn lookup_var(&mut self, name: String) -> Option<Ty> {
+        let raw = self.lookup_var_raw(name);
+        if self.nn_names.length() == 0 || !self.nn_has_name(name) { return raw; }
+        if let Some { value: t } = raw {
+            let tn = ty_name(t);
+            if is_nullable_type_name(tn) && self.nn_has(name, tn) {
+                return Option<Ty>::Some { value: ty_from_name(strip_nullable(tn)) };
+            }
+            return Option<Ty>::Some { value: ty_from_name(tn) };
+        }
+        return Option<Ty>::None {};
+    }
+
+    fn nn_has_name(&self, name: String) -> Bool {
+        var i = 0;
+        while i < self.nn_names.length() {
+            if self.nn_names.get(i) == name { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // `name` is proven non-null and was declared as `orig` (a different declaration of the same name does not count)
+    fn nn_has(&self, name: String, orig: String) -> Bool {
+        var i = 0;
+        while i < self.nn_names.length() {
+            if self.nn_names.get(i) == name && self.nn_types.get(i) == orig { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // Ends the proof for `name` (it was assigned, or declared again).
+    fn nn_remove(&mut self, name: String) {
+        if !self.nn_has_name(name) { return; }
+        var names = empty_str_vec2();
+        var types = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_names.length() {
+            if self.nn_names.get(i) != name {
+                names.push(self.nn_names.get(i));
+                types.push(self.nn_types.get(i));
+            }
+            i = i + 1;
+        }
+        self.nn_names = names;
+        self.nn_types = types;
+    }
+
+    // Starts the proof for each of `names` that is a local of a nullable type.
+    fn nn_apply(&mut self, names: &Vec<String>) {
+        var i = 0;
+        while i < names.length() {
+            let name = names.get(i);
+            i = i + 1;
+            let declared = self.lookup_var_raw(name);
+            if let Some { value: dt } = declared {
+                let dn = ty_name(dt);
+                if is_nullable_type_name(dn) && !self.nn_has(name, dn) {
+                    self.nn_names.push(name);
+                    self.nn_types.push(dn);
+                }
+            }
+        }
+    }
+
+    fn nn_snapshot_names(&self) -> Vec<String> {
+        var out = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_names.length() { out.push(self.nn_names.get(i)); i = i + 1; }
+        return out;
+    }
+
+    fn nn_snapshot_types(&self) -> Vec<String> {
+        var out = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_types.length() { out.push(self.nn_types.get(i)); i = i + 1; }
+        return out;
+    }
+
+    // Leaving a block or branch: keeps only the proofs that stood before it (what was proven inside ends here), and drops any that an assignment inside it ended.
+    fn nn_keep_only(&mut self, before_names: &Vec<String>, before_types: &Vec<String>) {
+        var names = empty_str_vec2();
+        var types = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_names.length() {
+            var was_before = false;
+            var j = 0;
+            while j < before_names.length() {
+                if before_names.get(j) == self.nn_names.get(i) && before_types.get(j) == self.nn_types.get(i) { was_before = true; }
+                j = j + 1;
+            }
+            if was_before {
+                names.push(self.nn_names.get(i));
+                types.push(self.nn_types.get(i));
+            }
+            i = i + 1;
+        }
+        self.nn_names = names;
+        self.nn_types = types;
+    }
+
+    fn lookup_var_raw(&mut self, name: String) -> Option<Ty> {
         let found = self.vars.get(name);
         if let Some { value: t } = found {
             return Option<Ty>::Some { value: t };
@@ -6682,6 +6856,8 @@ impl TyChecker {
     }
 
     fn check_block(&mut self, stmts: Vec<Stmt>) {
+        let nn_before_names = self.nn_snapshot_names();
+        let nn_before_types = self.nn_snapshot_types();
         self.push_scope();
         var i = 0;
         while i < stmts.length() {
@@ -6689,6 +6865,7 @@ impl TyChecker {
             i = i + 1;
         }
         self.pop_scope();
+        self.nn_keep_only(&nn_before_names, &nn_before_types);
     }
 
     fn check_arg_list(&mut self, args: Vec<Expr>) -> Vec<Ty> {
@@ -6817,6 +6994,12 @@ impl TyChecker {
         if type_name == "String" { return "Ljava/lang/String;"; }
         if is_array_type_name(type_name) {
             return "[" + self.declared_type_to_key(array_elem_type_name(type_name));
+        }
+        // `&dyn Iface` (an extern interface a parameter takes): the interface's own class, like any other extern
+        if is_dyn_type_name_chk(type_name) {
+            let iface_found = self.iface_bins.get(dyn_interface_name_chk(type_name));
+            if let Some { value: ibin } = iface_found { return "L" + dot_to_slash_reflect(ibin) + ";"; }
+            return "?";
         }
         let bin_found = self.externs.get(type_name);
         if let Some { value: bin } = bin_found {

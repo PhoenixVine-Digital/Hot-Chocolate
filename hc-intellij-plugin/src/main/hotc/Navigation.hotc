@@ -1,0 +1,170 @@
+module hc.intellij.front;
+
+// --- Go to Symbol, code folding and postfix completion: what they pick out of the syntax tree ---
+//
+// `HCGotoSymbolContributor.kt`, `HCFoldingBuilder.kt` and `HCPostfixTemplateProvider.kt` keep the platform side (the contributor, the fold descriptors, the templates); which
+// declarations are symbols, which regions fold and which expressions a postfix template can wrap are decided here. Names start with `nv_` (one flat namespace, see `PsiTree.hotc`).
+
+// ---- Go to Symbol ----
+
+fn nv_symbol_kind(decl: &TiElem) -> String {
+    if ti_is(decl, Et::FN_DECL) {
+        let p = ti_parent(decl);
+        if p.length() > 0 && ti_is(&p.get(0), Et::IMPL_DECL) { return "method"; }
+        return "function";
+    }
+    if ti_is(decl, Et::STRUCT_DECL) { return "struct"; }
+    if ti_is(decl, Et::ENUM_DECL) { return "enum"; }
+    if ti_is(decl, Et::INTERFACE_DECL) { return "interface"; }
+    if ti_is(decl, Et::EXTERN_CLASS_DECL) { return "extern class"; }
+    if ti_is(decl, Et::STATIC_DECL) { return "static"; }
+    if ti_is(decl, Et::ENUM_VARIANT) { return "enum variant"; }
+    if ti_is(decl, Et::INTERFACE_METHOD_SIG) { return "interface method"; }
+    return "";
+}
+
+// The declarations worth jumping to by name in a file (the top-level ones, and impl methods, enum variants and interface method signatures: one pass per kind), as triples:
+// the declaration's name, the declaration, and its kind.
+pub fn nv_symbols(file: TiElem) -> TiArrayList {
+    let out = TiArrayList::new();
+    let kinds = [Et::FN_DECL, Et::STRUCT_DECL, Et::ENUM_DECL, Et::INTERFACE_DECL, Et::EXTERN_CLASS_DECL, Et::STATIC_DECL, Et::ENUM_VARIANT, Et::INTERFACE_METHOD_SIG];
+    var k = 0;
+    while k < kinds.length {
+        let decls = ti_all_of(&file, kinds[k]);
+        var i = 0;
+        while i < decls.length() {
+            let name = ti_name_el(&decls.get(i));
+            if name.length() > 0 {
+                let a = out.add(name.get(0) as TiObj);
+                let b = out.add(decls.get(i) as TiObj);
+                let c = out.add(nv_symbol_kind(&decls.get(i)) as TiObj);
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+// ---- Folding ----
+
+fn nv_brace_folds_in(el: &TiElem, text: &String, out: &TiArrayList) {
+    let kids = ti_kids(el);
+    var lbrace = -1;
+    var rbrace = -1;
+    var i = 0;
+    while i < kids.length() {
+        if lbrace < 0 && ti_is(&kids.get(i), Tt::LBRACE) { lbrace = i; }
+        if ti_is(&kids.get(i), Tt::RBRACE) { rbrace = i; }
+        i = i + 1;
+    }
+    if lbrace >= 0 && rbrace >= 0 {
+        let from = kids.get(lbrace).getTextRange().getEndOffset();
+        let to = kids.get(rbrace).getTextRange().getStartOffset();
+        if to > from && text.substring(from, to).contains("\n") {
+            let start = kids.get(lbrace).getTextRange().getStartOffset();
+            let end = kids.get(rbrace).getTextRange().getEndOffset();
+            let a = out.add(el as TiObj);
+            ti_add_str(out, "{start}");
+            ti_add_str(out, "{end}");
+        }
+    }
+    i = 0;
+    while i < kids.length() {
+        nv_brace_folds_in(&kids.get(i), text, out);
+        i = i + 1;
+    }
+}
+
+// Every node with a brace pair that spans more than one line, as triples: the node, and where its `{` starts and its `}` ends. Whatever has a brace-delimited body folds the
+// same way (blocks, struct literals, enum and impl bodies, ...), so no node kind is listed.
+pub fn nv_brace_folds(root: TiElem, text: String) -> TiArrayList {
+    let out = TiArrayList::new();
+    nv_brace_folds_in(&root, &text, &out);
+    return out;
+}
+
+fn nv_is_comment(el: &TiElem) -> Bool { return ti_is(el, Tt::LINE_COMMENT) || ti_is(el, Tt::DOC_COMMENT); }
+
+fn nv_collect_comments(el: &TiElem, out: &mut Vec<TiElem>) {
+    let kids = ti_kids(el);
+    var i = 0;
+    while i < kids.length() {
+        if nv_is_comment(&kids.get(i)) { out.push(kids.get(i)); }
+        nv_collect_comments(&kids.get(i), out);
+        i = i + 1;
+    }
+}
+
+// the comment right after this one, with nothing but whitespace without a blank line between them
+fn nv_next_comment(comment: &TiElem) -> Vec<TiElem> {
+    var cur = ti_next(comment);
+    while cur.length() > 0 && ti_is_ws(&cur.get(0)) {
+        var newlines = 0;
+        let t = cur.get(0).getText();
+        var i = 0;
+        while i < t.length() {
+            if t.substring(i, i + 1) == "\n" { newlines = newlines + 1; }
+            i = i + 1;
+        }
+        if newlines >= 2 { return Vec<TiElem> { data: [], len: 0 }; }
+        cur = ti_next(&cur.get(0));
+    }
+    if cur.length() > 0 && nv_is_comment(&cur.get(0)) { return cur; }
+    return Vec<TiElem> { data: [], len: 0 };
+}
+
+// Runs of two or more consecutive comment lines (no blank line or other content between), as quadruples: the first comment, where the run starts and ends, and the text to show
+// when it is folded.
+pub fn nv_comment_folds(root: TiElem) -> TiArrayList {
+    let out = TiArrayList::new();
+    var comments = Vec<TiElem> { data: [], len: 0 };
+    nv_collect_comments(&root, &mut comments);
+    var i = 0;
+    while i < comments.length() {
+        let first = comments.get(i);
+        var last = comments.get(i);
+        var count = 1;
+        var next = nv_next_comment(&first);
+        while next.length() > 0 {
+            last = next.get(0);
+            count = count + 1;
+            next = nv_next_comment(&last);
+        }
+        if count >= 2 {
+            let start = first.getTextRange().getStartOffset();
+            let end = last.getTextRange().getEndOffset();
+            let a = out.add(first as TiObj);
+            ti_add_str(&out, "{start}");
+            ti_add_str(&out, "{end}");
+            ti_add_str(&out, first.getText().trim() + " ...");
+        }
+        i = i + count;
+    }
+    return out;
+}
+
+// ---- Postfix completion ----
+
+fn nv_is_postfix_expr(el: &TiElem) -> Bool {
+    return ti_is(el, Et::BINARY_EXPR) || ti_is(el, Et::UNARY_EXPR) || ti_is(el, Et::BORROW_EXPR) || ti_is(el, Et::CAST_EXPR)
+        || ti_is(el, Et::INSTANCE_OF_EXPR) || ti_is(el, Et::CALL_EXPR) || ti_is(el, Et::STATIC_CALL_EXPR)
+        || ti_is(el, Et::FIELD_ACCESS_EXPR) || ti_is(el, Et::METHOD_CALL_EXPR) || ti_is(el, Et::INDEX_EXPR)
+        || ti_is(el, Et::SLICE_EXPR) || ti_is(el, Et::STRUCT_LIT_EXPR) || ti_is(el, Et::ARRAY_LIT_EXPR)
+        || ti_is(el, Et::IF_EXPR) || ti_is(el, Et::MATCH_EXPR) || ti_is(el, Et::PAREN_EXPR) || ti_is(el, Et::REF_EXPR)
+        || ti_is(el, Et::LITERAL_EXPR) || ti_is(el, Et::STRING_INTERP_EXPR) || ti_is(el, Et::CLASS_LIT_EXPR);
+}
+
+// The expressions a postfix template can wrap, innermost first: `context` (the leaf before the typed `.`) and every expression around it. The platform keeps those that end at
+// the right offset, so `a + b.if` offers both `b` and `a + b`.
+pub fn nv_postfix_candidates(context: TiElem) -> TiArrayList {
+    let out = TiArrayList::new();
+    var cur = Vec<TiElem> { data: [], len: 0 };
+    cur.push(context);
+    while cur.length() > 0 {
+        let el = cur.get(0);
+        if nv_is_postfix_expr(&el) { let a = out.add(el as TiObj); }
+        cur = ti_parent(&el);
+    }
+    return out;
+}

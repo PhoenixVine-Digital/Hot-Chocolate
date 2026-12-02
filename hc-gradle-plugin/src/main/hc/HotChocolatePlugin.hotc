@@ -1,0 +1,601 @@
+module hc.gradle;
+
+use option;
+use result;
+use vec;
+use registry;
+use io;
+use strings;
+
+// The Hot Chocolate Gradle plugin, written in Hot Chocolate. `plugins { id("hc") }` adds the `hotChocolate { }` block to a project; the sources it lists are
+// compiled by the Hot Chocolate compiler (`SelfhostCLI`, run as a `JavaExec` task per source), and the classes land where the Java plugin picks them up.
+//
+// Gradle's API is bound with `extern` below, only as far as this plugin uses it. Gradle's `Action` and `Spec` are Java interfaces with one method, so a lambda stands in
+// wherever Kotlin wrote `{ t -> ... }`. A Java varargs method (`dependsOn(Object...)`) is an array parameter here.
+
+// ---- Java ----
+extern class GObject = "java.lang.Object" {}
+extern class GClass = "java.lang.Class" {
+    static fn forName(name: String) -> GClass;
+}
+extern class JFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn getPath(&self) -> String;
+    fn getName(&self) -> String;
+    fn getAbsolutePath(&self) -> String;
+    fn isDirectory(&self) -> Bool;
+    fn isFile(&self) -> Bool;
+    fn exists(&self) -> Bool;
+    fn mkdirs(&self) -> Bool;
+    fn getParentFile(&self) -> JFile;
+    fn listFiles(&self) -> [JFile];
+}
+extern class JList = "java.util.List" interface {
+    fn size(&self) -> Int;
+    fn get(&self, index: Int) -> GObject;
+    fn add(&self, item: GObject) -> Bool;
+}
+extern class JArrayList = "java.util.ArrayList" {
+    fn new() -> Self;
+    fn add(&self, item: GObject) -> Bool;
+}
+extern class JSet = "java.util.Set" interface {
+    fn toArray(&self) -> [GObject];
+}
+extern class JEnumeration = "java.util.Enumeration" interface {
+    fn hasMoreElements(&self) -> Bool;
+    fn nextElement(&self) -> GObject;
+}
+extern class JZipFile = "java.util.zip.ZipFile" {
+    fn new(file: JFile) -> Self;
+    fn entries(&self) -> JEnumeration;
+    fn getInputStream(&self, entry: JZipEntry) -> JInputStream;
+    fn close(&self);
+}
+extern class JZipEntry = "java.util.zip.ZipEntry" {
+    fn getName(&self) -> String;
+    fn isDirectory(&self) -> Bool;
+}
+extern class JInputStream = "java.io.InputStream" {
+    fn readAllBytes(&self) -> [Byte];
+    fn close(&self);
+}
+extern class JOut = "java.io.FileOutputStream" {
+    fn new(path: String) -> Self;
+    fn write(&self, data: [Byte]);
+    fn close(&self);
+}
+extern class JFiles = "java.nio.file.Files" {
+    static fn readString(p: JPath) -> String;
+}
+extern class JPath = "java.nio.file.Path" {}
+extern class JPaths = "java.nio.file.Paths" {
+    static fn get(first: String, more: [String]) -> JPath;
+}
+extern class GradleException = "org.gradle.api.GradleException" {
+    fn new(message: String) -> Self;
+}
+
+// ---- Gradle ----
+extern interface GPlugin = "org.gradle.api.Plugin" {
+    fn apply(&self, target: GObject);
+}
+extern interface GAction = "org.gradle.api.Action" {
+    fn execute(&self, target: GObject);
+}
+extern interface GSpec = "org.gradle.api.specs.Spec" {
+    fn isSatisfiedBy(&self, target: GObject) -> Bool;
+}
+extern class GProperty = "org.gradle.api.provider.Property" interface {
+    fn set(&self, value: GObject);
+}
+extern class GProvider = "org.gradle.api.provider.Provider" interface {
+    fn get(&self) -> GObject;
+}
+extern class GDirectory = "org.gradle.api.file.Directory" interface {
+    fn getAsFile(&self) -> JFile;
+}
+extern class GDirectoryProperty = "org.gradle.api.file.DirectoryProperty" interface {
+    fn dir(&self, path: String) -> GProvider;
+}
+extern class GProjectLayout = "org.gradle.api.file.ProjectLayout" interface {
+    fn getBuildDirectory(&self) -> GDirectoryProperty;
+    fn getProjectDirectory(&self) -> GDirectory;
+}
+extern class GFileCollection = "org.gradle.api.file.FileCollection" interface {
+    fn getFiles(&self) -> JSet;
+    fn filter(&self, spec: &dyn GSpec) -> GFileCollection;
+    fn getAsPath(&self) -> String;
+    fn plus(&self, other: GFileCollection) -> GFileCollection;
+}
+extern class GConfigurableFileCollection = "org.gradle.api.file.ConfigurableFileCollection" interface {
+    fn builtBy(&self, tasks: [GObject]) -> GConfigurableFileCollection;
+}
+extern class GPatternFilterable = "org.gradle.api.tasks.util.PatternFilterable" interface {}
+extern class GFileTree = "org.gradle.api.file.ConfigurableFileTree" interface {
+    fn include(&self, patterns: [String]) -> GPatternFilterable;
+}
+extern class GCopySpec = "org.gradle.api.file.CopySpec" interface {
+    fn from(&self, sources: [GObject]) -> GCopySpec;
+    fn into(&self, destination: GObject) -> GCopySpec;
+}
+extern class GInputBuilder = "org.gradle.api.tasks.TaskInputFilePropertyBuilder" interface {}
+extern class GOutputBuilder = "org.gradle.api.tasks.TaskOutputFilePropertyBuilder" interface {}
+extern class GTaskInputs = "org.gradle.api.tasks.TaskInputs" interface {
+    fn file(&self, path: GObject) -> GInputBuilder;
+    fn dir(&self, path: GObject) -> GInputBuilder;
+}
+extern class GTaskOutputs = "org.gradle.api.tasks.TaskOutputs" interface {
+    fn dir(&self, path: GObject) -> GOutputBuilder;
+}
+extern class GTask = "org.gradle.api.Task" interface {
+    fn setGroup(&self, group: String);
+    fn setDescription(&self, description: String);
+    fn dependsOn(&self, paths: [GObject]) -> GTask;
+    fn doFirst(&self, action: &dyn GAction) -> GTask;
+    fn doLast(&self, action: &dyn GAction) -> GTask;
+}
+extern class GJavaExec = "org.gradle.api.tasks.JavaExec" {
+    fn setGroup(&self, group: String);
+    fn setDescription(&self, description: String);
+    fn onlyIf(&self, spec: &dyn GSpec);
+    fn dependsOn(&self, paths: [GObject]) -> GTask;
+    fn getInputs(&self) -> GTaskInputs;
+    fn getOutputs(&self) -> GTaskOutputs;
+    fn setClasspath(&self, classpath: GFileCollection) -> GJavaExec;
+    fn getMainClass(&self) -> GProperty;
+    fn setArgs(&self, args: JList) -> GJavaExec;
+    fn getArgs(&self) -> JList;
+    fn setWorkingDir(&self, dir: GObject);
+    fn doFirst(&self, action: &dyn GAction) -> GTask;
+}
+extern class GProcessResources = "org.gradle.language.jvm.tasks.ProcessResources" {
+    fn dependsOn(&self, paths: [GObject]) -> GTask;
+    fn from(&self, sources: [GObject]) -> GCopySpec;
+}
+extern class GTaskProvider = "org.gradle.api.tasks.TaskProvider" interface {}
+extern class GTaskContainer = "org.gradle.api.tasks.TaskContainer" interface {
+    fn register(&self, name: String, type: GClass, action: &dyn GAction) -> GTaskProvider;
+    fn register(&self, name: String, action: &dyn GAction) -> GTaskProvider;
+    fn named(&self, name: String, action: &dyn GAction) -> GTaskProvider;
+    fn named(&self, name: String, type: GClass, action: &dyn GAction) -> GTaskProvider;
+}
+extern class GExtensionContainer = "org.gradle.api.plugins.ExtensionContainer" interface {
+    fn add(&self, name: String, extension: GObject);
+    fn getByType(&self, type: GClass) -> GObject;
+}
+extern class GPluginContainer = "org.gradle.api.plugins.PluginContainer" interface {
+    fn withId(&self, id: String, action: &dyn GAction);
+}
+extern class GSourceSet = "org.gradle.api.tasks.SourceSet" interface {
+    fn getCompileClasspath(&self) -> GFileCollection;
+    fn setCompileClasspath(&self, classpath: GFileCollection);
+}
+extern class GSourceSetContainer = "org.gradle.api.tasks.SourceSetContainer" interface {
+    fn getByName(&self, name: String) -> GObject;
+}
+extern class GJavaPluginExtension = "org.gradle.api.plugins.JavaPluginExtension" interface {
+    fn getSourceSets(&self) -> GSourceSetContainer;
+}
+extern class GDependency = "org.gradle.api.artifacts.Dependency" interface {}
+extern class GDependencyHandler = "org.gradle.api.artifacts.dsl.DependencyHandler" interface {
+    fn create(&self, notation: GObject) -> GDependency;
+}
+extern class GConfiguration = "org.gradle.api.artifacts.Configuration" interface {}
+extern class GConfigurationContainer = "org.gradle.api.artifacts.ConfigurationContainer" interface {
+    fn detachedConfiguration(&self, dependencies: [GDependency]) -> GConfiguration;
+}
+extern class GMavenRepository = "org.gradle.api.artifacts.repositories.MavenArtifactRepository" interface {
+    fn setUrl(&self, url: GObject);
+}
+extern class GRepositoryHandler = "org.gradle.api.artifacts.dsl.RepositoryHandler" interface {
+    fn maven(&self, action: &dyn GAction) -> GMavenRepository;
+    fn mavenCentral(&self) -> GMavenRepository;
+}
+extern class GWorkResult = "org.gradle.api.tasks.WorkResult" interface {}
+extern class GProject = "org.gradle.api.Project" interface {
+    fn getTasks(&self) -> GTaskContainer;
+    fn getExtensions(&self) -> GExtensionContainer;
+    fn getPlugins(&self) -> GPluginContainer;
+    fn getLayout(&self) -> GProjectLayout;
+    fn getRepositories(&self) -> GRepositoryHandler;
+    fn getDependencies(&self) -> GDependencyHandler;
+    fn getConfigurations(&self) -> GConfigurationContainer;
+    fn afterEvaluate(&self, action: &dyn GAction);
+    fn file(&self, path: GObject) -> JFile;
+    fn files(&self, paths: [GObject]) -> GConfigurableFileCollection;
+    fn fileTree(&self, base: GObject, action: &dyn GAction) -> GFileTree;
+    fn delete(&self, paths: [GObject]) -> Bool;
+    fn copy(&self, action: &dyn GAction) -> GWorkResult;
+}
+
+// ---- the `hotChocolate { }` block ----
+
+// What the block holds. Its fields are named differently from its Gradle properties (`getCompilerHome`/`setCompilerHome`...): a public field with the property's own
+// name would be the one a Kotlin build script picked. A property that is not set is null. `sourceDirs(...)` is a Java varargs method (the
+// SafeVarargs annotation marks it), so `sourceDirs(a, b, c)` works from a build script.
+pub struct HotChocolateExtension {
+    homeDir: JFile?,
+    versionText: String?,
+    outputPath: String,
+    packageName: String?,
+    loader: Bool,
+    sources: Vec<GObject>,
+    dirs: Vec<GObject>,
+    groups: Vec<Vec<GObject>>,
+}
+impl HotChocolateExtension {
+    fn getCompilerHome(&self) -> JFile? { return self.homeDir; }
+    fn setCompilerHome(&mut self, dir: JFile) { self.homeDir = dir; }
+    fn getVersion(&self) -> String? { return self.versionText; }
+    fn setVersion(&mut self, v: String) { self.versionText = v; }
+    fn getOutputDir(&self) -> JFile { return JFile::new(self.outputPath); }
+    fn setOutputDir(&mut self, dir: JFile) { self.outputPath = dir.getPath(); }
+    fn getDriverPackage(&self) -> String? { return self.packageName; }
+    fn setDriverPackage(&mut self, name: String) { self.packageName = name; }
+    fn getLoaderEntry(&self) -> Bool { return self.loader; }
+    fn setLoaderEntry(&mut self, on: Bool) { self.loader = on; }
+
+    // `source(file("hc/foo.hc"))`: one compile of one file; later sources compile after earlier ones.
+    fn source(&mut self, path: GObject) { self.sources.push(path); }
+    // `sourceDir(file("src/main/hc"))`: one compile of every file under the folder.
+    fn sourceDir(&mut self, path: GObject) { self.dirs.push(path); }
+    // `sourceDirs(file("src/main/hc"), file("../hotc-mc"))`: several folders merged into one compile with one shared namespace.
+    @"java.lang.SafeVarargs"
+    fn sourceDirs(&mut self, paths: [GObject]) {
+        var g = Vec<GObject> { data: [], len: 0 };
+        var i = 0;
+        while i < paths.length { g.push(paths[i]); i = i + 1; }
+        self.groups.push(g);
+    }
+}
+
+// ---- helpers ----
+
+// A property that is not set is null; this is its text, or "" for none.
+fn text_or_empty(s: String?) -> String {
+    if s != null { return s; }
+    return "";
+}
+
+fn cap_first(s: String) -> String {
+    if s.length() == 0 { return s; }
+    return s.substring(0, 1).toUpperCase() + s.substring(1, s.length());
+}
+
+fn name_without_extension(name: String) -> String {
+    var i = name.length() - 1;
+    while i >= 0 {
+        if name.codePointAt(i) == 46 { return name.substring(0, i); }
+        i = i - 1;
+    }
+    return name;
+}
+
+fn slashes(path: String) -> String {
+    return str_replace(path, "\\", "/");
+}
+
+// `SelfhostCLI` finds the standard library as `stdlib/<topic>.hotc` next to its working folder, but the compiler's jar carries those files inside it: copy every `stdlib/*`
+// entry of the jars on the compiler's classpath out beside the compile's working folder (the output folder).
+fn extract_stdlib(classpath: &GFileCollection, dest: String) {
+    let files = classpath.getFiles().toArray();
+    var i = 0;
+    while i < files.length {
+        let file = files[i] as JFile;
+        i = i + 1;
+        if !file.isFile() { continue; }
+        if !str_ends_with(file.getName(), ".jar") { continue; }
+        let zip = JZipFile::new(file);
+        let entries = zip.entries();
+        while entries.hasMoreElements() {
+            let entry = entries.nextElement() as JZipEntry;
+            let name = entry.getName();
+            if entry.isDirectory() { continue; }
+            if !str_starts_with(name, "stdlib/") { continue; }
+            let out = JFile::new(dest + "/" + name);
+            let parent = out.getParentFile();
+            let made = parent.mkdirs();
+            let input = zip.getInputStream(entry);
+            let bytes = input.readAllBytes();
+            input.close();
+            let stream = JOut::new(out.getPath());
+            stream.write(bytes);
+            stream.close();
+        }
+        zip.close();
+    }
+}
+
+// The compiler is `SelfhostCLI`; with a driver package set it is told so first (a leading flag, before the path).
+fn compile_args(pkg: String, path: String) -> JArrayList {
+    let args = JArrayList::new();
+    if pkg.length() > 0 {
+        let flag = args.add("--package" as GObject);
+        let name = args.add(pkg as GObject);
+    }
+    let last = args.add(path as GObject);
+    return args;
+}
+
+// The compiler's classpath: the jars of a local install (`compilerHome`), or the published compiler resolved as a dependency with its own dependencies.
+fn compiler_classpath(project: &GProject, ext: &HotChocolateExtension) -> GFileCollection {
+    let home = ext.homeDir;
+    if home != null {
+        return project.fileTree(JFile::new(home.getPath() + "/lib") as GObject, |tree| {
+            let t = tree as GFileTree;
+            let r = t.include(["*.jar"]);
+        }) as GFileCollection;
+    }
+    let jitpack = project.getRepositories().maven(|repo| {
+        let r = repo as GMavenRepository;
+        r.setUrl("https://jitpack.io" as GObject);
+    });
+    let central = project.getRepositories().mavenCentral();
+    let dependency = project.getDependencies().create(("com.github.PhoenixVine-Digital.HotChocolate:hotchocolate:" + text_or_empty(ext.versionText)) as GObject);
+    return project.getConfigurations().detachedConfiguration([dependency]) as GFileCollection;
+}
+
+// Registers one compile task of the three kinds: 0 = one file, 1 = one folder, 2 = several folders merged.
+fn register_compile(project: &GProject, ext: &HotChocolateExtension, kind: Int, taskName: String, previous: String, compilerClasspath: &GFileCollection, runIt: Bool, paths: &Vec<JFile>, staging: String) {
+    let registered = project.getTasks().register(taskName, GClass::forName("org.gradle.api.tasks.JavaExec"), |target| {
+        let t = target as GJavaExec;
+        t.setGroup("hot chocolate");
+        if kind == 0 { t.setDescription("Compiles " + paths.get(0).getName() + " with the Hot Chocolate compiler."); }
+        if kind == 1 { t.setDescription("Compiles every .hc file in " + paths.get(0).getName() + "/ with the Hot Chocolate compiler."); }
+        if kind == 2 { t.setDescription("Compiles several folders merged into one shared namespace with the Hot Chocolate compiler."); }
+        t.onlyIf(|task| { return runIt; });
+        if previous.length() > 0 { let dep = t.dependsOn([previous as GObject]); }
+        var p = 0;
+        while p < paths.length() {
+            if kind == 0 { let b = t.getInputs().file(paths.get(p) as GObject); } else { let b = t.getInputs().dir(paths.get(p) as GObject); }
+            p = p + 1;
+        }
+        let out = t.getOutputs().dir(JFile::new(ext.outputPath) as GObject);
+        let c = t.setClasspath(compilerClasspath);
+        t.getMainClass().set("SelfhostCLI" as GObject);
+        var source = paths.get(0).getAbsolutePath();
+        if kind == 2 { source = staging; }
+        let a = t.setArgs(compile_args(text_or_empty(ext.packageName), source) as JList);
+        t.setWorkingDir(JFile::new(ext.outputPath) as GObject);
+        let first = t.doFirst(|task| {
+            if kind == 2 {
+                let none = project.delete([JFile::new(staging) as GObject]);
+                let made = JFile::new(staging).mkdirs();
+                var i = 0;
+                while i < paths.length() {
+                    let from = paths.get(i);
+                    let into = "{staging}/d{i}";
+                    let copied = project.copy(|spec| {
+                        let sp = spec as GCopySpec;
+                        let a = sp.from([from as GObject]);
+                        let b = sp.into(into as GObject);
+                    });
+                    i = i + 1;
+                }
+            }
+            let made = JFile::new(ext.outputPath).mkdirs();
+            extract_stdlib(compilerClasspath, ext.outputPath);
+        });
+    });
+}
+
+// What `afterEvaluate` does once the build script has filled in the block.
+fn configure_project(project: &GProject, ext: &HotChocolateExtension) {
+    if ext.sources.length() == 0 && ext.dirs.length() == 0 && ext.groups.length() == 0 { return; }
+    let haveHome = ext.homeDir != null;
+    let haveVersion = ext.versionText != null;
+    if !haveHome && !haveVersion {
+        throw GradleException::new("hotChocolate \{ \} needs either 'version = \"v0.1.5\"' (resolves the published compiler from JitPack -- see HotChocolate's ARCHITECTURE.md, 'Published on JitPack') or 'compilerHome = file(...)' (a local ./gradlew installDist checkout, for working on the compiler itself)");
+    }
+    let compilerClasspath = compiler_classpath(project, ext);
+    // Only with `compilerHome`: skip quietly when that checkout has not been built yet.
+    var runIt = true;
+    let homeToCheck = ext.homeDir;
+    if homeToCheck != null { runIt = homeToCheck.isDirectory(); }
+
+    var taskNames = Vec<String> { data: [], len: 0 };
+    var previous = "";
+    var i = 0;
+    while i < ext.sources.length() {
+        let src = project.file(ext.sources.get(i));
+        let name = "hcCompile" + cap_first(name_without_extension(src.getName()));
+        let paths = vec_of(src);
+        register_compile(project, ext, 0, name, previous, &compilerClasspath, runIt, &paths, "");
+        taskNames.push(name);
+        previous = name;
+        i = i + 1;
+    }
+    i = 0;
+    while i < ext.dirs.length() {
+        let dir = project.file(ext.dirs.get(i));
+        let name = "hcCompile" + cap_first(dir.getName());
+        let paths = vec_of(dir);
+        register_compile(project, ext, 1, name, previous, &compilerClasspath, runIt, &paths, "");
+        taskNames.push(name);
+        previous = name;
+        i = i + 1;
+    }
+    i = 0;
+    while i < ext.groups.length() {
+        var dirs = Vec<JFile> { data: [], len: 0 };
+        var d = 0;
+        while d < ext.groups.get(i).length() {
+            dirs.push(project.file(ext.groups.get(i).get(d)));
+            d = d + 1;
+        }
+        let number = i + 1;
+        let name = "hcCompileMerged{number}";
+        let staging = project.getLayout().getBuildDirectory().dir("hc-merged-sources/" + name).get() as GDirectory;
+        register_compile(project, ext, 2, name, previous, &compilerClasspath, runIt, &dirs, staging.getAsFile().getPath());
+        taskNames.push(name);
+        previous = name;
+        i = i + 1;
+    }
+    let lastCompileTask = previous;
+
+    // With the Java plugin: compile Java after the Hot Chocolate compile, put the compiled classes on its compile classpath and in the resources.
+    project.getPlugins().withId("java", |plugin| {
+        let afterLast = project.getTasks().named("compileJava", |task| {
+            let t = task as GTask;
+            let d = t.dependsOn([lastCompileTask as GObject]);
+        });
+        let javaExt = project.getExtensions().getByType(GClass::forName("org.gradle.api.plugins.JavaPluginExtension")) as GJavaPluginExtension;
+        let mainSourceSet = javaExt.getSourceSets().getByName("main") as GSourceSet;
+        // `--classpath` makes the compiler check a hand-written `extern` against the real class: the Java compile classpath as it is before the output folder is added to it.
+        let realCompileClasspath = mainSourceSet.getCompileClasspath();
+        var n = 0;
+        while n < taskNames.length() {
+            let named = project.getTasks().named(taskNames.get(n), GClass::forName("org.gradle.api.tasks.JavaExec"), |task| {
+                let t = task as GJavaExec;
+                let again = t.doFirst(|inner| {
+                    let existing = realCompileClasspath.filter(|f| { return (f as JFile).exists(); });
+                    let classpathText = existing.getAsPath();
+                    if classpathText.length() > 0 {
+                        let args = JArrayList::new();
+                        let flag = args.add("--classpath" as GObject);
+                        let value = args.add(classpathText as GObject);
+                        let old = t.getArgs();
+                        var k = 0;
+                        while k < old.size() {
+                            let more = args.add(old.get(k));
+                            k = k + 1;
+                        }
+                        let set = t.setArgs(args as JList);
+                    }
+                });
+            });
+            n = n + 1;
+        }
+        let built = project.files([JFile::new(ext.outputPath) as GObject]).builtBy([lastCompileTask as GObject]);
+        mainSourceSet.setCompileClasspath(mainSourceSet.getCompileClasspath().plus(built as GFileCollection));
+        let resources = project.getTasks().named("processResources", GClass::forName("org.gradle.language.jvm.tasks.ProcessResources"), |task| {
+            let t = task as GProcessResources;
+            let d = t.dependsOn([lastCompileTask as GObject]);
+            let f = t.from([JFile::new(ext.outputPath) as GObject]);
+        });
+        if ext.loader { register_loader_tasks(project, ext, lastCompileTask); }
+    });
+}
+
+// ---- Minecraft mods that use the Hot Chocolate language provider ----
+
+// The class files the compile wrote in the driver package, sorted.
+fn driver_classes(ext: &HotChocolateExtension) -> Vec<String> {
+    var names = Vec<String> { data: [], len: 0 };
+    let dir = JFile::new(ext.outputPath + "/" + str_replace(text_or_empty(ext.packageName), ".", "/"));
+    if !dir.isDirectory() { return names; }
+    let files = dir.listFiles();
+    var i = 0;
+    while i < files.length {
+        let n = files[i].getName();
+        if str_ends_with(n, ".class") { names.push(name_without_extension(n)); }
+        i = i + 1;
+    }
+    return names;
+}
+
+// The value of `key = "..."` on its own line in the toml, or "" when there is none.
+fn toml_value(text: String, key: String) -> String {
+    let lines = str_split(text, "\n");
+    var i = 0;
+    while i < lines.length() {
+        let line = lines.get(i).trim();
+        if str_starts_with(line, key) {
+            let rest = line.substring(key.length(), line.length()).trim();
+            if str_starts_with(rest, "=") {
+                var value = rest.substring(1, rest.length()).trim();
+                if value.length() >= 2 {
+                    let q = value.substring(0, 1);
+                    if q == "\"" || q == "'" { value = value.substring(1, value.length() - 1); }
+                }
+                return value;
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn register_loader_tasks(project: &GProject, ext: &HotChocolateExtension, compileTask: String) {
+    if ext.packageName == null {
+        throw GradleException::new("hotChocolate \{ loaderEntry = true \} needs driverPackage: the loader reads the entry class by its Java name");
+    }
+    let pkg = text_or_empty(ext.packageName);
+    let suggestion = pkg + ".hcCompileMerged1";
+
+    let entryTask = project.getTasks().register("hcLoaderEntry", |target| {
+        let t = target as GTask;
+        t.setGroup("hot chocolate");
+        t.setDescription("Prints the mod property that points the Hot Chocolate language provider at this mod's compiled entry class");
+        let d = t.dependsOn([compileTask as GObject]);
+        let l = t.doLast(|task| {
+            let classes = driver_classes(ext);
+            // the first of the class names, in sorted order, that starts with hcCompile
+            var best = "";
+            var j = 0;
+            while j < classes.length() {
+                let name = classes.get(j);
+                if str_starts_with(name, "hcCompile") {
+                    if best.length() == 0 || name.compareTo(best) < 0 { best = name; }
+                }
+                j = j + 1;
+            }
+            var entry = suggestion;
+            if best.length() > 0 { entry = pkg + "." + best; }
+            print("modLoader = \"hotchocolate\"");
+            print("[modproperties.<your mod id>]");
+            print("entry = \"{entry}\"");
+        });
+    });
+
+    let check = project.getTasks().register("hcLoaderCheck", |target| {
+        let t = target as GTask;
+        t.setGroup("hot chocolate");
+        t.setDescription("Fails when the mod's toml does not use the Hot Chocolate loader or names an entry class that was not compiled");
+        let d = t.dependsOn([compileTask as GObject]);
+        let l = t.doLast(|task| {
+            let resources = slashes(project.getLayout().getProjectDirectory().getAsFile().getPath()) + "/src/main/resources";
+            var tomlName = "";
+            if JFile::new(resources + "/META-INF/neoforge.mods.toml").isFile() { tomlName = "META-INF/neoforge.mods.toml"; }
+            else if JFile::new(resources + "/META-INF/mods.toml").isFile() { tomlName = "META-INF/mods.toml"; }
+            if tomlName.length() == 0 { throw GradleException::new("hcLoaderCheck: no META-INF/neoforge.mods.toml or META-INF/mods.toml under src/main/resources"); }
+            let shortName = JFile::new(tomlName).getName();
+            let text = JFiles::readString(JPaths::get(resources + "/" + tomlName, ["x"; 0]));
+            if toml_value(text, "modLoader") != "hotchocolate" {
+                throw GradleException::new(shortName + " must say modLoader = \"hotchocolate\" (hotChocolate \{ loaderEntry = true \} is set)");
+            }
+            let entry = toml_value(text, "entry");
+            if entry.length() == 0 {
+                throw GradleException::new(shortName + " has no [modproperties.<modid>] entry = \"...\" line; run hcLoaderEntry for the value");
+            }
+            let file = JFile::new(ext.outputPath + "/" + str_replace(entry, ".", "/") + ".class");
+            if !file.isFile() {
+                let classes = driver_classes(ext);
+                var have = "none";
+                if classes.length() > 0 { have = str_join(&classes, ", "); }
+                throw GradleException::new("entry \"" + entry + "\" in " + shortName + " is not a class this compile wrote (classes in " + pkg + ": " + have + ")");
+            }
+        });
+    });
+    let wired = project.getTasks().named("classes", |target| {
+        let t = target as GTask;
+        let d = t.dependsOn([check as GObject]);
+    });
+}
+
+// ---- the plugin ----
+
+pub struct HotChocolatePlugin {}
+impl GPlugin for HotChocolatePlugin {
+    fn apply(&self, target: GObject) {
+        let project = target as GProject;
+        let output = project.getLayout().getBuildDirectory().dir("hc-classes").get() as GDirectory;
+        let ext = HotChocolateExtension {
+            homeDir: null, versionText: null, outputPath: output.getAsFile().getPath(), packageName: null, loader: false,
+            sources: Vec<GObject> { data: [], len: 0 }, dirs: Vec<GObject> { data: [], len: 0 }, groups: Vec<Vec<GObject>> { data: [], len: 0 },
+        };
+        project.getExtensions().add("hotChocolate", ext as GObject);
+        project.afterEvaluate(|p| { configure_project(&project, &ext); });
+    }
+}

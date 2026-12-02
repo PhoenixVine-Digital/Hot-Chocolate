@@ -6,8 +6,8 @@ import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.io.File
 
-// The editor infers the type of an unannotated `let` itself (HCTypeInference.kt) for hover, completion and parameter
-// info, in Kotlin, separately from the compiler's checker. This keeps the two from drifting apart: in every corpus
+// The editor infers the type of an unannotated `let` itself (TypeInference.hotc, in Hot Chocolate, called through HcTypes) for the
+// "Explain inferred type" intention, separately from the compiler's checker. This keeps the two from drifting apart: in every corpus
 // file the compiler accepts, write each type the editor inferred back into the source (`let x = e;` becomes
 // `let x: T = e;`) and ask the compiler again. If the compiler rejects the annotated file, the editor's idea of that
 // expression's type is not the compiler's.
@@ -37,15 +37,13 @@ class HcTypeInferenceAgreementTest : BasePlatformTestCase() {
     private fun inferredLets(): List<Edit> {
         val file = myFixture.file
         val document = file.viewProvider.document!!
-        val ctx = HCTypeContext(file, collectTopLevelFnSigs(file), collectStructMethodSigs(file))
         val userTypes = PsiTreeUtil.collectElements(file) {
             (it.node?.elementType == HCElementTypes.STRUCT_DECL || it.node?.elementType == HCElementTypes.ENUM_DECL) &&
                 !it.text.substringBefore('{').contains('<')
         }.mapNotNull { declaredName(it)?.text }.toSet()
         val edits = ArrayList<Edit>()
         for (fnDecl in PsiTreeUtil.collectElements(file) { it.node?.elementType == HCElementTypes.FN_DECL }) {
-            val enclosing = fnDecl.parent?.takeIf { it.node?.elementType == HCElementTypes.IMPL_DECL }?.let { implTargetStructName(it) }
-            val types = collectLocalVarTypes(fnDecl, enclosing, ctx)
+            val types = HcTypes.localVarTypes(fnDecl, file)
             val lets = elementsOfType(fnDecl, HCElementTypes.LET_STMT)
             val counts = lets.mapNotNull { declaredName(it)?.text }.groupingBy { it }.eachCount()
             for (let in lets) {

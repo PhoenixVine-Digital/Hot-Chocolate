@@ -37,12 +37,12 @@ sourceSets.main.get().runtimeClasspath += selfhostBootstrap
 // Adding `selfhostBootstrap` to `runtimeClasspath` (above) is what makes `./gradlew run` find
 // `SelfhostCLI` locally, but it does NOT put those classes INTO the plain `jar` task's own
 // output -- `jar` only ever packages `sourceSets.main.output` (the real, `javac`/`kotlinc`-
-// compiled classes, which since the self-hosted migration is just `CodegenShim.class` -- every
+// compiled classes, which is nothing now (the compiler has no Java or Kotlin source) -- every
 // OTHER class, including `SelfhostCLI` itself and all of `hc/selfhost/**`, comes from the
 // checked-in bootstrap seed, not from this module's own compiled sources). JitPack builds and
 // publishes exactly this `jar` task's output as the Maven artifact -- so every tag published
 // since the migration produced a real, resolvable, but COMPILER-LESS jar (confirmed: `jar tf
-// build/libs/*.jar` before this fix listed only `CodegenShim.class`), silently broken the whole
+// build/libs/*.jar` before this fix listed only one stray class), silently broken the whole
 // time `version = "..."` has been documented as the normal way to consume this compiler.
 // Confirmed this was the actual root cause of `ClassNotFoundException: SelfhostCLI` scaffolding
 // Marshmallow (the first real end-to-end exercise of the JitPack path since the migration) --
@@ -62,7 +62,7 @@ sourceSets.main.get().runtimeClasspath += selfhostBootstrap
 // of its own. Fixed here by bundling `stdlib/` into the jar too (as plain classpath-adjacent
 // resource files, not `.class` files -- nothing compiles them, `SelfhostCLI` parses them fresh
 // like any other `.hc`/`.hotc` source at COMPILE TIME); `hc-gradle-plugin`'s own matching fix
-// (see its `HotChocolatePlugin.kt`) extracts them next to each real compile's own working
+// (see its `HotChocolatePlugin.hotc`) extracts them next to each real compile's own working
 // directory before invoking the compiler, since `stdlib_topic_path`'s own filesystem-relative
 // lookup isn't something a consuming project's `hcCompile*` task can just leave to chance.
 tasks.named<Jar>("jar") {

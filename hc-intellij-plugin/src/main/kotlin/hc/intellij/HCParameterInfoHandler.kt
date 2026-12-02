@@ -51,12 +51,8 @@ class HCParameterInfoHandler : ParameterInfoHandler<PsiElement, HCParamInfo> {
 }
 
 private fun findArgListAt(file: PsiFile, offset: Int): PsiElement? {
-    var el: PsiElement? = file.findElementAt(offset) ?: file.findElementAt(offset - 1) ?: return null
-    while (el != null && el !is PsiFile) {
-        if (el.node?.elementType == HCElementTypes.ARG_LIST) return el
-        el = el.parent
-    }
-    return null
+    val el = file.findElementAt(offset) ?: file.findElementAt(offset - 1) ?: return null
+    return HcEditorAids.argList(el)
 }
 
 // A `CALL_EXPR`'s own reference is registered on its callee `REF_EXPR` child, not the `CALL_EXPR`
@@ -76,24 +72,8 @@ private fun resolveCalleeFnDecl(callNode: PsiElement): PsiElement? {
     return null
 }
 
-// `self` excluded (a call site never supplies it) -- the raw `TYPE_REF` text (not `simpleTypeName`)
-// is shown, since a popup benefits from the FULL declared type (`&Foo`, `[Int]`, `Vec<T>`, ...)
-// where the type-checking passes elsewhere in this plugin deliberately stay conservative instead.
-private fun paramTextsOf(fnDecl: PsiElement): List<String> {
-    val paramList = directChildren(fnDecl).firstOrNull { it.node?.elementType == HCElementTypes.PARAM_LIST } ?: return emptyList()
-    return directChildren(paramList).filter { it.node?.elementType == HCElementTypes.PARAM }.mapNotNull { param ->
-        val name = declaredName(param)?.text ?: return@mapNotNull null
-        if (name == "self") return@mapNotNull null
-        val typeRef = directChildren(param).firstOrNull { it.node?.elementType == HCElementTypes.TYPE_REF }
-        if (typeRef != null) "$name: ${typeRef.text}" else name
-    }
-}
+// `self` excluded (a call site never supplies it) -- the raw `TYPE_REF` text (not `simpleTypeName`) is shown, since a popup benefits from the FULL declared type (`&Foo`, `[Int]`,
+// `Vec<T>`, ...). Worked out in Hot Chocolate (`EditorAids.hotc`), as is which argument the caret is in.
+private fun paramTextsOf(fnDecl: PsiElement): List<String> = HcEditorAids.paramTexts(fnDecl)
 
-private fun currentArgIndex(argList: PsiElement, offset: Int): Int {
-    var index = 0
-    for (child in directChildren(argList)) {
-        if (child.textRange.startOffset >= offset) break
-        if (child.node?.elementType == HCTokenTypes.COMMA) index++
-    }
-    return index
-}
+private fun currentArgIndex(argList: PsiElement, offset: Int): Int = HcEditorAids.argIndex(argList, offset)

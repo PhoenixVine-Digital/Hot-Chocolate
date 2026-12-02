@@ -27,18 +27,15 @@ import com.intellij.psi.search.GlobalSearchScope
 class HCGotoSymbolContributor : ChooseByNameContributor {
     override fun getNames(project: Project, includeNonProjectItems: Boolean): Array<String> {
         val names = mutableSetOf<String>()
-        for (file in hcFilesIn(project)) {
-            for (decl in symbolDeclarationsIn(file)) declaredName(decl)?.text?.let { names += it }
-        }
+        for (file in hcFilesIn(project)) for (symbol in HcNavigation.symbols(file)) names += symbol.name.text
         return names.toTypedArray()
     }
 
     override fun getItemsByName(name: String, pattern: String, project: Project, includeNonProjectItems: Boolean): Array<NavigationItem> {
         val items = mutableListOf<NavigationItem>()
         for (file in hcFilesIn(project)) {
-            for (decl in symbolDeclarationsIn(file)) {
-                val anchor = declaredName(decl) ?: continue
-                if (anchor.text == name) items += HCNavigationItem(anchor, decl, symbolKindOf(decl))
+            for (symbol in HcNavigation.symbols(file)) {
+                if (symbol.name.text == name) items += HCNavigationItem(symbol.name, symbol.decl, symbol.kind)
             }
         }
         return items.toTypedArray()
@@ -50,28 +47,7 @@ private fun hcFilesIn(project: Project): List<PsiFile> {
     return FileTypeIndex.getFiles(HCFileType, GlobalSearchScope.allScope(project)).mapNotNull { psiManager.findFile(it) }
 }
 
-// Every real, named declaration worth jumping to directly -- top-level declarations AND impl
-// methods/enum variants (`elementsOfType` recurses, so both come back from one pass per kind, same
-// as `HCStructureViewFactory`'s own member set).
-private val SYMBOL_KINDS = listOf(
-    HCElementTypes.FN_DECL, HCElementTypes.STRUCT_DECL, HCElementTypes.ENUM_DECL,
-    HCElementTypes.INTERFACE_DECL, HCElementTypes.EXTERN_CLASS_DECL, HCElementTypes.STATIC_DECL,
-    HCElementTypes.ENUM_VARIANT, HCElementTypes.INTERFACE_METHOD_SIG,
-)
-
-private fun symbolDeclarationsIn(file: PsiFile): List<PsiElement> = SYMBOL_KINDS.flatMap { elementsOfType(file, it) }
-
-private fun symbolKindOf(decl: PsiElement): String = when (decl.node?.elementType) {
-    HCElementTypes.FN_DECL -> if (decl.parent?.node?.elementType == HCElementTypes.IMPL_DECL) "method" else "function"
-    HCElementTypes.STRUCT_DECL -> "struct"
-    HCElementTypes.ENUM_DECL -> "enum"
-    HCElementTypes.INTERFACE_DECL -> "interface"
-    HCElementTypes.EXTERN_CLASS_DECL -> "extern class"
-    HCElementTypes.STATIC_DECL -> "static"
-    HCElementTypes.ENUM_VARIANT -> "enum variant"
-    HCElementTypes.INTERFACE_METHOD_SIG -> "interface method"
-    else -> ""
-}
+// Which declarations are symbols (top-level ones, impl methods, enum variants, interface method signatures) and how each is described is decided in Hot Chocolate (`Navigation.hotc`).
 
 private class HCNavigationItem(private val anchor: PsiElement, private val decl: PsiElement, private val kind: String) : NavigationItem {
     override fun getName(): String = anchor.text

@@ -1,0 +1,251 @@
+module hc.intellij.front;
+
+// --- Hover documentation and the file outline: what they say ---
+//
+// `HCDocumentationProvider.kt` and `HCStructureViewFactory.kt` keep the editor side (the provider and the tree classes); the text a hover shows and the outline's members and labels
+// are worked out here. Names start with `dp_`/`sv_` (one flat namespace, see `PsiTree.hotc`).
+//
+// ---- Hover documentation ----
+//
+// Real symbol resolution is not used. For a name, the file text is scanned for the first `fn name`, `struct name` or `enum name` that is a whole-word match, and the `///` lines
+// directly above it (no blank line between) are its documentation. A disclosed limitation: with two same-named declarations in one file it can show the wrong one -- acceptable for
+// a hover, not for anything that must be correct.
+
+fn dp_keywords() -> [String] {
+    return [
+        "fn",
+        "struct",
+        "impl",
+        "let",
+        "var",
+        "if",
+        "else",
+        "while",
+        "for",
+        "in",
+        "return",
+        "mut",
+        "arena",
+        "interface",
+        "dyn",
+        "enum",
+        "match",
+        "sealed",
+        "extern",
+        "class",
+        "module",
+        "pub",
+        "static",
+        "as",
+        "try",
+        "catch",
+        "finally",
+        "throw",
+        "extends",
+        "override",
+        "is",
+        "break",
+        "continue",
+        "dev",
+        "true",
+        "false",
+        "null"
+    ];
+}
+
+fn dp_keyword_texts() -> [String] {
+    return [
+        "Declares a function.",
+        "Declares a plain data type (fields only, no inheritance).",
+        "Declares methods (and, without `self`, static functions) for a struct.",
+        "Declares an immutable local binding.",
+        "Declares a mutable local binding.",
+        "Conditional branch.",
+        "Alternate branch of an `if`.",
+        "Loops while a condition holds.",
+        "Iterates a range or collection.",
+        "Introduces the source of a `for` loop.",
+        "Returns a value (or nothing) from the enclosing function.",
+        "Marks a `&mut` reference or a `mut self` receiver as mutable.",
+        "Declares an `arena struct` — an off-heap, fixed-layout value type backed by `java.lang.foreign` (needs JDK 22+ to run).",
+        "Declares an interface (a set of method signatures a `struct` can implement).",
+        "A dynamically-dispatched reference to an interface type, e.g. `&dyn Shape`.",
+        "Declares a sum type: a fixed set of named variants, optionally carrying fields.",
+        "Pattern-matches an enum value against its variants.",
+        "Marks an interface whose implementers must all be declared in the same compilation unit.",
+        "Declares a binding to a real JVM class (`extern class Alias = \"binary/Name\" \{ ... \}`).",
+        "Used in `extern class` — names the real JVM class an alias binds to.",
+        "Declares this file's module path (organizational only — does not gate visibility).",
+        "Marks a declaration visible outside its own file/module.",
+        "Declares a top-level constant (`pub static NAME: Type = expr;`) or a static method inside `impl`.",
+        "Casts an expression to another type, e.g. `x as Int`.",
+        "Begins a block whose real JVM exceptions can be caught by a following `catch`.",
+        "Catches a real JVM exception thrown inside the preceding `try` block.",
+        "Runs unconditionally after a `try` block (and any `catch`), on normal completion, on a `return`/`break`/`continue` passing through, or on an exception escaping every `catch` — a real bytecode-level `finally`, not sugar. Requires the `try` to have this or at least one `catch`.",
+        "Throws a real JVM exception.",
+        "Declares a struct's real JVM superclass.",
+        "Marks a method as overriding a superclass/interface method.",
+        "Type-check operator.",
+        "Exits the nearest enclosing loop.",
+        "Skips to the next iteration of the nearest enclosing loop.",
+        "Guards code (`if dev \{ \}`) that's stripped entirely in a `--release` build.",
+        "Boolean literal.",
+        "Boolean literal.",
+        "Null literal (only valid for nullable `extern class`/`String` types)."
+    ];
+}
+
+// the documentation of a keyword (`<b>kw</b><br/>text`), "" for a word that is not one that has any
+pub fn dp_keyword_doc(word: String) -> String {
+    let keys = dp_keywords();
+    let texts = dp_keyword_texts();
+    var i = 0;
+    while i < keys.length {
+        if keys[i] == word { return "<b>" + word + "</b><br/>" + texts[i]; }
+        i = i + 1;
+    }
+    return "";
+}
+
+// The `///` lines directly above the declaration that starts at `decl_start`, joined with `<br/>` ("&nbsp;" for an empty one); "" when there are none.
+fn dp_doc_comment_before(text: &String, decl_start: Int) -> String {
+    var line_start = text.lastIndexOf("\n", decl_start - 1) + 1;
+    var out = "";
+    var have = false;
+    var going = true;
+    while going {
+        let prev_end = line_start - 1;
+        if prev_end < 0 {
+            going = false;
+        } else {
+            let prev_start = text.lastIndexOf("\n", prev_end - 1) + 1;
+            let prev_line = text.substring(prev_start, prev_end).trim();
+            if !prev_line.startsWith("///") {
+                going = false;
+            } else {
+                var line = prev_line.substring(3, prev_line.length()).trim();
+                if line == "" { line = "&nbsp;"; }
+                if have { out = line + "<br/>" + out; } else { out = line; }
+                have = true;
+                line_start = prev_start;
+            }
+        }
+    }
+    return out;
+}
+
+// The hover for a declared name: `<b>fn name</b>` with its doc comment under it, "" when no declaration of that name is found in the text.
+pub fn dp_declaration_doc(name: String, file_text: String) -> String {
+    if name.trim().length() == 0 { return ""; }
+    let first = name.codePointAt(0);
+    if first >= 48 && first <= 57 { return ""; }
+    let kinds = ["fn", "struct", "enum"];
+    var k = 0;
+    while k < kinds.length {
+        let kw = kinds[k];
+        let needle = kw + " " + name;
+        var idx = file_text.indexOf(needle, 0);
+        while idx >= 0 {
+            // a whole-word match, not the start of a longer name (`fn foo2` for `foo`) or the tail of another word
+            let after = idx + needle.length();
+            var boundary_ok = after >= file_text.length();
+            if !boundary_ok {
+                let cp = file_text.codePointAt(after);
+                boundary_ok = !HdChar::isLetterOrDigit(cp) && cp != 95;
+            }
+            var before_ok = idx == 0;
+            if !before_ok { before_ok = !HdChar::isLetterOrDigit(file_text.codePointAt(idx - 1)); }
+            if boundary_ok && before_ok {
+                let doc = dp_doc_comment_before(&file_text, idx);
+                let header = "<b>" + kw + " " + name + "</b>";
+                if doc != "" { return header + "<br/>" + doc; }
+                return header;
+            }
+            idx = file_text.indexOf(needle, idx + 1);
+        }
+        k = k + 1;
+    }
+    return "";
+}
+
+// ---- File outline ----
+//
+// A two-level (sometimes three: `impl` block, its methods) list of the members worth going to: the top-level declarations, a struct's fields, an enum's variants, an interface's
+// method signatures and an `impl` block's methods. Statements and expressions inside a function body are not part of it.
+
+fn sv_is_member(el: &TiElem) -> Bool {
+    return ti_is(el, Et::FN_DECL) || ti_is(el, Et::STRUCT_DECL) || ti_is(el, Et::ENUM_DECL) || ti_is(el, Et::INTERFACE_DECL)
+        || ti_is(el, Et::EXTERN_CLASS_DECL) || ti_is(el, Et::IMPL_DECL) || ti_is(el, Et::STATIC_DECL)
+        || ti_is(el, Et::FIELD_DECL) || ti_is(el, Et::ENUM_VARIANT) || ti_is(el, Et::INTERFACE_METHOD_SIG);
+}
+
+// the type the member's own `TYPE_REF` says, "" when it has none
+fn sv_type_text(el: &TiElem) -> String {
+    let ty = ti_first_of(el, Et::TYPE_REF);
+    if ty.length() > 0 { return ty.get(0).getText(); }
+    return "";
+}
+
+fn sv_name(el: &TiElem) -> String {
+    let name = ti_name(el);
+    if name == "" { return "?"; }
+    return name;
+}
+
+// the children of an outline element, in source order
+pub fn sv_children(el: TiElem, is_file: Bool) -> TiArrayList {
+    let out = TiArrayList::new();
+    let kids = ti_kids(&el);
+    var i = 0;
+    while i < kids.length() {
+        let k = kids.get(i);
+        var wanted = false;
+        if is_file { wanted = true; }
+        if !is_file && (ti_is(&el, Et::STRUCT_DECL) || ti_is(&el, Et::EXTERN_CLASS_DECL)) { wanted = ti_is(&k, Et::FIELD_DECL); }
+        if !is_file && ti_is(&el, Et::ENUM_DECL) { wanted = ti_is(&k, Et::ENUM_VARIANT); }
+        if !is_file && ti_is(&el, Et::INTERFACE_DECL) { wanted = ti_is(&k, Et::INTERFACE_METHOD_SIG); }
+        if !is_file && ti_is(&el, Et::IMPL_DECL) { wanted = ti_is(&k, Et::FN_DECL); }
+        if wanted && sv_is_member(&k) {
+            let added = out.add(k as TiObj);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn sv_impl_label(impl_decl: &TiElem) -> String {
+    let kids = ti_kids(impl_decl);
+    var has_for = false;
+    var iface = "?";
+    var iface_found = false;
+    var i = 0;
+    while i < kids.length() {
+        if ti_is(&kids.get(i), Tt::KEYWORD) && kids.get(i).getText() == "for" { has_for = true; }
+        if !iface_found && ti_is(&kids.get(i), Tt::IDENT) { iface = kids.get(i).getText(); iface_found = true; }
+        i = i + 1;
+    }
+    var target = ti_impl_target(impl_decl);
+    if target == "" { target = "?"; }
+    if !has_for { return "impl " + target; }
+    return "impl " + iface + " for " + target;
+}
+
+// the text an outline element is shown as (a file is shown by its name, which the caller gives)
+pub fn sv_label(el: TiElem, is_file: Bool, file_name: String) -> String {
+    if is_file { return file_name; }
+    if ti_is(&el, Et::FN_DECL) || ti_is(&el, Et::INTERFACE_METHOD_SIG) { return "fn " + sv_name(&el) + "()"; }
+    if ti_is(&el, Et::STRUCT_DECL) || ti_is(&el, Et::ENUM_DECL) || ti_is(&el, Et::INTERFACE_DECL)
+        || ti_is(&el, Et::EXTERN_CLASS_DECL) || ti_is(&el, Et::ENUM_VARIANT) { return sv_name(&el); }
+    if ti_is(&el, Et::IMPL_DECL) { return sv_impl_label(&el); }
+    if ti_is(&el, Et::FIELD_DECL) {
+        let ty = sv_type_text(&el);
+        if ty != "" { return sv_name(&el) + ": " + ty; }
+        return sv_name(&el);
+    }
+    if ti_is(&el, Et::STATIC_DECL) {
+        let ty = sv_type_text(&el);
+        if ty != "" { return "static " + sv_name(&el) + ": " + ty; }
+        return "static " + sv_name(&el);
+    }
+    return el.getText();
+}

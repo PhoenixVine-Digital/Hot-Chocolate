@@ -114,7 +114,7 @@ val buildHcFrontEnd = tasks.register<JavaExec>("buildHcFrontEnd") {
     group = "build"
     description = "Compiles the Hot Chocolate compiler front end + the IntelliJ glue (src/main/hotc) into hc.intellij.front."
     dependsOn(stageHcFrontEndSources, stageHcFrontEndStdlib)
-    classpath = files(hcRoot.resolve("selfhost/bootstrap"), hcRoot.resolve("build/classes/java/main"), hcCompilerRuntime)
+    classpath = files(hcRoot.resolve("selfhost/bootstrap"), hcCompilerRuntime)
     mainClass.set("SelfhostCLI")
     workingDir = hcFrontEndDir.get().dir("classes").asFile
     args("--package", "hc.intellij.front", hcFrontEndDir.get().dir("stage/HcFrontEnd").asFile.absolutePath)

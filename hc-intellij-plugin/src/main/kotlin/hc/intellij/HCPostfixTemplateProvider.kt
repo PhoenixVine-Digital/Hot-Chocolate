@@ -9,7 +9,6 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.util.Condition
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.tree.TokenSet
 
 // Postfix completion (`expr.if`, `expr.let`, ...) -- each template here is `StringBasedPostfixTemplate`,
 // the same "substitute into a template string" mechanism live templates use under the hood, so a
@@ -43,24 +42,8 @@ private class HCStringPostfixTemplate(name: String, example: String, private val
     override fun getElementToRemove(expr: PsiElement): PsiElement = expr
 }
 
-private val EXPR_KINDS = TokenSet.create(
-    HCElementTypes.BINARY_EXPR, HCElementTypes.UNARY_EXPR, HCElementTypes.BORROW_EXPR, HCElementTypes.CAST_EXPR,
-    HCElementTypes.INSTANCE_OF_EXPR, HCElementTypes.CALL_EXPR, HCElementTypes.STATIC_CALL_EXPR,
-    HCElementTypes.FIELD_ACCESS_EXPR, HCElementTypes.METHOD_CALL_EXPR, HCElementTypes.INDEX_EXPR,
-    HCElementTypes.SLICE_EXPR,
-    HCElementTypes.STRUCT_LIT_EXPR, HCElementTypes.ARRAY_LIT_EXPR, HCElementTypes.IF_EXPR, HCElementTypes.MATCH_EXPR,
-    HCElementTypes.PAREN_EXPR, HCElementTypes.REF_EXPR, HCElementTypes.LITERAL_EXPR, HCElementTypes.STRING_INTERP_EXPR,
-    HCElementTypes.CLASS_LIT_EXPR,
-)
-
 internal object HCExprAncestorsSelector : PostfixTemplateExpressionSelectorBase(Condition<PsiElement> { true }) {
-    override fun getNonFilteredExpressions(context: PsiElement, document: Document, offset: Int): List<PsiElement> {
-        val result = mutableListOf<PsiElement>()
-        var el: PsiElement? = context
-        while (el != null) {
-            if (EXPR_KINDS.contains(el.node?.elementType)) result.add(el)
-            el = el.parent
-        }
-        return result
-    }
+    // which expressions around the leaf can be wrapped is decided in Hot Chocolate (`Navigation.hotc`)
+    override fun getNonFilteredExpressions(context: PsiElement, document: Document, offset: Int): List<PsiElement> =
+        HcNavigation.postfixCandidates(context)
 }

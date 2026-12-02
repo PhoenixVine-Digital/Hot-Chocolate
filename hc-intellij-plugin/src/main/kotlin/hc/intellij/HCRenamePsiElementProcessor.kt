@@ -37,11 +37,7 @@ class HCRenamePsiElementProcessor : RenamePsiElementProcessor() {
 // KEYWORDS`, plus `true`/`false`/`null`, which lex as their own dedicated token types rather than
 // through the generic keyword set -- see that set's own header).
 class HCNamesValidator : NamesValidator {
-    override fun isIdentifier(name: String, project: Project?): Boolean {
-        if (name.isEmpty()) return false
-        if (!(name[0].isLetter() || name[0] == '_')) return false
-        return name.drop(1).all { it.isLetterOrDigit() || it == '_' }
-    }
+    override fun isIdentifier(name: String, project: Project?): Boolean = HcHandlers.isIdentifier(name)
 
     override fun isKeyword(name: String, project: Project?): Boolean =
         name in HCTokenTypes.KEYWORDS || name == "true" || name == "false" || name == "null"

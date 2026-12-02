@@ -62,23 +62,7 @@ class HCRenameHandler : RenameHandler {
 // REFERENCE to the enum variant itself, not a declaration -- already handled by
 // `HCReferences.resolveStructLitBase`-adjacent machinery, deliberately excluded here) and a
 // `LAMBDA_EXPR`'s own params (every direct `IDENT` child).
-internal fun isDeclarationAnchor(ident: PsiElement): Boolean {
-    val parent = ident.parent ?: return false
-    return when (parent.node?.elementType) {
-        HCElementTypes.PARAM, HCElementTypes.LET_STMT, HCElementTypes.FOR_STMT, HCElementTypes.CATCH_CLAUSE,
-        HCElementTypes.FN_DECL, HCElementTypes.STRUCT_DECL, HCElementTypes.ENUM_DECL, HCElementTypes.ENUM_VARIANT,
-        HCElementTypes.INTERFACE_DECL, HCElementTypes.EXTERN_CLASS_DECL, HCElementTypes.FIELD_DECL,
-        HCElementTypes.STATIC_DECL,
-        -> declaredName(parent) === ident
-        HCElementTypes.VARIANT_PATTERN -> {
-            val kids = directChildren(parent)
-            val braceIdx = kids.indexOfFirst { it.node?.elementType == HCTokenTypes.LBRACE }
-            braceIdx >= 0 && kids.indexOf(ident) > braceIdx
-        }
-        HCElementTypes.LAMBDA_EXPR -> true
-        else -> false
-    }
-}
+internal fun isDeclarationAnchor(ident: PsiElement): Boolean = HcHandlers.isDeclarationAnchor(ident)
 
 private fun findRenameTarget(editor: Editor, file: PsiFile): PsiElement? {
     val offset = editor.caretModel.offset

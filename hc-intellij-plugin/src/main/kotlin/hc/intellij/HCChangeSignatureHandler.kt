@@ -7,7 +7,6 @@ import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.SmartPointerManager
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.refactoring.changeSignature.ChangeSignatureHandler
@@ -94,31 +93,9 @@ private fun enclosingFnDecl(element: PsiElement): PsiElement? {
     return null
 }
 
-// `self`/`&self`/`&mut self` (see `HCParameterInfoHandler.paramTextsOf`'s own identical exclusion)
-// is never shown/editable here -- a call site never supplies it, and it's preserved verbatim by
-// `applyChangeSignature` regardless of anything the user does to the rest of the param list.
-internal fun buildInitialModel(fnDecl: PsiElement): HCChangeSignatureModel {
-    val name = declaredName(fnDecl)?.text ?: ""
-    val paramList = directChildren(fnDecl).firstOrNull { it.node?.elementType == HCElementTypes.PARAM_LIST }
-    val nonSelfParams = paramList?.let { directChildren(it) }
-        ?.filter { it.node?.elementType == HCElementTypes.PARAM }
-        ?.filter { declaredName(it)?.text != "self" }
-        .orEmpty()
-    val params = nonSelfParams.mapIndexed { idx, p ->
-        val pname = declaredName(p)?.text ?: ""
-        val typeRef = directChildren(p).firstOrNull { it.node?.elementType == HCElementTypes.TYPE_REF }
-        HCParamSpec(pname, typeRef?.text ?: "", idx)
-    }
-    val returnTypeRef = returnTypeRefOf(fnDecl)
-    return HCChangeSignatureModel(name, returnTypeRef?.text, params)
-}
-
-private fun returnTypeRefOf(fnDecl: PsiElement): PsiElement? {
-    val arrow = directChildren(fnDecl).firstOrNull { it.node?.elementType == HCTokenTypes.ARROW } ?: return null
-    return directChildren(fnDecl).firstOrNull {
-        it.node?.elementType == HCElementTypes.TYPE_REF && it.textRange.startOffset > arrow.textRange.startOffset
-    }
-}
+// `self`/`&self`/`&mut self` is never shown/editable here -- a call site never supplies it, and it's preserved verbatim by
+// `applyChangeSignature` regardless of anything the user does to the rest of the param list. Worked out in Hot Chocolate (`ChangeSignature.hotc`).
+internal fun buildInitialModel(fnDecl: PsiElement): HCChangeSignatureModel = HcChangeSig.initialModel(fnDecl)
 
 private data class TextEdit(val file: PsiFile, val range: com.intellij.openapi.util.TextRange, val replacement: String)
 
@@ -149,11 +126,7 @@ fun applyChangeSignature(project: Project, fnDecl: PsiElement, model: HCChangeSi
         val idx = paramSpec.originalIndex ?: continue
         if (paramSpec.name.isBlank()) continue
         val fresh = pointerAfterNameChange.element ?: return
-        val freshParamList = directChildren(fresh).firstOrNull { it.node?.elementType == HCElementTypes.PARAM_LIST } ?: continue
-        val nonSelfParams = directChildren(freshParamList)
-            .filter { it.node?.elementType == HCElementTypes.PARAM }
-            .filter { declaredName(it)?.text != "self" }
-        val paramIdent = nonSelfParams.getOrNull(idx)?.let { declaredName(it) } ?: continue
+        val paramIdent = HcChangeSig.paramName(fresh, idx) ?: continue
         if (paramIdent.text != paramSpec.name) {
             RenameProcessor(project, paramIdent, paramSpec.name, false, false).run()
         }
@@ -161,52 +134,18 @@ fun applyChangeSignature(project: Project, fnDecl: PsiElement, model: HCChangeSi
     currentFnDecl = pointerAfterNameChange.element ?: return
 
     val nameIdent = declaredName(currentFnDecl) ?: return
-    val paramList = directChildren(currentFnDecl).firstOrNull { it.node?.elementType == HCElementTypes.PARAM_LIST } ?: return
-    val selfParam = directChildren(paramList).firstOrNull {
-        it.node?.elementType == HCElementTypes.PARAM && declaredName(it)?.text == "self"
-    }
-
-    val newParamsText = buildString {
-        append('(')
-        val parts = mutableListOf<String>()
-        selfParam?.let { parts.add(it.text) }
-        parts.addAll(model.params.map { "${it.name}: ${it.type}" })
-        append(parts.joinToString(", "))
-        append(')')
-    }
-    val returnTypeRef = returnTypeRefOf(currentFnDecl)
-    val sigStart = paramList.textRange.startOffset
-    val sigEnd = returnTypeRef?.textRange?.endOffset ?: paramList.textRange.endOffset
-    val sigReplacement = newParamsText + if (model.returnType != null && model.returnType.isNotBlank()) " -> ${model.returnType}" else ""
+    val (sigStart, sigEnd, sigReplacement) = HcChangeSig.signatureEdit(currentFnDecl, model) ?: return
 
     val edits = mutableListOf(TextEdit(currentFnDecl.containingFile, com.intellij.openapi.util.TextRange(sigStart, sigEnd), sigReplacement))
 
     for (ref in ReferencesSearch.search(nameIdent).findAll()) {
-        val argList = argListForReference(ref.element) ?: continue
-        val oldArgs = directChildren(argList).filter {
-            it !is PsiWhiteSpace && it.node?.elementType != HCTokenTypes.COMMA &&
-                it.node?.elementType != HCTokenTypes.LPAREN && it.node?.elementType != HCTokenTypes.RPAREN
-        }
-        val newArgsText = model.params.joinToString(", ") { p -> p.originalIndex?.let { oldArgs.getOrNull(it)?.text } ?: "/* TODO */" }
+        val argList = HcChangeSig.argList(ref.element) ?: continue
+        val newArgsText = HcChangeSig.callArgs(argList, model)
         val innerRange = com.intellij.openapi.util.TextRange(argList.textRange.startOffset + 1, argList.textRange.endOffset - 1)
         edits.add(TextEdit(argList.containingFile, innerRange, newArgsText))
     }
 
     applyTextEdits(project, edits)
-}
-
-// A reference to a plain function's name is registered on its `REF_EXPR` (a direct child of its
-// enclosing `CALL_EXPR` -- see `HCReferences.kt`'s own header on why references live on composite
-// hosts, not bare idents); a method/static call's name reference is registered on the
-// `METHOD_CALL_EXPR`/`STATIC_CALL_EXPR` composite itself directly, which already IS the node
-// carrying the `ARG_LIST` child.
-private fun argListForReference(refElement: PsiElement): PsiElement? {
-    val host = when (refElement.node?.elementType) {
-        HCElementTypes.REF_EXPR -> refElement.parent?.takeIf { it.node?.elementType == HCElementTypes.CALL_EXPR }
-        HCElementTypes.METHOD_CALL_EXPR, HCElementTypes.STATIC_CALL_EXPR -> refElement
-        else -> null
-    } ?: return null
-    return directChildren(host).firstOrNull { it.node?.elementType == HCElementTypes.ARG_LIST }
 }
 
 // Grouped by file and applied highest-offset-first (per file) so earlier edits in the same

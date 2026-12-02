@@ -1,0 +1,96 @@
+module hc.intellij.front;
+
+// --- Surround With and parameter info: what they read from the syntax tree ---
+//
+// `HCSurroundDescriptor.kt` and `HCParameterInfoHandler.kt` keep the editor side (the surrounders' document edits and reformat, the popup, the reference lookup for the callee);
+// which statements a selection covers and what a call's parameters look like are worked out here. Names start with `ea_` (one flat namespace, see `PsiTree.hotc`).
+
+fn ea_is_statement(el: &TiElem) -> Bool {
+    let node = el.getNode();
+    if node == null { return false; }
+    let t = node.getElementType();
+    return t == Et::LET_STMT || t == Et::IF_STMT || t == Et::IF_LET_STMT || t == Et::DEV_IF_STMT
+        || t == Et::WHILE_STMT || t == Et::FOR_STMT || t == Et::MATCH_STMT || t == Et::RETURN_STMT
+        || t == Et::BREAK_STMT || t == Et::CONTINUE_STMT || t == Et::TRY_STMT || t == Et::THROW_STMT
+        || t == Et::EXPR_STMT || t == Et::BLOCK;
+}
+
+// The statements a selection from `start` to `end` covers, `start_el` being the leaf at `start`: the statements of the enclosing block that overlap it, or with nothing
+// selected the one statement at the caret (or the next one after it). Empty when the selection is not inside a block.
+pub fn ea_statements(start_el: TiElem, start: Int, end: Int) -> TiArrayList {
+    let out = TiArrayList::new();
+    var cur = Vec<TiElem> { data: [], len: 0 };
+    cur.push(start_el);
+    while cur.length() > 0 && !ti_is(&cur.get(0), Et::BLOCK) { cur = ti_parent(&cur.get(0)); }
+    if cur.length() == 0 { return out; }
+    let kids = ti_kids(&cur.get(0));
+    var limit = end;
+    if limit < start + 1 { limit = start + 1; }
+    var found = false;
+    var i = 0;
+    while i < kids.length() {
+        let k = kids.get(i);
+        if ea_is_statement(&k) && k.getTextRange().getEndOffset() > start && k.getTextRange().getStartOffset() < limit {
+            let added = out.add(k as TiObj);
+            found = true;
+        }
+        i = i + 1;
+    }
+    if found { return out; }
+    i = 0;
+    while i < kids.length() {
+        let k = kids.get(i);
+        let from = k.getTextRange().getStartOffset();
+        let to = k.getTextRange().getEndOffset();
+        if ea_is_statement(&k) && ((from <= start && start < to) || from >= start) {
+            let added = out.add(k as TiObj);
+            return out;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// the call's argument list around `el` (or `el` itself), null when it is not inside one
+pub fn ea_arg_list(el: TiElem) -> TiElem? {
+    var cur = Vec<TiElem> { data: [], len: 0 };
+    cur.push(el);
+    while cur.length() > 0 {
+        if ti_is(&cur.get(0), Et::ARG_LIST) { return cur.get(0); }
+        cur = ti_parent(&cur.get(0));
+    }
+    return null;
+}
+
+// The parameters of a function as the popup shows them, `name: Type` (or just `name` without a written type), without `self`. The type is its full written text (`&Foo`, `[Int]`,
+// `Vec<T>`), since a popup benefits from more than the conservative simple name the checks use.
+pub fn ea_param_texts(fn_decl: TiElem) -> TiArrayList {
+    let out = TiArrayList::new();
+    let lists = ti_first_of(&fn_decl, Et::PARAM_LIST);
+    if lists.length() == 0 { return out; }
+    let params = ti_kids(&lists.get(0));
+    var i = 0;
+    while i < params.length() {
+        let p = params.get(i);
+        let name = ti_name(&p);
+        if ti_is(&p, Et::PARAM) && name != "" && name != "self" {
+            let ty = ti_first_of(&p, Et::TYPE_REF);
+            if ty.length() > 0 { ti_add_str(&out, name + ": " + ty.get(0).getText()); } else { ti_add_str(&out, name); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Which argument the caret at `offset` is in: the number of commas of the list before it.
+pub fn ea_arg_index(arg_list: TiElem, offset: Int) -> Int {
+    let kids = ti_kids(&arg_list);
+    var index = 0;
+    var i = 0;
+    while i < kids.length() {
+        if kids.get(i).getTextRange().getStartOffset() >= offset { return index; }
+        if ti_is(&kids.get(i), Tt::COMMA) { index = index + 1; }
+        i = i + 1;
+    }
+    return index;
+}

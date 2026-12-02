@@ -1,0 +1,16 @@
+// A value of type T can be assigned to a field of type T? (it already could be passed as an argument), for an extern class as well as a struct.
+extern class JFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn getPath(&self) -> String;
+}
+struct Holder {
+    file: JFile?,
+    name: String?,
+}
+fn main() {
+    var h = Holder { file: null, name: null };
+    print("empty: {h.file == null} {h.name == null}");
+    h.file = JFile::new("a/b.txt");
+    h.name = "set";
+    print("set: {h.file != null} {h.name == "set"}");
+}

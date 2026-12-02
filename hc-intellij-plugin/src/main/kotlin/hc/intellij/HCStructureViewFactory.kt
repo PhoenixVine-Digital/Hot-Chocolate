@@ -34,60 +34,10 @@ private class HCStructureViewModel(psiFile: PsiFile) :
     override fun isAlwaysLeaf(element: StructureViewTreeElement) = (element as? HCStructureViewElement)?.isLeaf() == true
 }
 
-private fun isMemberKind(element: PsiElement): Boolean = when (element.node?.elementType) {
-    HCElementTypes.FN_DECL, HCElementTypes.STRUCT_DECL, HCElementTypes.ENUM_DECL, HCElementTypes.INTERFACE_DECL,
-    HCElementTypes.EXTERN_CLASS_DECL, HCElementTypes.IMPL_DECL, HCElementTypes.STATIC_DECL,
-    HCElementTypes.FIELD_DECL, HCElementTypes.ENUM_VARIANT, HCElementTypes.INTERFACE_METHOD_SIG,
-    -> true
-    else -> false
-}
+// Which members the outline lists under an element, and how each is labelled, is decided in Hot Chocolate (`DocsOutline.hotc`).
+private fun childMembersOf(element: PsiElement): List<PsiElement> = HcOutline.children(element)
 
-private fun childMembersOf(element: PsiElement): List<PsiElement> {
-    val kids = when (element) {
-        is PsiFile -> directChildren(element)
-        else -> when (element.node?.elementType) {
-            HCElementTypes.STRUCT_DECL, HCElementTypes.EXTERN_CLASS_DECL -> directChildren(element).filter { it.node?.elementType == HCElementTypes.FIELD_DECL }
-            HCElementTypes.ENUM_DECL -> directChildren(element).filter { it.node?.elementType == HCElementTypes.ENUM_VARIANT }
-            HCElementTypes.INTERFACE_DECL -> directChildren(element).filter { it.node?.elementType == HCElementTypes.INTERFACE_METHOD_SIG }
-            HCElementTypes.IMPL_DECL -> directChildren(element).filter { it.node?.elementType == HCElementTypes.FN_DECL }
-            else -> emptyList()
-        }
-    }
-    return kids.filter { isMemberKind(it) }
-}
-
-private fun implLabel(implDecl: PsiElement): String {
-    val kids = directChildren(implDecl)
-    val forIdx = kids.indexOfFirst { it.node?.elementType == HCTokenTypes.KEYWORD && it.text == "for" }
-    val target = implTargetStructName(implDecl) ?: "?"
-    if (forIdx < 0) return "impl $target"
-    val interfaceName = kids.firstOrNull { it.node?.elementType == HCTokenTypes.IDENT }?.text ?: "?"
-    return "impl $interfaceName for $target"
-}
-
-private fun presentableTextFor(element: PsiElement): String = when (element) {
-    is PsiFile -> element.name
-    else -> when (element.node?.elementType) {
-        HCElementTypes.FN_DECL, HCElementTypes.INTERFACE_METHOD_SIG -> "fn ${declaredName(element)?.text ?: "?"}()"
-        HCElementTypes.STRUCT_DECL -> declaredName(element)?.text ?: "?"
-        HCElementTypes.ENUM_DECL -> declaredName(element)?.text ?: "?"
-        HCElementTypes.INTERFACE_DECL -> declaredName(element)?.text ?: "?"
-        HCElementTypes.EXTERN_CLASS_DECL -> declaredName(element)?.text ?: "?"
-        HCElementTypes.ENUM_VARIANT -> declaredName(element)?.text ?: "?"
-        HCElementTypes.IMPL_DECL -> implLabel(element)
-        HCElementTypes.FIELD_DECL -> {
-            val name = declaredName(element)?.text ?: "?"
-            val type = directChildren(element).firstOrNull { it.node?.elementType == HCElementTypes.TYPE_REF }?.text
-            if (type != null) "$name: $type" else name
-        }
-        HCElementTypes.STATIC_DECL -> {
-            val name = declaredName(element)?.text ?: "?"
-            val type = directChildren(element).firstOrNull { it.node?.elementType == HCElementTypes.TYPE_REF }?.text
-            if (type != null) "static $name: $type" else "static $name"
-        }
-        else -> element.text
-    }
-}
+private fun presentableTextFor(element: PsiElement): String = HcOutline.label(element)
 
 private class HCStructureViewElement(private val element: PsiElement) : StructureViewTreeElement, ItemPresentation {
     fun isLeaf(): Boolean = element !is PsiFile && childMembersOf(element).isEmpty()

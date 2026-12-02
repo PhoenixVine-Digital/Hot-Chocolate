@@ -2,7 +2,6 @@ package hc.intellij
 
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.refactoring.safeDelete.NonCodeUsageSearchInfo
 import com.intellij.refactoring.safeDelete.SafeDeleteProcessorDelegate
@@ -80,25 +79,9 @@ class HCSafeDeleteProcessorDelegate : SafeDeleteProcessorDelegate {
     override fun setToSearchForTextOccurrences(element: PsiElement, enabled: Boolean) {}
 }
 
-private fun adjacentComma(element: PsiElement): PsiElement? {
-    val nextComma = generateSequence(element.nextSibling) { it.nextSibling }
-        .firstOrNull { it !is PsiWhiteSpace }
-        ?.takeIf { it.node?.elementType == HCTokenTypes.COMMA }
-    val prevComma = generateSequence(element.prevSibling) { it.prevSibling }
-        .firstOrNull { it !is PsiWhiteSpace }
-        ?.takeIf { it.node?.elementType == HCTokenTypes.COMMA }
-    return nextComma ?: prevComma
-}
+// Which comma goes with a deleted list item, and which nodes are deletable declarations, is decided in Hot Chocolate (`Handlers.hotc`).
+private fun adjacentComma(element: PsiElement): PsiElement? = HcHandlers.adjacentComma(element)
 
-private fun isCommaListMember(element: PsiElement): Boolean = when (element.node?.elementType) {
-    HCElementTypes.PARAM, HCElementTypes.FIELD_DECL, HCElementTypes.ENUM_VARIANT -> true
-    else -> false
-}
+private fun isCommaListMember(element: PsiElement): Boolean = HcHandlers.isCommaMember(element)
 
-private fun isDeletableDeclaration(element: PsiElement): Boolean = when (element.node?.elementType) {
-    HCElementTypes.FN_DECL, HCElementTypes.STRUCT_DECL, HCElementTypes.ENUM_DECL, HCElementTypes.INTERFACE_DECL,
-    HCElementTypes.EXTERN_CLASS_DECL, HCElementTypes.STATIC_DECL, HCElementTypes.PARAM, HCElementTypes.LET_STMT,
-    HCElementTypes.FIELD_DECL, HCElementTypes.ENUM_VARIANT,
-    -> true
-    else -> false
-}
+private fun isDeletableDeclaration(element: PsiElement): Boolean = HcHandlers.isDeletable(element)

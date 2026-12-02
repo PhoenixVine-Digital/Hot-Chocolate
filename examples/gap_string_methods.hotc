@@ -1,0 +1,15 @@
+// More of Java's String methods, built into the compiler: compareTo, compareToIgnoreCase, equalsIgnoreCase, startsWith, endsWith, lastIndexOf, replace, repeat.
+fn main() {
+    let a = "apple";
+    let b = "banana";
+    print("compareTo apple banana < 0: {a.compareTo(b) < 0}");
+    print("compareTo banana apple > 0: {b.compareTo(a) > 0}");
+    print("compareTo same == 0: {a.compareTo("apple") == 0}");
+    print("compareToIgnoreCase: {"HELLO".compareToIgnoreCase("hello") == 0}");
+    print("equalsIgnoreCase: {"Hot".equalsIgnoreCase("hOT")}");
+    print("startsWith: {a.startsWith("app")} {a.startsWith("pple")}");
+    print("endsWith: {a.endsWith("ple")} {a.endsWith("app")}");
+    print("lastIndexOf: {"a/b/c".lastIndexOf("/")} {"abc".lastIndexOf("z")}");
+    print("replace: {"a-b-c".replace("-", "+")}");
+    print("repeat: {"ab".repeat(3)}");
+}

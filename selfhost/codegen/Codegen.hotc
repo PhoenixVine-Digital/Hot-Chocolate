@@ -155,7 +155,7 @@ extern class Label = "org.objectweb.asm.Label" {
 }
 // `@"binary.Name"(...)` -- see `Ast.hc`'s own `Annotation` header. `visit`/`visitEnum` take a
 // non-null `name` (this is the top-level, NAMED-argument shape); an array ELEMENT is unnamed by
-// definition, which is why those go through `CodegenShim`'s own `visitArrayString`/`visitArrayEnum`
+// definition, which is why those go through `cg_visit_array_string`/`cg_visit_array_enum`
 // instead (see that file's own header on the real Java-`null`-argument gap).
 extern class AnnotationVisitor2 = "org.objectweb.asm.AnnotationVisitor" {
     fn visit(&mut self, name: String, value: JObject4);
@@ -201,9 +201,16 @@ extern class MethodVisitor2 = "org.objectweb.asm.MethodVisitor" {
     // call site, never a source-level knob.
     fn visitAnnotation(&mut self, descriptor: String, visible: Bool) -> AnnotationVisitor2;
 }
+extern class FieldVisitor2 = "org.objectweb.asm.FieldVisitor" {
+    fn visitEnd(&mut self);
+}
 extern class ClassWriter2 = "org.objectweb.asm.ClassWriter" {
     fn new(flags: Int) -> Self;
     fn visit(&mut self, version: Int, access: Int, name: String, signature: String, superName: String, interfaces: [String]);
+    // The optional arguments ASM wants as a real Java `null` (`signature`, a field's constant `value`, `visitSource`'s debug text) are passed as `null as String` / `null as JObject4`.
+    fn visitField(&mut self, access: Int, name: String, descriptor: String, signature: String, value: JObject4) -> FieldVisitor2;
+    fn visitSource(&mut self, source: String, debug: String);
+    fn toByteArray(&self) -> [Byte];
     fn visitMethod(&mut self, access: Int, name: String, descriptor: String, signature: String, exceptions: [String]) -> MethodVisitor2;
     fn visitEnd(&mut self);
     // `@"binary.Name"(...)` on a top-level `struct` -- see `Ast.hc`'s own `Annotation` header.
@@ -212,29 +219,65 @@ extern class ClassWriter2 = "org.objectweb.asm.ClassWriter" {
     // no source-level knob to ask for less.
     fn visitAnnotation(&mut self, descriptor: String, visible: Bool) -> AnnotationVisitor2;
 }
-extern class CodegenShim = "hc.selfhost.codegen.CodegenShim" {
-    fn writeClass(cw: ClassWriter2, path: String);
-    // See CodegenShim.java's own comment: HC's `null` literal can't be passed as a bare call
-    // argument (only against an already-known nullable expected type), so building a non-static
-    // field's `visitField` call (whose last param must be a real Java `null`) stays on the Java
-    // side entirely.
-    fn visitInstanceField(cw: &mut ClassWriter2, access: Int, name: String, descriptor: String);
-    fn visitClassHeader(cw: &mut ClassWriter2, version: Int, access: Int, name: String, superName: String, interfaces: [String]);
-    fn visitMethodNoSig(cw: &mut ClassWriter2, access: Int, name: String, descriptor: String, exceptions: [String]) -> MethodVisitor2;
-    // `ClassWriter.visitSource(source, null)` -- see this file's own header on why the `null`
-    // stays on the Java side. Gives every class this compiler emits a real `.hotc` source file
-    // name in its `SourceFile` attribute (stack traces, and a JVM debugger's own source lookup).
-    fn visitSource(cw: &mut ClassWriter2, source: String);
-    // Same real `null`-`name` gap as `AnnotationVisitor2`'s own header describes -- an unnamed
-    // annotation ARRAY element.
-    fn visitArrayString(av: &mut AnnotationVisitor2, value: String);
-    fn visitArrayEnum(av: &mut AnnotationVisitor2, descriptor: String, value: String);
-    // Same real "needs a genuine Java null" gap, two more instances -- an unnamed array element
-    // that's a class literal or a nested annotation (`@Mixin(value = [Target.class])`, an array
-    // of ONE class literal, is the actual real-world shape `@Mixin`'s own `Class<?>[]` value
-    // param needs). See `Ast.hc`'s own `AnnValue.AnnClass`/`AnnAnnotation` headers.
-    fn visitArrayClass(av: &mut AnnotationVisitor2, internalName: String);
-    fn visitArrayAnnotation(av: &mut AnnotationVisitor2, descriptor: String) -> AnnotationVisitor2;
+// What a small Java class (`CodegenShim`) used to do for this file. It existed because HC could not call `ClassWriter.toByteArray()` (no `Byte` type then) or pass a bare `null` as a call
+// argument (only `null as T` against a known type): both work now, so the same few steps are plain HC here, with the same names turned into snake_case.
+extern class CgFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn mkdirs(&self) -> Bool;
+    fn getParent(&self) -> String;
+}
+extern class CgOut = "java.io.FileOutputStream" {
+    fn new(path: String) -> Self;
+    fn write(&self, data: [Byte]);
+    fn close(&self);
+}
+
+// Writes the finished class to `path`, making the folders of a module-qualified name (`a/b/c/Name.class`) first (a bare file name in the current folder needs none).
+pub fn cg_write_class(cw: ClassWriter2, path: String) {
+    let bytes = cw.toByteArray();
+    let parent = CgFile::new(path).getParent();
+    if parent != null { let made = CgFile::new(parent).mkdirs(); }
+    let out = CgOut::new(path);
+    out.write(bytes);
+    out.close();
+}
+
+// A non-static field with no generic signature and no constant value.
+pub fn cg_visit_instance_field(cw: &mut ClassWriter2, access: Int, name: String, descriptor: String) {
+    let fv = cw.visitField(access, name, descriptor, null as String, null as JObject4);
+    fv.visitEnd();
+}
+
+// `ClassWriter.visit` with no generic signature (an empty one is a malformed Signature attribute that crashes `javap`).
+pub fn cg_visit_class_header(cw: &mut ClassWriter2, version: Int, access: Int, name: String, superName: String, interfaces: [String]) {
+    cw.visit(version, access, name, null as String, superName, interfaces);
+}
+
+pub fn cg_visit_method_no_sig(cw: &mut ClassWriter2, access: Int, name: String, descriptor: String, exceptions: [String]) -> MethodVisitor2 {
+    return cw.visitMethod(access, name, descriptor, null as String, exceptions);
+}
+
+// The `.hotc` file name in the class's `SourceFile` attribute (stack traces, debugger source lookup).
+pub fn cg_visit_source(cw: &mut ClassWriter2, source: String) {
+    cw.visitSource(source, null as String);
+}
+
+// An annotation array element has no name: ASM wants a real `null` for it.
+pub fn cg_visit_array_string(av: &mut AnnotationVisitor2, value: String) {
+    av.visit(null as String, value as JObject4);
+}
+
+pub fn cg_visit_array_enum(av: &mut AnnotationVisitor2, descriptor: String, value: String) {
+    av.visitEnum(null as String, descriptor, value);
+}
+
+// A class-literal element (`@Mixin(value = [Target.class])`).
+pub fn cg_visit_array_class(av: &mut AnnotationVisitor2, internalName: String) {
+    av.visit(null as String, JAsmType::getObjectType(internalName) as JObject4);
+}
+
+pub fn cg_visit_array_annotation(av: &mut AnnotationVisitor2, descriptor: String) -> AnnotationVisitor2 {
+    return av.visitAnnotation(null as String, descriptor);
 }
 
 // Whole-program metadata `gen_fn` needs beyond the one `FnDecl` it's currently emitting --
@@ -1553,8 +1596,13 @@ impl CodeGen {
             self.mv.visitMethodInsn(182, "java/lang/String", "contains", "(Ljava/lang/CharSequence;)Z", false);
             return "Bool";
         } else if method == "indexOf" {
-            if argc != 1 { throw CodegenError::new("'indexOf' takes exactly one argument"); }
+            if argc != 1 && argc != 2 { throw CodegenError::new("'indexOf' takes one argument (the text) or two (the text and where to start)"); }
             self.gen_expr(args.get(0));
+            if argc == 2 {
+                self.gen_expr(args.get(1));
+                self.mv.visitMethodInsn(182, "java/lang/String", "indexOf", "(Ljava/lang/String;I)I", false);
+                return "Int";
+            }
             self.mv.visitMethodInsn(182, "java/lang/String", "indexOf", "(Ljava/lang/String;)I", false);
             return "Int";
         } else if method == "codePointAt" {
@@ -1563,8 +1611,12 @@ impl CodeGen {
             self.mv.visitMethodInsn(182, "java/lang/String", "codePointAt", "(I)I", false);
             return "Int";
         } else if method == "substring" {
-            if argc != 2 { throw CodegenError::new("'substring' takes exactly two arguments"); }
+            if argc != 1 && argc != 2 { throw CodegenError::new("'substring' takes one argument (the start, to the end of the string) or two (the start and the end)"); }
             self.gen_expr(args.get(0));
+            if argc == 1 {
+                self.mv.visitMethodInsn(182, "java/lang/String", "substring", "(I)Ljava/lang/String;", false);
+                return "String";
+            }
             self.gen_expr(args.get(1));
             self.mv.visitMethodInsn(182, "java/lang/String", "substring", "(II)Ljava/lang/String;", false);
             return "String";
@@ -1573,6 +1625,57 @@ impl CodeGen {
             self.gen_expr(args.get(0));
             self.mv.visitMethodInsn(182, "java/lang/String", "split", "(Ljava/lang/String;)[Ljava/lang/String;", false);
             return "[String]";
+        } else if method == "compareTo" {
+            if argc != 1 { throw CodegenError::new("'compareTo' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "compareTo", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "compareToIgnoreCase" {
+            if argc != 1 { throw CodegenError::new("'compareToIgnoreCase' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "compareToIgnoreCase", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "equalsIgnoreCase" {
+            if argc != 1 { throw CodegenError::new("'equalsIgnoreCase' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "equalsIgnoreCase", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "startsWith" {
+            if argc != 1 && argc != 2 { throw CodegenError::new("'startsWith' takes one argument (the prefix) or two (the prefix and the offset to look at)"); }
+            self.gen_expr(args.get(0));
+            if argc == 2 {
+                self.gen_expr(args.get(1));
+                self.mv.visitMethodInsn(182, "java/lang/String", "startsWith", "(Ljava/lang/String;I)Z", false);
+                return "Bool";
+            }
+            self.mv.visitMethodInsn(182, "java/lang/String", "startsWith", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "endsWith" {
+            if argc != 1 { throw CodegenError::new("'endsWith' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "endsWith", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "lastIndexOf" {
+            if argc != 1 && argc != 2 { throw CodegenError::new("'lastIndexOf' takes one argument (the text) or two (the text and where to start searching backwards)"); }
+            self.gen_expr(args.get(0));
+            if argc == 2 {
+                self.gen_expr(args.get(1));
+                self.mv.visitMethodInsn(182, "java/lang/String", "lastIndexOf", "(Ljava/lang/String;I)I", false);
+                return "Int";
+            }
+            self.mv.visitMethodInsn(182, "java/lang/String", "lastIndexOf", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "repeat" {
+            if argc != 1 { throw CodegenError::new("'repeat' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "repeat", "(I)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "replace" {
+            if argc != 2 { throw CodegenError::new("'replace' takes exactly two arguments"); }
+            self.gen_expr(args.get(0));
+            self.gen_expr(args.get(1));
+            self.mv.visitMethodInsn(182, "java/lang/String", "replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", false);
+            return "String";
         } else if method == "isEmpty" {
             if argc != 0 { throw CodegenError::new("'isEmpty' takes no arguments"); }
             self.mv.visitMethodInsn(182, "java/lang/String", "isEmpty", "()Z", false);
@@ -2103,11 +2206,11 @@ impl CodeGen {
 
         // === Build and write the synthesized class ===
         var cw = ClassWriter2::new(2); // COMPUTE_FRAMES
-        CodegenShim::visitClassHeader(&mut cw, classfile_major_for_target(self.target), 33, synth_name, "java/lang/Object", [iface_binary; 1]); // ACC_PUBLIC | ACC_SUPER, implements iface_binary
-        CodegenShim::visitSource(&mut cw, self.fn_identity + ".hotc");
+        cg_visit_class_header(&mut cw, classfile_major_for_target(self.target), 33, synth_name, "java/lang/Object", [iface_binary; 1]); // ACC_PUBLIC | ACC_SUPER, implements iface_binary
+        cg_visit_source(&mut cw, self.fn_identity + ".hotc");
         var cfi = 0;
         while cfi < captures.length() {
-            CodegenShim::visitInstanceField(&mut cw, 1, "cap$" + captures.get(cfi), self.resolve_descriptor(capture_types.get(cfi))); // ACC_PUBLIC
+            cg_visit_instance_field(&mut cw, 1, "cap$" + captures.get(cfi), self.resolve_descriptor(capture_types.get(cfi))); // ACC_PUBLIC
             cfi = cfi + 1;
         }
         // Constructor: one param per capture, positionally, stored into the matching `cap$` field.
@@ -2118,7 +2221,7 @@ impl CodeGen {
             cdi = cdi + 1;
         }
         ctor_desc = ctor_desc + ")V";
-        let ctor = CodegenShim::visitMethodNoSig(&mut cw, 1, "<init>", ctor_desc, ["x"; 0]); // ACC_PUBLIC
+        let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", ctor_desc, ["x"; 0]); // ACC_PUBLIC
         ctor.visitCode();
         ctor.visitVarInsn(25, 0); // ALOAD 0
         ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); // INVOKESPECIAL
@@ -2147,19 +2250,19 @@ impl CodeGen {
         var mdi = 0;
         while mdi < m_param_types.length() {
             let pty_desc = m_param_types.get(mdi);
-            if is_extern_iface_lambda && pty_desc == "Bool" {
+            if pty_desc == "Bool" {
                 mdesc = mdesc + "Z";
             } else {
                 mdesc = mdesc + self.resolve_descriptor(pty_desc);
             }
             mdi = mdi + 1;
         }
-        if is_extern_iface_lambda && m_ret == "Bool" {
+        if m_ret == "Bool" {
             mdesc = mdesc + ")Z";
         } else {
             mdesc = mdesc + ")" + self.resolve_descriptor(m_ret);
         }
-        let mmv = CodegenShim::visitMethodNoSig(&mut cw, 1, m_name, mdesc, ["x"; 0]); // ACC_PUBLIC
+        let mmv = cg_visit_method_no_sig(&mut cw, 1, m_name, mdesc, ["x"; 0]); // ACC_PUBLIC
         var lgen = self.clone_codegen_for_lambda(mmv, m_ret, self.fn_identity + "$Lambda" + arity_str_cg(self.lambda_counter));
         lgen.alloc_slot("self", synth_name);
         lgen.var_types.register("self", synth_name);
@@ -2224,7 +2327,7 @@ impl CodeGen {
         lgen.mv.visitEnd();
 
         cw.visitEnd();
-        CodegenShim::writeClass(cw, synth_name + ".class");
+        cg_write_class(cw, synth_name + ".class");
 
         // === Back at the CURRENT call site: construct the instance ===
         self.mv.visitTypeInsn(187, synth_name); // NEW
@@ -2827,12 +2930,13 @@ impl CodeGen {
                 return "Int";
             }
             FieldAccess { obj, field } => {
-                let ot = self.gen_expr(obj);
+                // The checker has already proven a nullable receiver non-null by now (a guard clause, `x != null && ...`, a loop condition, ...): the member is looked up on its real type
+                let ot = non_null_type_cg(self.gen_expr(obj));
                 return self.finish_field_access(ot, field);
             }
             MethodCall { recv, method, args } => {
                 if ufcs_has(e) { return self.gen_expr(&ufcs_lookup(e)); }
-                let rt = self.gen_expr(recv);
+                let rt = non_null_type_cg(self.gen_expr(recv));
                 return self.finish_method_call(rt, method, args);
             }
             Assign { name, value } => {
@@ -2874,7 +2978,7 @@ impl CodeGen {
                 return ty;
             }
             FieldAssign { obj, field, value } => {
-                return self.finish_field_assign(self.gen_expr(obj), field, value);
+                return self.finish_field_assign(non_null_type_cg(self.gen_expr(obj)), field, value);
             }
             StructLit { name, field_names, field_values, generic_base } => {
                 // Enum variant construction (`VariantName { ... }`) takes a different bytecode
@@ -3613,6 +3717,25 @@ impl CodeGen {
     // different type, corrupting everything downstream (wrong slot width, wrong arithmetic opcode
     // choice, etc).
     fn gen_cast(&mut self, expr: &Expr, target_type: String) -> String {
+        // `[] as [T]`: an empty array whose element type is the cast's own (a bare `[]` has nothing to learn it from)
+        if is_array_type_name_cg(target_type) {
+            var is_empty_literal = false;
+            match expr {
+                ArrayLit { elements } => { if elements.length() == 0 { is_empty_literal = true; } }
+                _ => {}
+            }
+            if is_empty_literal {
+                let cast_elem_ty = array_elem_type_name_cg(target_type);
+                self.mv.visitIntInsn(17, 0); // SIPUSH 0
+                let cast_atype = newarray_atype_cg(cast_elem_ty);
+                if cast_atype >= 0 {
+                    self.mv.visitIntInsn(188, cast_atype); // NEWARRAY
+                } else {
+                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(cast_elem_ty)); // ANEWARRAY
+                }
+                return target_type;
+            }
+        }
         let inner_ty = self.gen_expr(expr);
         if inner_ty == target_type { return target_type; }
         if inner_ty == "Int" && target_type == "Long" { self.mv.visitInsn(133); return "Long"; } // I2L
@@ -5608,12 +5731,23 @@ pub fn gen_fn(cw: &mut ClassWriter2, owner: String, name: String, param_names: V
     // not (same distinction `compile_program`'s own comments make elsewhere in this file).
     var desc = "(";
     var di = 0;
+    // a `Bool` is a real JVM `boolean` (`Z`) at a function's boundary, like a method's (see `fn_descriptor_m`)
     while di < param_type_names.length() {
-        desc = desc + descriptor_of_type(param_type_names.get(di), &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+        if param_type_names.get(di) == "Bool" {
+            desc = desc + "Z";
+        } else {
+            desc = desc + descriptor_of_type(param_type_names.get(di), &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+        }
         di = di + 1;
     }
-    desc = desc + ")" + descriptor_of_type(ret_type_name, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
-    var mv0 = CodegenShim::visitMethodNoSig(&mut cw, access, name, desc, ["x"; 0]); // caller-supplied: ACC_STATIC always, ACC_PUBLIC only when actually `pub` (see call sites)
+    if ret_type_name == "Bool" {
+        desc = desc + ")Z";
+    } else {
+        desc = desc + ")" + descriptor_of_type(ret_type_name, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+    }
+    var fn_flags = access;
+    if annotation_is_varargs(&annotation) { fn_flags = access + 128; } // ACC_VARARGS, see `gen_method`
+    var mv0 = cg_visit_method_no_sig(&mut cw, fn_flags, name, desc, ["x"; 0]); // caller-supplied: ACC_STATIC always, ACC_PUBLIC only when actually `pub` (see call sites)
     if let Some { value: ann0 } = annotation {
         emit_method_annotation(&mut mv0, ann0, classpath);
     }
@@ -5649,7 +5783,7 @@ pub fn gen_fn(cw: &mut ClassWriter2, owner: String, name: String, param_names: V
 // needed -- this just reuses it inside a real (if trivial) method body, same as `<init>` reuses
 // ordinary field-assignment codegen for a struct's own constructor.
 pub fn gen_static_init(cw: &mut ClassWriter2, owner: String, statics: &Vec<StaticDecl>, info: ProgramInfo) {
-    let mv0 = CodegenShim::visitMethodNoSig(&mut cw, 8, "<clinit>", "()V", ["x"; 0]); // ACC_STATIC
+    let mv0 = cg_visit_method_no_sig(&mut cw, 8, "<clinit>", "()V", ["x"; 0]); // ACC_STATIC
     var gen = build_codegen(mv0, owner, "Unit", info, "clinit");
     gen.mv.visitCode();
     // `$stdin` -- a real static `BufferedReader` field (`compile_program`'s own class-header
@@ -5713,32 +5847,31 @@ pub fn gen_static_init(cw: &mut ClassWriter2, owner: String, statics: &Vec<Stati
 // says so) instead of the ordinary "I" in exactly that case, leaving every other method (ordinary
 // HC-internal calls, including non-override methods some other author adds to an extends-struct)
 // completely unaffected.
+// Whether the annotation on a method is `@"java.lang.SafeVarargs"`, the marker for a Java varargs method.
+pub fn annotation_is_varargs(annotation: &Option<Annotation>) -> Bool {
+    match annotation {
+        Some { value: a } => { return a.binary_name == "java.lang.SafeVarargs"; }
+        None => { return false; }
+    }
+}
+
 pub fn gen_method(cw: &mut ClassWriter2, binary_name: String, struct_name: String, name: String, param_names: Vec<String>, param_type_names: Vec<String>, ret_type_name: String, body: Vec<Stmt>, info: ProgramInfo, annotation: Option<Annotation>, classpath: &Vec<String>, real_override: Option<ReflectedMethod>) {
     var desc = "(";
     var di = 0;
     while di < param_type_names.length() {
         let pty0 = param_type_names.get(di);
         var pdesc0 = descriptor_of_type(pty0, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
-        if pty0 == "Bool" {
-            match &real_override {
-                Some { value: rov } => {
-                    if di < rov.param_keys.length() && rov.param_keys.get(di) == "Z" { pdesc0 = "Z"; }
-                }
-                None => {}
-            }
-        }
+        if pty0 == "Bool" { pdesc0 = "Z"; }
         desc = desc + pdesc0;
         di = di + 1;
     }
     var rdesc0 = descriptor_of_type(ret_type_name, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
-    if ret_type_name == "Bool" {
-        match &real_override {
-            Some { value: rov2 } => { if rov2.ret_key == "Z" { rdesc0 = "Z"; } }
-            None => {}
-        }
-    }
+    if ret_type_name == "Bool" { rdesc0 = "Z"; }
     desc = desc + ")" + rdesc0;
-    var mv0 = CodegenShim::visitMethodNoSig(&mut cw, 1, name, desc, ["x"; 0]); // ACC_PUBLIC
+    // `@"java.lang.SafeVarargs"` on a method marks it as a Java varargs method (`ACC_VARARGS`): its last parameter, an array, is what a Java or Kotlin caller writes as `a, b, c`.
+    var method_flags = 1; // ACC_PUBLIC
+    if annotation_is_varargs(&annotation) { method_flags = 129; }
+    var mv0 = cg_visit_method_no_sig(&mut cw, method_flags, name, desc, ["x"; 0]);
     // Closes the exact gap `Ast.hc`'s own `Program.method_annotation_names` header describes: a
     // real Fabric/Forge Mixin's own `@Inject` has to sit on an INSTANCE method of the
     // `@Mixin`-annotated struct, which a top-level `fn`'s own annotation support (`gen_fn`'s
@@ -5996,7 +6129,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
             // descriptor, a genuine `VerifyError: Method expects a return value`.
             let g_ret = opt_string_or(g.ret_type, "Unit");
             fn_names.push(g.name);
-            fn_descs_list.push(fn_descriptor(param_type_names_of(g2.params), g_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+            fn_descs_list.push(fn_descriptor_m(param_type_names_of(g2.params), g_ret, &alias_names, &alias_binaries, &module_names, &module_values));
             fn_rettys_list.push(g_ret);
             fn_param_types_list.push(param_type_names_of(g3.params));
             fn_param_names_list.push(param_names_of(g4.params));
@@ -6013,7 +6146,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
         let mono_params = monomorphized_fn_params_cg(&fns, fmono_name);
         let mono_ret = monomorphized_fn_retty_cg(&fns, fmono_name);
         fn_names.push(fmono_name);
-        fn_descs_list.push(fn_descriptor(param_type_names_of(mono_params), mono_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+        fn_descs_list.push(fn_descriptor_m(param_type_names_of(mono_params), mono_ret, &alias_names, &alias_binaries, &module_names, &module_values));
         fn_rettys_list.push(mono_ret);
         fn_param_types_list.push(param_type_names_of(mono_params));
         fn_param_names_list.push(param_names_of(mono_params));
@@ -6135,7 +6268,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
             if !impl_is_generic {
                 let m_ret = opt_string_or(m.ret_type, "Unit");
                 method_keys.push(impl_decl.struct_name + "#" + m.name);
-                method_descs_list.push(fn_descriptor(param_type_names_of(m.params), m_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+                method_descs_list.push(fn_descriptor_m(param_type_names_of(m.params), m_ret, &alias_names, &alias_binaries, &module_names, &module_values));
                 method_rettys_list.push(m_ret);
                 method_param_types_list.push(param_type_names_of(m2.params));
             }
@@ -6151,7 +6284,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
             let sm2 = impl_decl.static_methods.get(smi); // fresh copy -- `.params` is only safe to read once
             let sm_ret = opt_string_or(sm.ret_type, "Unit");
             method_keys.push(impl_decl.struct_name + "#" + sm.name);
-            method_descs_list.push(fn_descriptor(param_type_names_of(sm.params), sm_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+            method_descs_list.push(fn_descriptor_m(param_type_names_of(sm.params), sm_ret, &alias_names, &alias_binaries, &module_names, &module_values));
             method_rettys_list.push(sm_ret);
             method_param_types_list.push(param_type_names_of(sm2.params));
             smi = smi + 1;
@@ -6198,7 +6331,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
             if is_extern_ifd {
                 method_descs_list.push(extern_iface_fn_descriptor(param_type_names_of(im.params), im.ret_type, &alias_names, &alias_binaries, &no_iface_modules, &no_iface_module_vals));
             } else {
-                method_descs_list.push(fn_descriptor(param_type_names_of(im.params), im.ret_type, &alias_names, &alias_binaries, &no_iface_modules, &no_iface_module_vals));
+                method_descs_list.push(fn_descriptor_m(param_type_names_of(im.params), im.ret_type, &alias_names, &alias_binaries, &no_iface_modules, &no_iface_module_vals));
             }
             method_rettys_list.push(im.ret_type);
             method_param_types_list.push(param_type_names_of(im2.params));
@@ -6222,7 +6355,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
         let mono_mparams = monomorphized_method_params_cg(&impls, &structs, &enums, mowner, mmethod);
         let mono_mret = monomorphized_method_retty_cg(&impls, &structs, &enums, mowner, mmethod);
         method_keys.push(mkey);
-        method_descs_list.push(fn_descriptor(param_type_names_of(mono_mparams), mono_mret, &alias_names, &alias_binaries, &module_names, &module_values));
+        method_descs_list.push(fn_descriptor_m(param_type_names_of(mono_mparams), mono_mret, &alias_names, &alias_binaries, &module_names, &module_values));
         method_rettys_list.push(mono_mret);
         method_param_types_list.push(param_type_names_of(mono_mparams));
         mmn = mmn + 1;
@@ -6596,8 +6729,8 @@ pub fn gen_interface(target: Int, name: String, methods: Vec<InterfaceMethod>, p
     // actually marked `pub`.
     var iface_access = 1536; // ACC_INTERFACE | ACC_ABSTRACT
     if str_vec_contains_cg(pub_interface_names, name) { iface_access = 1537; } // + ACC_PUBLIC
-    CodegenShim::visitClassHeader(&mut cw, classfile_major_for_target(target), iface_access, qname, "java/lang/Object", parents_arr);
-    CodegenShim::visitSource(&mut cw, name + ".hotc");
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), iface_access, qname, "java/lang/Object", parents_arr);
+    cg_visit_source(&mut cw, name + ".hotc");
     let empty_aliases = empty_str_vec4();
     let empty_binaries = empty_str_vec4();
     // Interface method signatures can't reference a LOCAL, module-qualified struct/enum this
@@ -6611,15 +6744,23 @@ pub fn gen_interface(target: Int, name: String, methods: Vec<InterfaceMethod>, p
         var desc = "(";
         var di = 0;
         while di < m.params.length() {
-            desc = desc + descriptor_of_type(m.params.get(di).type_name, &empty_aliases, &empty_binaries, &empty_modules, &empty_module_vals);
+            if m.params.get(di).type_name == "Bool" {
+                desc = desc + "Z";
+            } else {
+                desc = desc + descriptor_of_type(m.params.get(di).type_name, &empty_aliases, &empty_binaries, &empty_modules, &empty_module_vals);
+            }
             di = di + 1;
         }
-        desc = desc + ")" + descriptor_of_type(m.ret_type, &empty_aliases, &empty_binaries, &empty_modules, &empty_module_vals);
-        let mv0 = CodegenShim::visitMethodNoSig(&mut cw, 1025, m.name, desc, ["x"; 0]); // ACC_PUBLIC | ACC_ABSTRACT
+        if m.ret_type == "Bool" {
+            desc = desc + ")Z";
+        } else {
+            desc = desc + ")" + descriptor_of_type(m.ret_type, &empty_aliases, &empty_binaries, &empty_modules, &empty_module_vals);
+        }
+        let mv0 = cg_visit_method_no_sig(&mut cw, 1025, m.name, desc, ["x"; 0]); // ACC_PUBLIC | ACC_ABSTRACT
         mv0.visitEnd();
         mi = mi + 1;
     }
-    CodegenShim::writeClass(cw, qname + ".class");
+    cg_write_class(cw, qname + ".class");
 }
 
 // A struct implementing an interface (`impl InterfaceName for StructName { ... }`) needs the real
@@ -6747,11 +6888,11 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
     var pub_base_struct = name;
     if is_mono_name_cg(name) { pub_base_struct = mono_base_cg(name); }
     if str_vec_contains_cg(pub_struct_names, pub_base_struct) { class_access = class_access + 1; } // + ACC_PUBLIC
-    CodegenShim::visitClassHeader(&mut cw, classfile_major_for_target(target), class_access, qname, super_name, struct_interfaces);
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), class_access, qname, super_name, struct_interfaces);
     if let Some { value: ann0 } = annotation {
         emit_class_annotation(&mut cw, ann0, classpath);
     }
-    CodegenShim::visitSource(&mut cw, name + ".hotc");
+    cg_visit_source(&mut cw, name + ".hotc");
     let n = fields.length();
     // A field naming an extern alias needs the real binary name -- see `descriptor_of_type`'s own
     // header.
@@ -6822,7 +6963,7 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
     while fi < n {
         let f = fields.get(fi);
         let ftype = f.type_name;
-        CodegenShim::visitInstanceField(&mut cw, 1, f.name, descriptor_of_type(ftype, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); // ACC_PUBLIC
+        cg_visit_instance_field(&mut cw, 1, f.name, descriptor_of_type(ftype, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); // ACC_PUBLIC
         fi = fi + 1;
     }
 
@@ -6842,7 +6983,7 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
                     let exm2 = exd.methods.get(exmi); // fresh copy -- `.params` is only safe to read once
                     if exm.is_ctor {
                         let exctor_desc = extern_ctor_descriptor(param_type_names_of(exm.params), &alias_names, &alias_binaries);
-                        let exctor = CodegenShim::visitMethodNoSig(&mut cw, 1, "<init>", exctor_desc, ["x"; 0]);
+                        let exctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", exctor_desc, ["x"; 0]);
                         exctor.visitCode();
                         exctor.visitVarInsn(25, 0); // ALOAD 0
                         var exslot = 1;
@@ -6871,7 +7012,7 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
             di = di + 1;
         }
         ctor_desc = ctor_desc + ")V";
-        let ctor = CodegenShim::visitMethodNoSig(&mut cw, 1, "<init>", ctor_desc, ["x"; 0]);
+        let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", ctor_desc, ["x"; 0]);
         ctor.visitCode();
         ctor.visitVarInsn(25, 0); // ALOAD 0
         ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); // INVOKESPECIAL
@@ -6938,7 +7079,7 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
     }
 
     cw.visitEnd();
-    CodegenShim::writeClass(cw, qname + ".class");
+    cg_write_class(cw, qname + ".class");
 }
 
 // One real `.class` file per `EnumDecl` -- a `tag: Int` field (the variant index, declaration
@@ -6967,10 +7108,10 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
     if is_mono_name_cg(name) { pub_base_enum = mono_base_cg(name); }
     var class_access = 32; // ACC_SUPER (package-private unless marked `pub`)
     if str_vec_contains_cg(pub_enum_names, pub_base_enum) { class_access = 33; } // + ACC_PUBLIC
-    CodegenShim::visitClassHeader(&mut cw, classfile_major_for_target(target), class_access, qname, "java/lang/Object", ["x"; 0]);
-    CodegenShim::visitSource(&mut cw, name + ".hotc");
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), class_access, qname, "java/lang/Object", ["x"; 0]);
+    cg_visit_source(&mut cw, name + ".hotc");
 
-    CodegenShim::visitInstanceField(&mut cw, 1, "tag", "I"); // ACC_PUBLIC
+    cg_visit_instance_field(&mut cw, 1, "tag", "I"); // ACC_PUBLIC
 
     // Module-qualified LOCAL struct/enum field types need real support here -- a real bug found
     // self-hosting this very feature: a generic prelude enum monomorphized over a module-qualified
@@ -7067,7 +7208,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
         var fi = 0;
         while fi < v.fields.length() {
             let f = v.fields.get(fi);
-            CodegenShim::visitInstanceField(&mut cw, 1, v.name + "$" + f.name, descriptor_of_type(f.type_name, &enum_alias_names, &enum_alias_binaries, &enum_module_names, &enum_module_values)); // ACC_PUBLIC
+            cg_visit_instance_field(&mut cw, 1, v.name + "$" + f.name, descriptor_of_type(f.type_name, &enum_alias_names, &enum_alias_binaries, &enum_module_names, &enum_module_values)); // ACC_PUBLIC
             fi = fi + 1;
         }
         vi = vi + 1;
@@ -7088,7 +7229,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
     while svi < variants.length() {
         let sv = variants.get(svi);
         if sv.fields.length() == 0 {
-            CodegenShim::visitInstanceField(&mut cw, 25, sv.name, "L" + qname + ";"); // ACC_PUBLIC | ACC_STATIC | ACC_FINAL
+            cg_visit_instance_field(&mut cw, 25, sv.name, "L" + qname + ";"); // ACC_PUBLIC | ACC_STATIC | ACC_FINAL
         }
         svi = svi + 1;
     }
@@ -7099,7 +7240,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
         hsi = hsi + 1;
     }
 
-    let ctor = CodegenShim::visitMethodNoSig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
+    let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
     ctor.visitCode();
     ctor.visitVarInsn(25, 0); // ALOAD 0
     ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); // INVOKESPECIAL
@@ -7112,7 +7253,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
         // convention (plain declaration-order index into `variants`) -- see that fn's own header
         // -- so a singleton constructed HERE compares correctly against a `match`/`==` computed
         // tag anywhere else in the program.
-        let clinit = CodegenShim::visitMethodNoSig(&mut cw, 8, "<clinit>", "()V", ["x"; 0]); // ACC_STATIC
+        let clinit = cg_visit_method_no_sig(&mut cw, 8, "<clinit>", "()V", ["x"; 0]); // ACC_STATIC
         clinit.visitCode();
         var cvi = 0;
         while cvi < variants.length() {
@@ -7141,7 +7282,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
         // mirroring the real `Enum.valueOf`'s own documented failure mode closely enough for
         // real callers (message format is NOT byte-for-byte identical to the JDK's own -- a real,
         // disclosed narrower scope, since no real caller inspects the message text itself).
-        let vof = CodegenShim::visitMethodNoSig(&mut cw, 9, "valueOf", "(Ljava/lang/String;)L" + qname + ";", ["x"; 0]); // ACC_PUBLIC | ACC_STATIC
+        let vof = cg_visit_method_no_sig(&mut cw, 9, "valueOf", "(Ljava/lang/String;)L" + qname + ";", ["x"; 0]); // ACC_PUBLIC | ACC_STATIC
         vof.visitCode();
         var vofi = 0;
         while vofi < variants.length() {
@@ -7171,7 +7312,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
         // the zero-field/singleton ones this whole block otherwise focuses on -- there's no extra
         // cost to making this one fully general, and no reason a fielded variant's own name
         // should be any less real).
-        let nof = CodegenShim::visitMethodNoSig(&mut cw, 1, "name", "()Ljava/lang/String;", ["x"; 0]); // ACC_PUBLIC
+        let nof = cg_visit_method_no_sig(&mut cw, 1, "name", "()Ljava/lang/String;", ["x"; 0]); // ACC_PUBLIC
         nof.visitCode();
         var nofi = 0;
         while nofi < variants.length() {
@@ -7213,7 +7354,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
     }
 
     cw.visitEnd();
-    CodegenShim::writeClass(cw, qname + ".class");
+    cg_write_class(cw, qname + ".class");
 }
 
 pub fn int_descriptor(param_count: Int) -> String {
@@ -7316,23 +7457,23 @@ pub fn emit_ann_value(av: &mut AnnotationVisitor2, name: String, value: AnnValue
     }
 }
 
-// The UNNAMED (array element) shape -- see `CodegenShim.java`'s own header for why this needs its
+// The UNNAMED (array element) shape -- see `cg_visit_array_string`'s own comment for why this needs its
 // own real Java-`null`-`name` path (`visitArrayString`/`visitArrayEnum`/`visitArrayClass`/
 // `visitArrayAnnotation`) instead of just calling `emit_ann_value` with an empty string. Nested
 // arrays aren't part of the documented grammar (an array of scalar/enum/class/annotation values
 // only, never an array of arrays) -- `AnnArray` here is a real error, not a silently-dropped case.
 pub fn emit_ann_array_elem(av: &mut AnnotationVisitor2, value: AnnValue) {
     match value {
-        AnnStr { value: v } => { CodegenShim::visitArrayString(av, v); }
+        AnnStr { value: v } => { cg_visit_array_string(av, v); }
         AnnEnumConst { binary_name, const_name } => {
-            CodegenShim::visitArrayEnum(av, "L" + dot_to_slash_cg(binary_name) + ";", const_name);
+            cg_visit_array_enum(av, "L" + dot_to_slash_cg(binary_name) + ";", const_name);
         }
         AnnClass { binary_name } => {
-            CodegenShim::visitArrayClass(av, dot_to_slash_cg(binary_name));
+            cg_visit_array_class(av, dot_to_slash_cg(binary_name));
         }
         AnnAnnotation { ann } => {
             let ndesc2 = "L" + dot_to_slash_cg(ann.binary_name) + ";";
-            var nav2 = CodegenShim::visitArrayAnnotation(av, ndesc2);
+            var nav2 = cg_visit_array_annotation(av, ndesc2);
             emit_annotation_args(&mut nav2, ann);
             nav2.visitEnd();
         }
@@ -8106,6 +8247,12 @@ pub fn monomorphized_methods_for_struct_cg(impls: &Vec<ImplDecl>, structs: &Vec<
 // name is `module_names`/`module_values`-qualified instead, see `CodeGen.qualify`'s own header --
 // the SAME lookup, just plumbed here as parallel arrays since this is a free function with no
 // `CodeGen` receiver to hang a `Registry` off of).
+// A receiver's type with its `?` dropped: the checker only lets a member be used on a nullable value once it has proven it is not null.
+pub fn non_null_type_cg(t: String) -> String {
+    if is_nullable_type_name_cg(t) { return strip_nullable_cg(t); }
+    return t;
+}
+
 pub fn descriptor_of_type(name0: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
     // See `resolve_descriptor`'s own identical header, right above -- same reasoning, duplicated
     // here since this is the free-function twin with no `CodeGen` receiver to share it through.
@@ -8529,6 +8676,26 @@ pub fn is_generic_enum_mono(enums: &Vec<EnumDecl>, mono_name: String) -> Bool {
     return false;
 }
 
+// `fn_descriptor` for a METHOD of a struct or an interface, or a top-level or static function: a `Bool` is a real JVM `boolean` (`Z`) in its descriptor, so Java (a Gradle
+// build script assigning `true` to a property, a Forge event handler, reflection on a `pub fn`) sees the signature it expects. Fields and constructors keep `I`; every place that
+// builds the descriptor of a callable (the declaration in `gen_method` or `gen_fn`, an interface's own, a lambda's, and the tables the call sites read) has to agree, so they all
+// use this.
+pub fn fn_descriptor_m(param_type_names: Vec<String>, ret_type_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
+    var d = "(";
+    var i = 0;
+    while i < param_type_names.length() {
+        let pn = param_type_names.get(i);
+        if pn == "Bool" {
+            d = d + "Z";
+        } else {
+            d = d + descriptor_of_type(pn, &alias_names, &alias_binaries, &module_names, &module_values);
+        }
+        i = i + 1;
+    }
+    if ret_type_name == "Bool" { return d + ")Z"; }
+    return d + ")" + descriptor_of_type(ret_type_name, &alias_names, &alias_binaries, &module_names, &module_values);
+}
+
 pub fn fn_descriptor(param_type_names: Vec<String>, ret_type_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
     var d = "(";
     var i = 0;
@@ -8569,10 +8736,10 @@ pub fn extern_iface_fn_descriptor(param_type_names: Vec<String>, ret_type_name: 
 // its correctness independently verifiable with a real `java` invocation, not just "it compiled."
 pub fn emit_and_write(fn_name: String, param_names: Vec<String>, body: Vec<Stmt>, class_name: String, binary_name: String, test_arg: Int, out_path: String) {
     var cw = ClassWriter2::new(2); // COMPUTE_FRAMES (implies COMPUTE_MAXS; real ASM value is 2, not 4)
-    CodegenShim::visitClassHeader(&mut cw, 61, 33, binary_name, "java/lang/Object", ["x"; 0]); // V17, ACC_PUBLIC | ACC_SUPER
-    CodegenShim::visitSource(&mut cw, binary_name + ".hotc");
+    cg_visit_class_header(&mut cw, 61, 33, binary_name, "java/lang/Object", ["x"; 0]); // V17, ACC_PUBLIC | ACC_SUPER
+    cg_visit_source(&mut cw, binary_name + ".hotc");
 
-    let ctor = CodegenShim::visitMethodNoSig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
+    let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
     ctor.visitCode();
     ctor.visitVarInsn(25, 0); // ALOAD 0
     ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); // INVOKESPECIAL
@@ -8589,7 +8756,7 @@ pub fn emit_and_write(fn_name: String, param_names: Vec<String>, body: Vec<Stmt>
     let no_classpath = empty_str_vec4();
     gen_fn(&mut cw, binary_name, fn_name, param_names, int_types, "Int", body, info, none_annotation2(), 9, &no_classpath); // ACC_PUBLIC | ACC_STATIC -- synthetic probe entry, always public; annotation is always None here so classpath is never actually consulted
 
-    let main_mv = CodegenShim::visitMethodNoSig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
+    let main_mv = cg_visit_method_no_sig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
     main_mv.visitCode();
     main_mv.visitFieldInsn(178, "java/lang/System", "out", "Ljava/io/PrintStream;"); // GETSTATIC
     main_mv.visitIntInsn(17, test_arg); // SIPUSH test_arg
@@ -8600,7 +8767,7 @@ pub fn emit_and_write(fn_name: String, param_names: Vec<String>, body: Vec<Stmt>
     main_mv.visitEnd();
 
     cw.visitEnd();
-    CodegenShim::writeClass(cw, out_path);
+    cg_write_class(cw, out_path);
 }
 
 // === Whole-program compilation: check every fn (forward signatures registered first, so calls
@@ -10170,6 +10337,17 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     while kt < components.length() { known_types.push(components.get(kt).name); kt = kt + 1; }
     kt = 0;
     while kt < resources.length() { known_types.push(resources.get(kt).name); kt = kt + 1; }
+    // the Java interface behind each `extern interface`, for the `&dyn Iface` parameters of extern methods
+    var ib = 0;
+    while ib < interfaces.length() {
+        let ibd = interfaces.get(ib);
+        let ib_name = ibd.name;
+        match ibd.extern_binary_name {
+            Some { value: ib_bin } => { checker.iface_bins.register(ib_name, ib_bin); }
+            None => {}
+        }
+        ib = ib + 1;
+    }
     var xi1 = 0;
     while xi1 < xn {
         let xd2 = externs.get(xi1);
@@ -10806,10 +10984,10 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     }
 
     var cw = ClassWriter2::new(2); // COMPUTE_FRAMES (implies COMPUTE_MAXS; real ASM value is 2, not 4)
-    CodegenShim::visitClassHeader(&mut cw, classfile_major_for_target(target), 33, binary_name, "java/lang/Object", ["x"; 0]); // ACC_PUBLIC | ACC_SUPER
-    CodegenShim::visitSource(&mut cw, binary_name + ".hotc");
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), 33, binary_name, "java/lang/Object", ["x"; 0]); // ACC_PUBLIC | ACC_SUPER
+    cg_visit_source(&mut cw, binary_name + ".hotc");
 
-    let ctor = CodegenShim::visitMethodNoSig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
+    let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
     ctor.visitCode();
     ctor.visitVarInsn(25, 0); // ALOAD 0
     ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); // INVOKESPECIAL
@@ -10884,7 +11062,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         // static field always `ACC_PUBLIC` regardless).
         var static_access = 8; // ACC_STATIC
         if str_vec_contains_cg(&pub_static_names, sd3.name) { static_access = 9; } // + ACC_PUBLIC
-        CodegenShim::visitInstanceField(&mut cw, static_access, sd3.name, descriptor_of_type(sd3.type_name, &static_alias_names, &static_alias_binaries, &static_module_names, &static_module_values));
+        cg_visit_instance_field(&mut cw, static_access, sd3.name, descriptor_of_type(sd3.type_name, &static_alias_names, &static_alias_binaries, &static_module_names, &static_module_values));
         sti = sti + 1;
     }
     // `$stdin` -- backs the `read_line` intrinsic (see `gen_expr`'s own `Call` codegen header),
@@ -10894,7 +11072,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     // UNCONDITIONALLY too (not gated on `statics.length() > 0` like before this feature) since
     // it's the only place that initializes this field -- a program with no `pub static`s of its
     // own but a real `read_line()` call still needs a `<clinit>` to run.
-    CodegenShim::visitInstanceField(&mut cw, 8, "$stdin", "Ljava/io/BufferedReader;"); // ACC_STATIC
+    cg_visit_instance_field(&mut cw, 8, "$stdin", "Ljava/io/BufferedReader;"); // ACC_STATIC
     let clinit_info = build_program_info_cached(target, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, default_package);
     gen_static_init(&mut cw, binary_name, &statics, clinit_info);
 
@@ -10975,7 +11153,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     // this session -- `Driver.hotc`'s own header used to disclose "this subset's own `main` can't
     // take argv yet."
     if !has_argv_main {
-        let main_mv = CodegenShim::visitMethodNoSig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
+        let main_mv = cg_visit_method_no_sig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
         main_mv.visitCode();
         if has_real_main {
             if main_ret == "Unit" {
@@ -11005,7 +11183,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     }
 
     cw.visitEnd();
-    CodegenShim::writeClass(cw, out_path);
+    cg_write_class(cw, out_path);
     return checker.errors;
 }
 

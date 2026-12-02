@@ -1,0 +1,57 @@
+use vec;
+use vecops;
+
+// What Java sees of a struct's methods: a Bool is a real `boolean`, and a method marked @"java.lang.SafeVarargs" is a varargs method (`a, b, c` from Java or Kotlin).
+extern class JClassX = "java.lang.Class" {
+    static fn forName(name: String) -> JClassX;
+    fn getDeclaredMethods(&self) -> [JMethodX];
+}
+extern class JMethodX = "java.lang.reflect.Method" {
+    fn getName(&self) -> String;
+    fn toString(&self) -> String;
+    fn isVarArgs(&self) -> Bool;
+}
+
+pub struct Switch {
+    on: Bool,
+}
+impl Switch {
+    fn setOn(&mut self, value: Bool) { self.on = value; }
+    fn isOn(&self) -> Bool { return self.on; }
+    fn flipped(&self, other: Bool) -> Bool { return self.on != other; }
+    @"java.lang.SafeVarargs"
+    fn total(&self, parts: [Int]) -> Int {
+        var sum = 0;
+        var i = 0;
+        while i < parts.length { sum = sum + parts[i]; i = i + 1; }
+        return sum;
+    }
+}
+
+fn main() {
+    var s = Switch { on: false };
+    s.setOn(true);
+    print("isOn: {s.isOn()}");
+    print("flipped: {s.flipped(false)} {s.flipped(true)}");
+    print("total: {s.total([1, 2, 3])}");
+    // reflection lists methods in no particular order: sort what is printed
+    let methods = JClassX::forName("Switch").getDeclaredMethods();
+    var lines = vec_of("");
+    lines.clear();
+    var i = 0;
+    while i < methods.length {
+        let m = methods[i];
+        let n = m.getName();
+        if n == "setOn" || n == "isOn" || n == "flipped" || n == "total" {
+            var text = m.toString();
+            lines.push("java sees: {text} varargs={m.isVarArgs()}");
+        }
+        i = i + 1;
+    }
+    let sorted = vec_sort_strings(lines);
+    var k = 0;
+    while k < sorted.length() {
+        print(sorted.get(k));
+        k = k + 1;
+    }
+}

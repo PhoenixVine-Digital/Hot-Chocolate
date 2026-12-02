@@ -5,11 +5,9 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
-import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiWhiteSpace
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.tree.TokenSet
 import com.intellij.refactoring.move.MoveCallback
@@ -94,12 +92,7 @@ fun moveTopLevelDeclaration(project: Project, decl: PsiElement, destFile: PsiFil
 
     com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, "Move Declaration", null, {
         val destText = destDocument.text
-        val separator = when {
-            destText.isEmpty() -> ""
-            destText.endsWith("\n\n") -> ""
-            destText.endsWith("\n") -> "\n"
-            else -> "\n\n"
-        }
+        val separator = HcMove.separator(destText)
         destDocument.insertString(destText.length, separator + movedText)
         pdm.commitDocument(destDocument)
 
@@ -111,66 +104,16 @@ fun moveTopLevelDeclaration(project: Project, decl: PsiElement, destFile: PsiFil
     })
 }
 
-// A leading `@annotation`, `pub`/`open` modifier keyword, and doc comment are all parsed as bare
-// SIBLINGS of the declaration itself, not its children (see `HCPsiParser.topLevelItem`'s own
-// header: `leadingAnnotations`/`pub`/`open` are consumed at file level BEFORE the declaration's
-// own node even starts) -- so `decl.textRange` alone would silently leave `pub`/`@annotation`
-// behind, corrupting the source file (a dangling modifier applied to whatever declaration happens
-// to follow next, or a lone modifier with nothing after it if this was the last declaration).
-private fun isTrivia(sib: PsiElement): Boolean =
-    sib is PsiComment || sib.node?.elementType == HCElementTypes.ANNOTATION ||
-        sib.node?.elementType == HCTokenTypes.DOC_COMMENT ||
-        (sib.node?.elementType == HCTokenTypes.KEYWORD && (sib.text == "pub" || sib.text == "open"))
-
-// `contentRange` is exactly what gets PASTED into the destination file: the declaration's own
-// modifiers/doc-comment through its own closing token, and nothing else -- deliberately never
-// includes the blank-line separator on either side, so the destination never inherits stray
-// blank lines regardless of where the declaration sat in its source file.
+// What to copy and what to cut is worked out in Hot Chocolate (`MoveDeclaration.hotc`): a leading `@annotation`, `pub`/`open` keyword and doc comment are
+// siblings of the declaration in the tree, not children, so its own range alone would leave them behind.
 //
-// `cutRange` is what gets REMOVED from the SOURCE file, which is a strictly larger range: which
-// side of the declaration absorbs the blank-line separator depends on whether anything follows
-// it. With a following top-level item, the gap AFTER the declaration is removed too (so the
-// remaining file reads as if the declaration was never there, with no leading blank line left
-// before what used to be its neighbor); as the LAST item, there's no "after" to glue to, so the
-// gap BEFORE it is removed instead (walking back through whitespace/trivia, past the blank line
-// this time) to avoid leaving a dangling trailing blank line at EOF.
+// `contentRange` is exactly what gets PASTED into the destination file (the modifiers and doc comment through the declaration's closing token, never the blank-line
+// separator); `cutRange` is what gets REMOVED from the source, which also absorbs the blank-line gap on one side.
 private data class DeclSpan(val cutRange: TextRange, val contentRange: TextRange)
 
 private fun declSpan(decl: PsiElement): DeclSpan {
-    val hasFollowingSibling = generateSequence(decl.nextSibling) { it.nextSibling }.any { it !is PsiWhiteSpace }
-
-    var modifiersStart = decl.textRange.startOffset
-    var sib = decl.prevSibling
-    while (sib != null) {
-        when {
-            sib is PsiWhiteSpace -> {
-                if (sib.text.count { it == '\n' } >= 2) break
-                sib = sib.prevSibling
-            }
-            isTrivia(sib) -> {
-                modifiersStart = sib.textRange.startOffset
-                sib = sib.prevSibling
-            }
-            else -> { sib = null }
-        }
-    }
-
-    val cutStart = if (hasFollowingSibling) {
-        modifiersStart
-    } else {
-        var s = modifiersStart
-        var cur = decl.prevSibling
-        while (cur != null && (cur is PsiWhiteSpace || isTrivia(cur))) {
-            s = cur.textRange.startOffset
-            cur = cur.prevSibling
-        }
-        s
-    }
-
-    val next = decl.nextSibling
-    val cutEnd = if (hasFollowingSibling && next is PsiWhiteSpace) next.textRange.endOffset else decl.textRange.endOffset
-
-    return DeclSpan(TextRange(cutStart, cutEnd), TextRange(modifiersStart, decl.textRange.endOffset))
+    val (cutStart, cutEnd, contentStart, contentEnd) = HcMove.declSpan(decl)
+    return DeclSpan(TextRange(cutStart, cutEnd), TextRange(contentStart, contentEnd))
 }
 
 private fun chooseDestinationFile(project: Project, sourceFile: PsiFile): PsiFile? {
