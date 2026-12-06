@@ -1,5 +1,5 @@
-// `use cli;`, `use log;` and `use hash;` checked with `use testing;`. A good run prints one line: "tools: N passed, 0 failed"
-// (plus the two log lines the example's own logger writes to the console: an INFO and a WARN).
+
+
 use cli;
 use log;
 use hash;

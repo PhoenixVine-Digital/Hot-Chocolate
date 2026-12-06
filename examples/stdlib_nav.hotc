@@ -1,16 +1,15 @@
-// `use nav;` -- grid pathfinding: A* paths, line of sight, path smoothing and flow fields. Every line should print true.
+
 use nav;
 use vec;
 
 fn main() {
-    // a 10 by 10 grid with a wall down column 5 that leaves a gap at row 8
+    
     var nav = NavGrid::new(0.0f, 0.0f, 1.0f, 10, 10);
-    nav.block_rect(5.0f, 0.0f, 5.5f, 7.5f);                                   // cells (5, 0) to (5, 7)
-    print(nav.is_blocked(5, 3) && !nav.is_blocked(5, 8) && nav.is_blocked(-1, 0) && nav.is_blocked(10, 0));   // true
+    nav.block_rect(5.0f, 0.0f, 5.5f, 7.5f);                                   
+    print(nav.is_blocked(5, 3) && !nav.is_blocked(5, 8) && nav.is_blocked(-1, 0) && nav.is_blocked(10, 0));   
 
-    // a path from the left of the wall to the right goes round through the gap
     let path = nav.find_path(1, 1, 8, 1);
-    print(path.length() > 0 && path.get(0) == nav_id(&nav, 1, 1) && path.get(path.length() - 1) == nav_id(&nav, 8, 1));   // true
+    print(path.length() > 0 && path.get(0) == nav_id(&nav, 1, 1) && path.get(path.length() - 1) == nav_id(&nav, 8, 1));   
     var through_gap = false;
     var touches_wall = false;
     var i = 0;
@@ -20,8 +19,8 @@ fn main() {
         if nav.is_blocked(id % 10, id / 10) { touches_wall = true; }
         i = i + 1;
     }
-    print(through_gap && !touches_wall);                                       // true
-    // no step jumps more than one cell
+    print(through_gap && !touches_wall);                                       
+    
     var steps_ok = true;
     i = 1;
     while i < path.length() {
@@ -32,11 +31,10 @@ fn main() {
         if dc > 1 || dr > 1 { steps_ok = false; }
         i = i + 1;
     }
-    print(steps_ok);                                                           // true
+    print(steps_ok);                                                           
 
-    // smoothing keeps both ends and drops cells; the smoothed path still never crosses the wall
     let smooth = nav.smooth_path(&path);
-    print(smooth.length() >= 2 && smooth.length() < path.length() && smooth.get(0) == path.get(0) && smooth.get(smooth.length() - 1) == path.get(path.length() - 1));   // true
+    print(smooth.length() >= 2 && smooth.length() < path.length() && smooth.get(0) == path.get(0) && smooth.get(smooth.length() - 1) == path.get(path.length() - 1));   
     var s = 1;
     var smooth_ok = true;
     while s < smooth.length() {
@@ -45,33 +43,27 @@ fn main() {
         if !nav.line_of_sight(a % 10, a / 10, b % 10, b / 10) { smooth_ok = false; }
         s = s + 1;
     }
-    print(smooth_ok);                                                          // true
+    print(smooth_ok);                                                          
 
-    // line of sight: blocked straight through the wall, clear above the gap
-    print(!nav.line_of_sight(1, 1, 8, 1) && nav.line_of_sight(1, 9, 8, 9));    // true
+    print(!nav.line_of_sight(1, 1, 8, 1) && nav.line_of_sight(1, 9, 8, 9));    
 
-    // a goal that cannot be reached, a blocked goal, the same cell
     var closed = NavGrid::new(0.0f, 0.0f, 1.0f, 10, 10);
-    closed.block_rect(5.0f, 0.0f, 5.5f, 9.5f);                                // a whole wall
-    print(closed.find_path(1, 1, 8, 1).length() == 0 && nav.find_path(1, 1, 5, 3).length() == 0);   // true
+    closed.block_rect(5.0f, 0.0f, 5.5f, 9.5f);                                
+    print(closed.find_path(1, 1, 8, 1).length() == 0 && nav.find_path(1, 1, 5, 3).length() == 0);   
     let same = nav.find_path(2, 2, 2, 2);
-    print(same.length() == 1 && same.get(0) == nav_id(&nav, 2, 2));            // true
+    print(same.length() == 1 && same.get(0) == nav_id(&nav, 2, 2));            
 
-    // the same path from world points: cell (1, 1) holds (1.5, 1.5)
     let by_xz = nav.find_path_xz(1.5f, 1.5f, 8.5f, 1.5f);
-    print(by_xz.length() == path.length() && nav.center_x(by_xz.get(0)) == 1.5f && nav.center_z(by_xz.get(0)) == 1.5f);   // true
+    print(by_xz.length() == path.length() && nav.center_x(by_xz.get(0)) == 1.5f && nav.center_z(by_xz.get(0)) == 1.5f);   
 
-    // an open grid: a diagonal goes diagonally (4 steps from (0,0) to (4,4) are 5 cells), a straight line is straight
     let open = NavGrid::new(0.0f, 0.0f, 1.0f, 10, 10);
-    print(open.find_path(0, 0, 4, 4).length() == 5 && open.find_path(0, 0, 6, 0).length() == 7);   // true
+    print(open.find_path(0, 0, 4, 4).length() == 5 && open.find_path(0, 0, 6, 0).length() == 7);   
 
-    // a diagonal never cuts a corner: with (1, 0) and (0, 1) blocked, (0, 0) cannot step to (1, 1)
     var corner = NavGrid::new(0.0f, 0.0f, 1.0f, 4, 4);
     corner.set_blocked(1, 0, true);
     corner.set_blocked(0, 1, true);
-    print(corner.find_path(0, 0, 1, 1).length() == 0);                         // true
+    print(corner.find_path(0, 0, 1, 1).length() == 0);                         
 
-    // extra cost steers a path round mud: a row of dear cells across the middle row, with one cheap gap
     var mud = NavGrid::new(0.0f, 0.0f, 1.0f, 7, 5);
     var c = 0;
     while c < 7 {
@@ -85,11 +77,10 @@ fn main() {
         if mp.get(k) % 7 == 5 && mp.get(k) / 7 == 2 { via_gap = true; }
         k = k + 1;
     }
-    print(via_gap);                                                            // true
+    print(via_gap);                                                            
 
-    // a flow field: from every open cell, following flow_next reaches the goal; blocked and cut-off cells say -1
     let field = nav.flow_field(8, 1);
-    print(field.get(nav_id(&nav, 8, 1)) == 0 && field.get(nav_id(&nav, 5, 3)) < 0 && field.get(nav_id(&nav, 1, 1)) > 0);   // true
+    print(field.get(nav_id(&nav, 8, 1)) == 0 && field.get(nav_id(&nav, 5, 3)) < 0 && field.get(nav_id(&nav, 1, 1)) > 0);   
     var cc = 1;
     var cr = 1;
     var guard = 0;
@@ -99,10 +90,9 @@ fn main() {
         cr = nx / 10;
         guard = guard + 1;
     }
-    print(cc == 8 && cr == 1 && guard < 100);                                  // true
-    print(nav.flow_next(&field, 8, 1) == -1 && nav.flow_next(&field, 5, 3) == -1);   // true
+    print(cc == 8 && cr == 1 && guard < 100);                                  
+    print(nav.flow_next(&field, 8, 1) == -1 && nav.flow_next(&field, 5, 3) == -1);   
 
-    // the flow field's cost from the start matches the cost of the A* path (all steps cost 10 or 14, no mud)
     var cost = 0;
     var p = 1;
     while p < path.length() {
@@ -111,5 +101,5 @@ fn main() {
         if dcc != 0 && drr != 0 { cost = cost + 14; } else { cost = cost + 10; }
         p = p + 1;
     }
-    print(cost == field.get(nav_id(&nav, 1, 1)));                              // true
+    print(cost == field.get(nav_id(&nav, 1, 1)));                              
 }

@@ -1,8 +1,5 @@
-// `event Name(..) dynamic;` -- besides the `handle` blocks written in the source, the program can add and remove listeners while it runs:
-//     let id = subscribe_Hit(|target, dmg| { .. });     // a closure; returns a number
-//     unsubscribe_Hit(id);                               // true if there was such a listener
-// `emit_Hit` calls the `handle` blocks first, then the listeners in the order they were added. For a `cancellable` event the closure returns a Bool
-// (true cancels, like a handler's `return true;`). Listeners are closures, so a listener that must keep state keeps it in a `static`.
+
+
 event Hit(target: String, dmg: Int) dynamic;
 event Spawn(name: String) cancellable dynamic;
 
@@ -23,7 +20,7 @@ fn main() {
     emit_Hit("Steve", 4);
     print(unsubscribe_Hit(a));
     emit_Hit("Alex", 6);
-    print(unsubscribe_Hit(a));      // already gone
+    print(unsubscribe_Hit(a));      
     print("total {TOTAL}");
 
     let veto = subscribe_Spawn(|n| { return n == "creeper"; });

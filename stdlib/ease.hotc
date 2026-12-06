@@ -1,13 +1,4 @@
-// Easing curves -- `use ease;`. See stdlib/README.md. No dependencies.
-//
-//     let id = ease_id("out_back");        // a curve by name: "linear", or in_ / out_ / in_out_ plus quad, cubic, quart, sine, expo, circ, back, elastic, bounce
-//     let y = ease(id, 0.3f);              // how far along it LOOKS when it is 0.3 of the way: 0.0 to 1.0 in, a number (a little past 1.0 for some) out
-//     let z = ease_out_bounce(0.7f);       // the common ones also by function
-//
-// A curve takes how far along something is (0.0 at the start, 1.0 at the end) and says how far along it looks: `in_*` starts slow, `out_*` ends slow, `in_out_*` does both.
-// `back` pulls back first / overshoots, `elastic` wobbles, `bounce` hits the end and bounces back. Curves are chosen by name or number so a scene file or a kind's choice
-// field can name one. Every curve is a pure function of its arguments. In/out/in-out of a family are built from the "in" curve, mirrored, so in-out is symmetric (0.5 in the middle).
-// `tween` builds tweens, damping and key tracks on these; the scene module's animator keys can name any of them.
+
 
 extern class __TwMath = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
@@ -22,7 +13,6 @@ pub fn tween_clamp01(t: Float) -> Float {
     return t;
 }
 
-// The "in" curve of family `f` (1 quad, 2 cubic, 3 quart, 4 sine, 5 expo, 6 circ, 7 back, 8 elastic, 9 bounce) at `t` (0.0 to 1.0).
 fn ease_in_family(f: Int, t: Float) -> Float {
     if f == 1 { return t * t; }
     if f == 2 { return t * t * t; }
@@ -59,7 +49,6 @@ fn tween_bounce_out(t: Float) -> Float {
     return n * u * u + 0.984375f;
 }
 
-// The curve numbered `id` at `t` (clamped to 0.0 to 1.0): 0 is linear, then `3 * family + mode` with mode 0 in, 1 out, 2 in-out (see `ease_id`).
 pub fn ease(id: Int, t: Float) -> Float {
     let x = tween_clamp01(t);
     if id <= 0 { return x; }
@@ -75,7 +64,6 @@ fn tween_has_prefix(s: String, prefix: String) -> Bool {
     return s.length() >= prefix.length() && s.substring(0, prefix.length()) == prefix;
 }
 
-// The number of a curve named like "linear", "in_quad", "out_back", "in_out_cubic" (an unknown name is linear, 0).
 pub fn ease_id(name: String) -> Int {
     if name == "linear" { return 0; }
     var mode = 0;

@@ -1,5 +1,5 @@
-// `animgraph` (clips built in code, events, root motion, blend space, additive clips, look-at, state machine) checked with `use testing;`.
-// A good run prints one line: "animgraph: N passed, 0 failed". Needs the graphics libraries on the class path (the same as any `model` program).
+
+
 use animgraph;
 use model;
 use testing;
@@ -8,7 +8,6 @@ use vec;
 fn main() {
     var t = Tests::new("animgraph");
 
-    // a three-bone character: root, spine one up, head one more up
     var m = model_empty();
     let root = anim_add_node(&mut m, "root", 0 - 1, 0.0f, 0.0f, 0.0f);
     let spine = anim_add_node(&mut m, "spine", root, 0.0f, 1.0f, 0.0f);

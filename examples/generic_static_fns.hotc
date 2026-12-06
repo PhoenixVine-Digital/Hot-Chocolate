@@ -1,5 +1,5 @@
-// Static fns on generic structs, with and without explicit type arguments: `Box::wrap(5)`, `Box::<String>::empty_list()`,
-// `Box::<Int>::pair::<String>(1, "two")`.
+
+
 use vec;
 
 struct Box<T> {
@@ -26,11 +26,11 @@ impl Box<T> {
 
 fn main() {
     let b = Box::wrap(5);
-    print(b.get());                                      // 5
+    print(b.get());                                      
     let e = Box::<String>::empty_list();
-    print(e.length());                                   // 0
+    print(e.length());                                   
     let p = Box::<Int>::pair::<String>(1, "two");
-    print(p.get());                                      // two
+    print(p.get());                                      
     let q = Box::pair(1, true);
-    print(q.get());                                      // true
+    print(q.get());                                      
 }

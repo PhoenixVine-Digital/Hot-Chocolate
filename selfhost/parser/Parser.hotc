@@ -1,33 +1,5 @@
 module hc.selfhost.parser;
 
-// The self-hosted parser, phase 1 -- see `Ast.hc`'s own header for the exact grammar subset this
-// covers (expressions with full precedence climbing, a minimal statement layer, one `fn`
-// declaration form). Consumes `Lexer.hc`'s `Vec<Token>` output directly (same directory-mode
-// compile, same flat global namespace -- no extern bridging needed between these two files, the
-// whole point of porting both natively).
-//
-// Real finding from building this file, not just the AST it consumes: `==`/`!=` on two `enum`
-// values used to compile as raw reference identity (`IF_ACMPEQ`), not tag/variant comparison --
-// `some_fn() == SomeVariant` was silently `false` even when `some_fn()` genuinely returned that
-// variant, since they're two separately-constructed objects. Fixed at the compiler level (tag
-// comparison, `CodeGen.genBinary`) rather than worked around here with `match`-based dispatch
-// everywhere `check(kind)` is called below -- this is a foundational operation for ANY parser-
-// shaped code (constantly comparing a just-read token's kind against an expected one), not
-// something worth papering over per call site.
-
-// This parser is one `impl Parser`, kept in several files of this directory so none gets unwieldy:
-//   Parser.hotc            the structs, token lookahead, `expression` and `assignment` (this file)
-//   ParserOperators.hotc   the binary and unary operator levels, casts (`pipe` ... `cast`)
-//   ParserPrimary.hotc     calls, postfix, lambdas, literals, comprehensions, struct literals
-//   ParserDerive.hotc      `parallel for` and the generated impls (`derive`, serializable, rpc, replicated, item registration)
-//   ParserUnits.hotc       `unit`, `typestate` and `state_machine` declarations
-//   ParserMacros.hotc      `macro` declarations and their expansion
-//   ParserStatements.hotc  events, `on`, blocks and statements, `match`, `try`
-//   ParserDecls.hotc       parameters, types, `fn`/`struct`/`impl`/`interface`/`enum`/`extern` declarations
-//   ParserProgram.hotc     `parse_program`, the top-level loop
-//   ParserItems.hotc       `component`, `resource`, `system`, directives, annotations, `static`
-// A new file has to be added to `merge_parser_sources` in Driver.hotc.
-
 extern class JObject3 = "java.lang.Object" {}
 extern class ParseError = "java.lang.RuntimeException" {
     fn new(msg: String) -> Self;
@@ -37,35 +9,24 @@ extern class JString3 = "java.lang.String" {
     static fn valueOf(v: Int) -> String;
 }
 
-// Parser-internal only -- the return shape of `one_field_binding` (HC has no tuples). Not part of
-// the real AST.
 pub struct FieldBinding {
     field: String,
     bind: String,
 }
 
-// Parser-internal only -- the return shape of `unit_decl` (HC has no tuples, and a `unit`
-// declaration synthesizes THREE separate top-level decls at once: the newtype struct itself, its
-// operator-overload `impl` block, and a free constructor fn). Not part of the real AST.
 pub struct UnitDeclResult {
     sd: StructDecl,
     im: ImplDecl,
     ctor_fn: FnDecl,
-    // impl blocks on OTHER units: what a derived unit or a conversion adds to the units it is made from (`Meters` gets `div$Seconds`, ...)
+    
     extra_impls: Vec<ImplDecl>,
 }
 
-// Parser-internal only -- the return shape of `typestate_decl` (a `typestate` block can declare
-// any number of `state`s and `impl`s, not a fixed count like `UnitDeclResult`'s three). Not part
-// of the real AST.
 pub struct TypestateResult {
     structs: Vec<StructDecl>,
     impls: Vec<ImplDecl>,
 }
 
-// Parser-internal only -- the return shape of `state_machine_decl` (a `state Name { ... }` block
-// synthesizes a states enum, an events enum, and a transition fn all at once). Not part of the
-// real AST.
 pub struct StateMachineResult {
     state_enum: EnumDecl,
     event_enum: EnumDecl,
@@ -75,83 +36,30 @@ pub struct StateMachineResult {
 pub struct Parser {
     tokens: Vec<Token>,
     pos: Int,
-    // Set while parsing an `if`/`while` condition -- disambiguates `if n { ... }` (bare Bool
-    // condition followed by the `then` block) from `if n { f: 1 }` (which would otherwise parse
-    // as a struct-literal condition swallowing the real block's own `{`). Same restriction real
-    // languages with this exact ambiguity (Rust, Go) apply; see `primary`'s own use of it.
+
     no_struct_lit: Bool,
-    // Source offsets of every token (the lexer's `starts`/`ends`, parallel to `tokens`). EMPTY for an ordinary build; the
-    // IDE / `check` analysis fills them so the parser can record each expression's source span (see `ast/Spans.hotc`).
+
     tok_starts: Vec<Int>,
     tok_ends: Vec<Int>,
-    // `module a.b.c;`'s own real, dot-joined string (`"a.b.c"`), or `""` for a file with no
-    // `module` declaration at all -- real gap found integrating this compiler into an actual
-    // Java-package-organized project (Phoenix Chronicles): every struct/enum/interface this file
-    // declares gets tagged with THIS value (`Ast.hc`'s own `StructDecl.module_name` etc. header),
-    // so `Codegen.hotc` can emit a REAL, package-qualified JVM class name instead of always
-    // landing in the default package. `module` is still only ever consumed once per file, at the
-    // top -- see `parse_program`'s own header for why a real per-declaration override isn't
-    // needed (nothing in this subset re-parents a struct into a DIFFERENT module mid-file).
+
     current_module: String,
-    // `parallel for x in arr { expr; }` -- see this file's own `parallel_for_stmts` header for
-    // the full design. A unique counter (avoids two `parallel for` sites in the same file
-    // colliding on the SAME local variable names once desugared) and a flag noting whether
-    // `"phoenix"` needs auto-injecting into `Program.uses` (mirroring `Driver.hotc`'s own `ecs`
-    // -> `phoenix` transitive dependency -- a program using `parallel for` needs `PhoenixPool`/
-    // `PhoenixTask` regardless of whether it ALSO wrote `use phoenix;` itself).
+
     parallel_for_counter: Int,
     needs_phoenix: Bool,
-    // `@derive(Eq, Hash)` -- see `derive_impls`'s own header. `Eq`/`Hashable` (the interfaces the
-    // synthesized `impl` blocks target) are only declared in `stdlib/collections.hotc`, so a
-    // program using `@derive` needs `"collections"` auto-injected into `Program.uses` regardless
-    // of whether it ALSO wrote `use collections;` itself -- same transitive-dependency pattern
-    // `needs_phoenix` right above already establishes for `parallel for`.
+
     needs_collections: Bool,
-    // `sequence { ... }` -- see `sequence_stmts`'s own header. `sequence_counter` avoids two
-    // `sequence` sites in the same file colliding on the same synthesized pool/task local names
-    // once desugared (mirrors `parallel_for_counter` exactly); `needs_sequence` auto-injects
-    // `"sequence"` into `Program.uses` (mirrors `needs_phoenix`/`needs_collections`).
+
     sequence_counter: Int,
     needs_sequence: Bool,
-    // `@rpc` / `@replicated` need `use rpc;` (`stdlib/rpc.hotc`) whether or not the program wrote it
+    
     needs_rpc: Bool,
-    // Side channel from `sequence_stmts` back to `block()`'s own `let NAME = sequence { ... };`
-    // recognition -- holds the most recently synthesized `__seq_taskN` local's name so `block()`
-    // can alias it to the user's chosen handle name right after `sequence_stmts` returns, without
-    // changing `sequence_stmts`'s own return type (still just `Vec<Stmt>`, same as `parallel_for_
-    // stmts`). Only meaningful immediately after a `sequence_stmts` call.
+
     last_seq_task_name: String,
-    // `@tunable static NAME: Float = value;` -- see `build_tunable_get_fn`'s own header. Every
-    // tunable's own NAME (declaration order), collected as they're parsed anywhere in the file's
-    // own top-level `static` list; `parse_program`'s own tail synthesizes `tunable_get`/
-    // `tunable_set`/`tunable_names` from this list ONLY when it's non-empty (so a program that
-    // never uses `@tunable` gets zero extra generated code).
+
     tunable_names: Vec<String>,
-    // `@requires(cond)`/`@ensures(cond)` -- see `apply_contract`'s own header. `ContractError`
-    // (the exception type both throw) isn't in any stdlib topic at all -- it's synthesized
-    // directly into `Program.externs` by `parse_program`'s own tail, ONLY when at least one
-    // `@requires`/`@ensures` was actually seen (mirrors `tunable_names`'s own "zero extra
-    // generated code when unused" discipline).
+
     needs_contracts: Bool,
-    // `event Name(field: Type, ...);` / `handle Name(bind, ...) { body }` -- see `event_decl`'s
-    // own header for the full design. `event_names`/`event_field_counts` are parallel Vecs
-    // (declaration order, index-aligned) rather than a `Registry` -- this file has no dependency
-    // on `stdlib/registry.hotc`'s own `Registry<T>` (a real stdlib TOPIC, resolved through the
-    // ordinary user-program `use`/`resolve_stdlib_modules` machinery, not available to the self-
-    // hosted compiler's own bootstrap-merged source files), so a small hand-rolled linear scan
-    // (`event_params_for`) is simpler than introducing that dependency for what's always a
-    // handful of events per program. Each event's own FIELDS are stored FLATTENED across
-    // `event_field_names`/`event_field_types` (concatenated in event-declaration order,
-    // `event_field_counts` giving each event's own slice length) rather than as a real `Vec<Vec
-    // <Param>>` field -- a real, previously-hit gap found the hard way: a doubly-nested generic
-    // Vec AS A STRUCT FIELD TYPE (not just a `.set()` call, the earlier-found narrower version of
-    // this same gap) crashes this compiler's own self-compile with `NoClassDefFoundError: Vec$
-    // Vec$Param` -- monomorphizing `Vec<Vec<T>>` itself isn't reliable yet, so this field simply
-    // never has that shape, avoiding the gap entirely rather than fixing it. `handler_event_names`/
-    // `handler_fn_names` are likewise a FLAT pair of parallel Vecs (one entry per `handle` block
-    // seen, in declaration order across the WHOLE file, regardless of which event each one
-    // names) -- `parse_program`'s own tail filters this flat pair down to one event's own
-    // handlers via `handlers_for_event`'s own linear scan.
+
     event_names: Vec<String>,
     event_field_counts: Vec<Int>,
     event_field_names: Vec<String>,
@@ -159,85 +67,46 @@ pub struct Parser {
     event_handler_counter: Int,
     handler_event_names: Vec<String>,
     handler_fn_names: Vec<String>,
-    // the `priority N` of each handler (0 when not written), parallel to `handler_fn_names`: the higher runs first, equal ones in declaration order
+    
     handler_priorities: Vec<Int>,
-    // the `named label` of each handler ("" when unnamed), parallel to `handler_fn_names`: a named handler can be switched off and on at run time (stdlib/events.hotc)
+    
     handler_labels: Vec<String>,
     needs_events: Bool,
-    // names of the events declared `cancellable` (`event Hit(..) cancellable;`): their handlers return Bool and `return true;` cancels
+    
     event_cancellable: Vec<String>,
-    // events declared `dynamic`: listeners can be added and removed at run time (`subscribe_Name`/`unsubscribe_Name`)
+    
     event_dynamic: Vec<String>,
-    // `@hot_reload struct Enemy { health: Int = 100 }`: `hot_reload_next` is set by the annotation and read by the next `struct_decl`; the defaults a
-    // struct's fields declare are collected here by `struct_fields` (names, types and expressions in parallel) and drained by `struct_decl`
+
     hot_reload_next: Bool,
-    // the units declared so far and the type each wraps, for `unit MetersPerSecond = Meters / Seconds;`
+    
     unit_names: Vec<String>,
     unit_bases: Vec<String>,
     fd_names: Vec<String>,
     fd_types: Vec<String>,
     fd_exprs: Vec<Expr>,
     pending_event_fns: Vec<FnDecl>,
-    // `@"binary.Name"(...)` on an `impl`-block method -- see `Ast.hc`'s own
-    // `Program.method_annotation_names` header for the full design. A `self`-owned field (same
-    // cross-cutting-accumulation shape `pending_event_fns` right above already uses), not a local
-    // in `parse_program` itself, since `impl_decl` -- where these actually get populated -- is a
-    // separate method with no other way to hand data back up to `parse_program`'s own final
-    // `Program` construction. Parallel `Vec`s (declaration order, index-aligned), same convention
-    // as `fn_annotation_names`/`fn_annotation_data` (right where those are declared, inside
-    // `parse_program` itself) -- these just can't live there too, for the reason above.
+
     method_annotation_names: Vec<String>,
     method_annotation_data: Vec<Annotation>,
-    // `macro name(p1, p2, ...) { expr }` -- see `macro_decl`'s own header for the full design.
-    // `macro_names`/`macro_param_counts` are parallel Vecs (declaration order, index-aligned),
-    // and `macro_param_names` is FLATTENED across every macro's own params (same "avoid a
-    // `Vec<Vec<String>>` struct field" convention `event_field_names` already established, for
-    // the identical real monomorphization-gap reason disclosed on that field) -- `expand_macro`
-    // computes each macro's own slice offset by summing every EARLIER macro's `macro_param_
-    // counts` entry. `macro_bodies` is index-aligned with `macro_names` (one `Expr` per macro,
-    // since v1 macros are expression-only -- see this file's own `macro_decl` header).
+
     macro_names: Vec<String>,
     macro_param_counts: Vec<Int>,
     macro_param_names: Vec<String>,
     macro_bodies: Vec<Expr>,
-    // `macro name(...) { stmt1; stmt2; ... }` -- a STATEMENT macro (see `macro_decl`'s own
-    // header for how the two shapes are told apart), invoked ONLY at statement position
-    // (`name!(args);`, spliced directly into the caller's own enclosing block -- see `block`'s
-    // own new pre-check). `macro_is_stmt` is index-aligned with `macro_names` (true for a
-    // statement macro, false for an expression one -- `macro_bodies.get(i)` is a meaningless
-    // placeholder `Expr` whenever this is true, never read). `macro_stmt_counts` is index-aligned
-    // with `macro_names` too (0 for an expression macro); `macro_stmt_bodies` is FLATTENED across
-    // every statement macro's own body (same real "avoid a `Vec<Vec<Stmt>>` struct field"
-    // monomorphization-gap workaround `event_field_names`/`macro_param_names` already establish)
-    // -- `expand_stmt_macro` computes each one's own slice offset the same way `expand_macro`
-    // already does for `macro_param_names`. `macro_expansion_counter` is a single, whole-file
-    // counter (never reset, never per-macro) handing out a fresh gensym suffix to every
-    // STATEMENT-macro expansion SITE -- see `expand_stmt_macro`'s own header on why only a
-    // statement macro's own TOP-LEVEL `let`/`var` bindings need this at all.
+
     macro_is_stmt: Vec<Bool>,
     macro_stmt_counts: Vec<Int>,
     macro_stmt_bodies: Vec<Stmt>,
     macro_expansion_counter: Int,
-    // `macro name(...) { fn item_name(...) { body } }` -- an ITEM macro, the third body shape
-    // (see `macro_decl`'s own header). `macro_item_kind` is index-aligned with `macro_names`
-    // ("" for an expression/statement macro, "fn" for this shape); `macro_item_fns` is likewise
-    // index-aligned, holding the macro's own pre-parsed template `FnDecl` (a meaningless
-    // placeholder whenever `macro_item_kind.get(i) != "fn"`, never read). `macro_item_name_param`
-    // holds the ONE declared param whose CALLER-SUPPLIED argument becomes the generated fn's own
-    // real top-level name (see `expand_item_macro`'s own header on why exactly one is required,
-    // not optional).
+
     macro_item_kind: Vec<String>,
     macro_item_fns: Vec<FnDecl>,
     macro_item_name_param: Vec<String>,
 }
 
-// ";name=line" for every fn and method parsed from source, so a checker error outside any statement (a signature) can still name the line the fn is declared on.
-// A name declared twice (two types with a method of that name) has no single line and is left out of `fn_decl_line`. Reset by the driver before each compile.
 pub static FN_LINES: String = ";";
 pub static FN_LINES_PAUSED: Bool = false;
 
-// ",Name," for every `@main_thread extern class Name = ".." { .. }`: a class that only works on the thread that created its context (see `infer_main_thread_systems` in Driver.hotc).
-// Reset with `reset_fn_lines`, like FN_LINES.
 pub static AFFINE_EXTERNS: String = ",";
 
 pub fn reset_fn_lines() {
@@ -248,7 +117,6 @@ pub fn fn_lines_pause(on: Bool) {
     FN_LINES_PAUSED = on;
 }
 
-// the line `name` is declared on, or 0 when unknown or ambiguous
 pub fn fn_decl_line(name: String) -> Int {
     let key = ";" + name + "=";
     let at = FN_LINES.indexOf(key);
@@ -278,11 +146,6 @@ impl Parser {
         return self.tokens.get(self.pos);
     }
 
-    // Non-consuming, VARIABLE-length lookahead from the current `LT` -- see `type_name_ref`'s own
-    // header on numeric range bounds (`Int<0..100>`/`Int<0..=100>`/`Int<-10..10>`) for why this is
-    // checked before the ordinary generic-type-argument branch. `LT MINUS? INT (DOTDOT|DOTDOTEQ)
-    // MINUS? INT GT` -- a moving index rather than fixed offsets, since either bound's own
-    // optional leading `-` shifts everything after it by one token.
     fn looks_like_int_range(&self) -> Bool {
         var idx = self.pos + 1;
         if idx >= self.tokens.length() { return false; }
@@ -301,8 +164,6 @@ impl Parser {
         return self.tokens.get(idx).kind == GT;
     }
 
-    // Non-consuming 3-token lookahead from the current `LT` -- see `primary`'s own use of it for
-    // why this stays a bounded peek rather than real backtracking.
     fn looks_like_generic_lit(&self) -> Bool {
         if self.pos + 3 >= self.tokens.length() { return false; }
         let t1 = self.tokens.get(self.pos + 1);
@@ -313,11 +174,6 @@ impl Parser {
         return t3.kind == LBRACE;
     }
 
-    // Non-consuming 5-token lookahead from the current `LT`, for the explicitly-qualified generic-
-    // enum-variant construction form `Base<Arg>::Variant { ... }` (see `Ast.hc`'s own `EnumDecl`
-    // header) -- same bounded-peek approach `looks_like_generic_lit` uses, diverging from it only
-    // at token 3 (`COLONCOLON` here vs `LBRACE` there), so the two are mutually exclusive and
-    // either check can run first.
     fn looks_like_generic_variant(&self) -> Bool {
         if self.pos + 5 >= self.tokens.length() { return false; }
         let t1 = self.tokens.get(self.pos + 1);
@@ -332,11 +188,6 @@ impl Parser {
         return t5.kind == LBRACE;
     }
 
-    // Same idea as `looks_like_generic_variant` right above, for the TWO-type-argument shape
-    // (`Result<Int, String>::Ok { ... }`, see `Ast.hc`'s own `EnumDecl.type_param2` header) --
-    // `LT IDENT COMMA IDENT GT COLONCOLON IDENT LBRACE`, 8 tokens from the current `LT`. Mutually
-    // exclusive with the one-arg check purely by shape (token 2 is `COMMA` here, `GT` there), so
-    // no ordering dependency between the two.
     fn looks_like_generic_variant2(&self) -> Bool {
         if self.pos + 7 >= self.tokens.length() { return false; }
         let t1 = self.tokens.get(self.pos + 1);
@@ -355,12 +206,6 @@ impl Parser {
         return t7.kind == LBRACE;
     }
 
-    // Same idea as `looks_like_generic_lit` above, for the TWO-type-argument PLAIN struct literal
-    // shape (`HashMap<ItemStack, Int> { ... }`, see `Ast.hc`'s own `StructDecl.type_param2`
-    // header) -- `LT IDENT COMMA IDENT GT LBRACE`, 5 tokens from the current `LT`. Mutually
-    // exclusive with `looks_like_generic_lit`/`looks_like_generic_variant`/`looks_like_generic_
-    // variant2` purely by shape (token 2 is `COMMA` here, and there's no `COLONCOLON` anywhere in
-    // this one), so no ordering dependency between any of them.
     fn looks_like_generic_lit2(&self) -> Bool {
         if self.pos + 5 >= self.tokens.length() { return false; }
         let t1 = self.tokens.get(self.pos + 1);
@@ -375,21 +220,6 @@ impl Parser {
         return t5.kind == LBRACE;
     }
 
-    // `Vec<Entry<V>> { ... }` / `Vec<Entry2<Int, V>> { ... }` -- a NESTED generic struct literal,
-    // where the type ARGUMENT is itself generic, not a bare `IDENT` -- `looks_like_generic_lit`/
-    // `_lit2` above only ever handle a bare, non-nested one/two-argument shape. Real gap found
-    // writing `stdlib/collections.hotc`'s own `entries()` methods (`Vec<Entry<V>>`), which parsed
-    // fine as a TYPE ANNOTATION (`-> Vec<Entry<V>>` -- `type_name_ref` already recurses through
-    // arbitrary nesting) but failed as a STRUCT LITERAL head, since nothing here ever tried a
-    // real, general parse for that position. A cheap, non-consuming 2-token pre-check (is the
-    // type argument itself `IDENT LT`?) rules out every non-nested case for free WITHOUT ever
-    // calling the heavier real parse below -- those already-handled shapes stay exactly as cheap
-    // as before. When the pre-check passes, this does a REAL (consuming) speculative parse via
-    // `type_name_ref` -- safe because `type_name_ref` already recurses correctly through
-    // arbitrary depth/argument-count nesting, so there's no need for a second, parallel
-    // "look-ahead only" type-expression parser -- then unconditionally restores `self.pos`
-    // (a true lookahead), so the caller re-parses for real, once, only after this confirms the
-    // whole shape genuinely ends in `> {`.
     fn looks_like_nested_generic_lit(&mut self) -> Bool {
         if self.pos + 2 >= self.tokens.length() { return false; }
         let t1 = self.tokens.get(self.pos + 1);
@@ -397,7 +227,7 @@ impl Parser {
         let t2 = self.tokens.get(self.pos + 2);
         if t2.kind != LT { return false; }
         let saved = self.pos;
-        self.advance(); // outer LT
+        self.advance(); 
         let type_arg = self.type_name_ref();
         var matched = false;
         if self.check(GT) {
@@ -408,16 +238,13 @@ impl Parser {
         return matched;
     }
 
-    // `Tuple2<String, Vec<T>> { ... }` / `Tuple2<Vec<T>, Vec<T>> { ... }` -- a TWO-argument struct literal where at least one argument is
-    // itself generic (the bare shapes are `looks_like_generic_lit2`, a nested single argument is `looks_like_nested_generic_lit`).
-    // A real speculative parse with `type_name_ref`, then the position is restored.
     fn looks_like_generic_lit_general(&mut self) -> Bool {
         if self.pos + 2 >= self.tokens.length() { return false; }
         if self.tokens.get(self.pos + 1).kind != IDENT { return false; }
         let k2 = self.tokens.get(self.pos + 2).kind;
         if k2 != LT && k2 != COMMA { return false; }
         let saved = self.pos;
-        self.advance(); // LT
+        self.advance(); 
         let first = self.type_name_ref();
         var matched = false;
         if self.check(COMMA) {
@@ -434,14 +261,11 @@ impl Parser {
         return matched;
     }
 
-    // `Result<Vec<Int>, String>::Ok { ... }` -- a generic enum variant literal whose type arguments are themselves generic. The two
-    // simpler shapes (`< IDENT > ::` and `< IDENT , IDENT > ::`) are checked first; this one does a real speculative parse of one or two
-    // type arguments with `type_name_ref` (which already handles any nesting) and then restores the position.
     fn looks_like_generic_variant_general(&mut self) -> Bool {
         if self.pos + 1 >= self.tokens.length() { return false; }
         if self.tokens.get(self.pos + 1).kind != IDENT { return false; }
         let saved = self.pos;
-        self.advance(); // LT
+        self.advance(); 
         let first = self.type_name_ref();
         while self.check(COMMA) {
             self.advance();
@@ -456,13 +280,11 @@ impl Parser {
         return matched;
     }
 
-    // `Deque<Int>::new()` -- the type arguments named before `::` and a call after it. A real speculative parse of the arguments (any nesting) with `type_name_ref`, then the
-    // position is restored. Told apart from `Base<Arg>::Variant { ... }` (see `looks_like_generic_variant_general`) by the `(` after the name.
     fn looks_like_generic_static_call(&mut self) -> Bool {
         if self.pos + 1 >= self.tokens.length() { return false; }
         if self.tokens.get(self.pos + 1).kind != IDENT { return false; }
         let saved = self.pos;
-        self.advance(); // LT
+        self.advance(); 
         let first = self.type_name_ref();
         while self.check(COMMA) {
             self.advance();
@@ -474,7 +296,7 @@ impl Parser {
             if self.check(COLONCOLON) {
                 self.advance();
                 if self.pos + 1 < self.tokens.length() {
-                    self.advance(); // the method's name
+                    self.advance(); 
                     matched = self.check(LPAREN);
                 }
             }
@@ -514,10 +336,6 @@ impl Parser {
         throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": unexpected token '" + t.text + "'");
     }
 
-    // === Expressions, full precedence chain, weakest to strongest ===
-
-    // Records the source span of the expression `e` that began at token `start_tok` and ends at the last token consumed so
-    // far. A no-op unless the parser was given token offsets (analysis mode).
     fn rec(&mut self, e: &Expr, start_tok: Int) {
         if self.tok_starts.length() == 0 { return; }
         if start_tok < 0 || self.pos <= start_tok { return; }
@@ -539,12 +357,7 @@ impl Parser {
 
     fn assignment_raw(&mut self) -> Expr {
         let expr = self.pipe();
-        // `return expr;` lives inside the `else`, not after the whole `if`, deliberately -- the
-        // checker's move-checking is conservative about `if`/`else` by design (moved on either
-        // side counts as moved afterward), so a bare `return expr;` positioned AFTER this `if`
-        // would see `expr` as "possibly already moved" by the `if let` below, even on the branch
-        // that never reaches it. Same restructuring `Lexer.hotc`'s own `tokenize()` already
-        // needed for the same underlying reason, one level up (`if`, not `while`, this time).
+
         if self.check(EQ) {
             self.advance();
             let value = self.assignment();
@@ -563,34 +376,6 @@ impl Parser {
 
 }
 
-// `@requires(cond)`/`@ensures(cond)` -- design-by-contract, compiled to real assertions in DEV
-// builds only, gone entirely in RELEASE. The real trick this whole feature piggybacks on: every
-// generated check is wrapped in `if dev { ... }`, the EXACT shape `Driver.hotc`'s own, already-
-// shipped `strip_dev_code`/`strip_dev_blocks_list` pass already recognizes and strips -- see that
-// fn's own header (`Ident { name: "dev" }` as the condition, recognized ONLY by that literal
-// shape). `--release` drops the whole `if dev { ... }` block (and everything inside it, INCLUDING
-// the condition expression itself) before the checker ever sees it; the default (no `--release`)
-// keeps it, inlined as ordinary always-executed code. Zero NEW strip machinery needed -- this is
-// pure reuse of `@dev`'s own existing infrastructure, exactly as `IDEAS.md`'s own brainstormed
-// note for this feature called for. `ContractError` (declared nowhere in any stdlib topic --
-// synthesized straight into `Program.externs`, see `parse_program`'s own tail) is what gets
-// thrown on a real violation.
-//
-// `@requires(cond)`: prepends ONE check to the very start of the fn body, checked once at entry.
-// `@ensures(cond)`: rewrites EVERY explicit `return expr;` throughout the WHOLE body (recursing
-// into `if`/`while`/`for`/`try`/`match`, mirroring `strip_dev_blocks_list`'s own exact recursion
-// shape) into `let result = expr; if dev { if !(cond) { throw ContractError::new(...); } }
-// return result;` -- binding the return value to a REAL local named literally `result` (not an
-// AST substitution of the user's own `cond` expression) is what lets `cond` reference `result`
-// (e.g. `@ensures(result >= 0)`) using nothing more than ORDINARY variable lookup; `cond` itself
-// is never rewritten at all.
-//
-// Real, disclosed scope cuts: only ONE `@requires` and ONE `@ensures` per `fn` (multiple
-// conditions are already expressible as one `cond1 && cond2`); a bare `return;` (no value) is
-// left completely UNCHECKED by `@ensures` (there's no value to bind `result` to); a `Unit`-
-// returning fn that falls off the end of its body with no explicit `return` at all is likewise
-// unchecked (there's no `Return` node to intercept there either) -- `@ensures` only ever fires on
-// an EXPLICIT `return expr;`, not on every possible exit path.
 pub fn build_contract_check_stmt(cond: &Expr, msg: String) -> Stmt {
     var throw_args = empty_expr_vec();
     throw_args.push(StringLit { value: msg });
@@ -601,11 +386,6 @@ pub fn build_contract_check_stmt(cond: &Expr, msg: String) -> Stmt {
     return If { cond: Ident { name: "dev" }, then_body: dev_body, else_body: none_stmt_vec(), line: 0, narrow_name: "", narrow_is_eq: false };
 }
 
-// `apply_contract`'s own `@ensures` half -- see `build_contract_check_stmt`'s own header for the
-// full design. `ens_cond` (not `cond`) is this fn's own parameter name specifically to avoid
-// shadowing every `Stmt` variant's OWN `cond` field (`If`/`While`) inside this fn's own `match`
-// arms below -- a real, easy-to-miss naming trap this fn's own recursion would otherwise walk
-// straight into.
 pub fn rewrite_ensures_returns(ss: Vec<Stmt>, ens_cond: &Expr, fn_name: String) -> Vec<Stmt> {
     var out = empty_stmt_vec();
     var i = 0;
@@ -657,8 +437,6 @@ pub fn rewrite_ensures_returns(ss: Vec<Stmt>, ens_cond: &Expr, fn_name: String) 
     return out;
 }
 
-// The single entry point `parse_program`'s own plain-`fn` dispatch branch calls once a `fn` had
-// `@requires`/`@ensures` -- see `build_contract_check_stmt`'s own header for the full design.
 pub fn apply_contract(fd: FnDecl, has_req: Bool, req: Option<Expr>, has_ens: Bool, ens: Option<Expr>) -> FnDecl {
     var body = fd.body;
     if has_req {
@@ -681,9 +459,6 @@ pub fn apply_contract(fd: FnDecl, has_req: Bool, req: Option<Expr>, has_ens: Boo
     return FnDecl { name: fd.name, params: fd.params, ret_type: fd.ret_type, body: body, type_param: fd.type_param, type_bounds: fd.type_bounds, self_is_mut: fd.self_is_mut, self_consumes: fd.self_consumes, type_param2: fd.type_param2, type_bounds2: fd.type_bounds2 };
 }
 
-// `typestate_decl`'s own small "have I seen this state name before" check -- a local, narrow
-// helper (not a reusable general-purpose one) rather than depending on `Driver.hotc`'s own
-// similarly-named `str_vec_contains`, since that lives in a different phase file.
 pub fn str_vec_index_ts(v: &Vec<String>, target: String) -> Int {
     var i = 0;
     while i < v.length() {
@@ -702,14 +477,6 @@ pub fn str_vec_contains_ts(v: &Vec<String>, target: String) -> Bool {
     return false;
 }
 
-// `on_decl`'s own "look up this event's declared field list" step -- a real, disclosed order
-// dependency: throws when `target` was never declared via `event` earlier in the file (`on`
-// always requires it).
-// Reconstructs `target`'s own field `Param` list ON DEMAND from the FLAT storage `event_decl`
-// populates (see `Parser`'s own `event_field_counts`/`event_field_names`/`event_field_types`
-// header for why those are flat rather than a real `Vec<Vec<Param>>` field) -- the RETURN value
-// here is a plain, single-level `Vec<Param>` (no nesting at all), so this itself hits no
-// monomorphization gap; only a doubly-nested generic STORED AS A FIELD does.
 pub fn event_params_for(names: &Vec<String>, field_counts: &Vec<Int>, field_names: &Vec<String>, field_types: &Vec<String>, target: String) -> Vec<Param> {
     var offset = 0;
     var i = 0;
@@ -730,9 +497,6 @@ pub fn event_params_for(names: &Vec<String>, field_counts: &Vec<Int>, field_name
     throw ParseError::new("'handle " + target + "(...)' names an event that was never declared with 'event " + target + "(...);'");
 }
 
-// `parse_program`'s own tail -- every handler `fn` name registered for `target`, in the SAME
-// declaration order `on_decl` recorded them (`handler_event_names`/`handler_fn_names` are a flat
-// pair spanning EVERY event in the file, not just `target`'s own).
 pub fn handler_label_of(handler_fn_names: &Vec<String>, handler_labels: &Vec<String>, fn_name: String) -> String {
     var i = 0;
     while i < handler_fn_names.length() {
@@ -743,7 +507,7 @@ pub fn handler_label_of(handler_fn_names: &Vec<String>, handler_labels: &Vec<Str
 }
 
 pub fn handlers_for_event(handler_event_names: &Vec<String>, handler_fn_names: &Vec<String>, handler_priorities: &Vec<Int>, target: String) -> Vec<String> {
-    // this event's handlers (index into the flat lists), then highest priority first, ties in declaration order
+    
     var picked = empty_int_vec_ev();
     var i = 0;
     while i < handler_event_names.length() {
@@ -772,13 +536,6 @@ pub fn handlers_for_event(handler_event_names: &Vec<String>, handler_fn_names: &
     return out;
 }
 
-// `parse_program`'s own tail -- one `emit_Name(field1: Type1, ...)` dispatcher per DECLARED
-// event (generated even for zero handlers -- firing an event nobody's listening to yet is a
-// normal no-op, not an error), calling every one of its own handlers, forwarding the same
-// arguments, in declaration order.
-// The source of the run-time listener support for `event Name(..) dynamic;` (see `Parser.event_decl`): a listener interface with one method `on`, the list of listeners with their
-// numbers, `subscribe_Name(listener) -> Int` (a closure `|a, b| { .. }` is accepted for it, returning Bool for a `cancellable` event), `unsubscribe_Name(number) -> Bool`, and
-// `__dyn_Name(..)`, which `emit_Name` calls after the handlers written with `handle`.
 pub fn event_dynamic_source(name: String, fields: &Vec<Param>, cancellable: Bool) -> String {
     var decl_params = "";
     var call_args = "";
@@ -821,7 +578,6 @@ pub fn if_str(c: Bool, a: String, b: String) -> String {
     return b;
 }
 
-// one handler call inside `emit_Name`: a plain call, or (cancellable) `if call { return true; }`
 pub fn event_call_stmt(callee: String, args: Vec<Expr>, cancellable: Bool) -> Stmt {
     let call = Call { callee: callee, args: args };
     if cancellable {
@@ -849,7 +605,7 @@ pub fn build_event_emit_fn(name: String, fields: &Vec<Param>, handler_names: &Ve
         if label == "" {
             body.push(event_call_stmt(handler_names.get(hi), fwd_args, cancellable));
         } else {
-            // a named handler only takes part while `handler_set` has not switched it off
+            
             var gate_args = empty_expr_vec();
             gate_args.push(StringLit { value: name });
             gate_args.push(StringLit { value: label });
@@ -860,7 +616,7 @@ pub fn build_event_emit_fn(name: String, fields: &Vec<Param>, handler_names: &Ve
         hi = hi + 1;
     }
     if dynamic {
-        // the listeners added at run time come after the handlers written in the source
+        
         var dyn_args = empty_expr_vec();
         var di = 0;
         while di < fields.length() {
@@ -877,30 +633,12 @@ pub fn build_event_emit_fn(name: String, fields: &Vec<Param>, handler_names: &Ve
     return FnDecl { name: "emit_" + name, params: params, ret_type: emit_ret, body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `@update`/`@fixed_update`/`@render` -- see `build_lifecycle_dispatcher_fn`'s own header. All
-// three share one uniform, real, disclosed scope-cut signature (exactly one `Float` delta-time
-// parameter) so `parse_program`'s own tail can generate ONE call shape (`fn_name(dt)`) per
-// dispatcher regardless of which specific fns it's calling -- no per-fn signature introspection
-// needed at CALL-SITE-GENERATION time, only here, once, right when each fn is first parsed.
 pub fn check_lifecycle_dt_param(fd: &FnDecl, directive_text: String) {
     if fd.params.length() != 1 || fd.params.get(0).type_name != "Float" {
         throw ParseError::new("'" + directive_text + "' fn '" + fd.name + "' must take exactly one 'Float' parameter (the delta time)");
     }
 }
 
-// `@startup`/`@update`/`@fixed_update`/`@render` -- lifecycle annotations for any HC program with
-// a game loop, ECS-shaped or not (see ARCHITECTURE.md's "Lifecycle annotations" section). Pure
-// parser-level AST synthesis, same "collect names, generate ONE dispatcher fn" strategy `@tunable`
-// already established -- zero `Checker.hotc`/`Codegen.hotc` changes. `parse_program`'s own tail
-// calls this once per category (`run_startup`/`run_update`/`run_fixed_update`/`run_render`),
-// ONLY when that category actually has at least one marked fn, generating a single dispatcher
-// that calls every one of them, in DECLARATION order, passing `dt` through unchanged where the
-// category takes one. This deliberately punts the real design question `IDEAS.md`'s own entry
-// raises ("what actually PROVIDES the loop") to the cheapest possible answer it names as the
-// right first cut: this is purely descriptive metadata plus a callable dispatcher -- nothing
-// here spins up an actual loop/timer/frame-pump. A host application (a hand-written `while true {
-// ... }`, or a future HC-owned game-loop runtime) calls `run_update(dt)`/etc. itself, on whatever
-// cadence it already has.
 pub fn build_lifecycle_dispatcher_fn(dispatcher_name: String, names: &Vec<String>, has_dt_param: Bool) -> FnDecl {
     var params = empty_param_vec();
     if has_dt_param {
@@ -919,11 +657,6 @@ pub fn build_lifecycle_dispatcher_fn(dispatcher_name: String, names: &Vec<String
     return FnDecl { name: dispatcher_name, params: params, ret_type: none_string(), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `derive_impls`'s own field-type dispatch -- these seven are the ones that combine directly as
-// `(value as Int)` for hashing (see that fn's own header for why `Bool` is safe here too), and
-// compare directly with `==` for equality (already exact for every one of them). `String` is
-// deliberately NOT in this list -- it shares the `==` equality path but needs a different,
-// dedicated hashing path (`hash_string_hc`, not a cast).
 pub fn is_derive_numeric_type_hc(ty: String) -> Bool {
     if ty == "Int" { return true; }
     if ty == "Bool" { return true; }
@@ -935,9 +668,6 @@ pub fn is_derive_numeric_type_hc(ty: String) -> Bool {
     return false;
 }
 
-// One field's own `self.field == other.field` (numeric/`String`) or `self.field.equals(other.
-// field)` (anything else -- a nested struct/enum, dispatching to ITS OWN `Eq` impl) -- see
-// `derive_impls`'s own header for the full field-type-dispatch design.
 pub fn derive_field_eq_expr(f: &Param) -> Expr {
     let lhs = FieldAccess { obj: Ident { name: "self" }, field: f.name };
     let rhs = FieldAccess { obj: Ident { name: "other" }, field: f.name };
@@ -949,10 +679,6 @@ pub fn derive_field_eq_expr(f: &Param) -> Expr {
     return MethodCall { recv: lhs, method: "equals", args: args };
 }
 
-// One field's own hash contribution -- `(self.field as Int)` for the seven numeric-ish
-// primitives, `hash_string_hc(self.field)` for `String` (`stdlib/collections.hotc`'s own hand-
-// rolled polynomial hash), or `self.field.hash_key()` for anything else (a nested struct/enum,
-// dispatching to ITS OWN `Hashable` impl) -- see `derive_impls`'s own header.
 pub fn derive_field_hash_expr(f: &Param) -> Expr {
     let lhs = FieldAccess { obj: Ident { name: "self" }, field: f.name };
     if is_derive_numeric_type_hc(f.type_name) {
@@ -966,9 +692,6 @@ pub fn derive_field_hash_expr(f: &Param) -> Expr {
     return MethodCall { recv: lhs, method: "hash_key", args: empty_expr_vec() };
 }
 
-// `unit_decl`'s own `add`/`sub` -- `fn add(&self, other: &Ticks) -> Ticks { return Ticks { value:
-// self.value + other.value }; }`. `op` is `"+"`/`"-"`, `method_name` the operator-overload
-// method name it dispatches through (`Checker.hotc`'s own `operator_method_name`).
 pub fn unit_binop_fn(method_name: String, op: String, unit_name: String) -> FnDecl {
     var params = empty_param_vec();
     params.push(Param { name: "other", type_name: unit_name, is_ref: true, is_mut_ref: false });
@@ -982,8 +705,6 @@ pub fn unit_binop_fn(method_name: String, op: String, unit_name: String) -> FnDe
     return FnDecl { name: method_name, params: params, ret_type: some_string(unit_name), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `unit_decl`'s own `mul`/`div` -- unit-times-SCALAR (`fn mul(&self, factor: Int) -> Ticks { return Ticks { value: self.value * factor }; }`). Unit-times-unit is the
-// mixed operators `unit_mix_fn` builds for derived units.
 pub fn unit_scale_fn(method_name: String, op: String, unit_name: String, base: String) -> FnDecl {
     var params = empty_param_vec();
     params.push(Param { name: "factor", type_name: base, is_ref: false, is_mut_ref: false });
@@ -997,7 +718,6 @@ pub fn unit_scale_fn(method_name: String, op: String, unit_name: String, base: S
     return FnDecl { name: method_name, params: params, ret_type: some_string(unit_name), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `unit_decl`'s mixed operators: `fn mul$Seconds(&self, other: &Seconds) -> Meters { return Meters { value: self.value * other.value }; }` (named for the right-hand type)
 pub fn rpc_type_ok(name: String) -> Bool {
     return name == "Int" || name == "Long" || name == "Float" || name == "Double" || name == "Bool" || name == "String";
 }
@@ -1015,7 +735,6 @@ pub fn unit_mix_fn(method_name: String, op: String, self_unit: String, other_uni
     return FnDecl { name: method_name, params: params, ret_type: some_string(result_unit), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `unit_decl`'s conversions: `fn to_feet(&self) -> Feet { return Feet { value: self.value * 3.28084f }; }`
 pub fn unit_convert_fn(method_name: String, result_unit: String, op: String, factor: Expr) -> FnDecl {
     let combined = Binary { op: op, left: FieldAccess { obj: Ident { name: "self" }, field: "value" }, right: factor };
     var fnames = empty_str_vec();
@@ -1027,9 +746,6 @@ pub fn unit_convert_fn(method_name: String, result_unit: String, op: String, fac
     return FnDecl { name: method_name, params: empty_param_vec(), ret_type: some_string(result_unit), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `unit_decl`'s own `eq` -- `Checker.hotc`'s own operator-overload dispatch always returns `Bool`
-// for `==`/`!=` regardless of this method's own declared return type (see `check_binary`'s own
-// header), so this returning `Bool` here is just honest, not load-bearing for that part.
 pub fn unit_eq_fn(unit_name: String) -> FnDecl {
     var params = empty_param_vec();
     params.push(Param { name: "other", type_name: unit_name, is_ref: true, is_mut_ref: false });
@@ -1039,28 +755,6 @@ pub fn unit_eq_fn(unit_name: String) -> FnDecl {
     return FnDecl { name: "eq", params: params, ret_type: some_string("Bool"), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `@tunable` -- marks a top-level `static NAME: Float = value;` as live-editable from a debug
-// console/UI by NAME STRING, without recompiling. The real insight this whole feature rides on:
-// a plain HC `static` is ALREADY a genuinely mutable JVM static field (`Checker.hotc`'s own
-// `check_assign` header documents `NAME = value;` falling back to `PUTSTATIC` when `NAME` isn't a
-// local -- proven by real ECS/ownership-tracking statics elsewhere in this compiler's own
-// codegen), so there's no new storage mechanism to build at all -- just a way for code that only
-// has the tunable's NAME AS A STRING (a generic debug console, unaware of any specific tunable at
-// compile time) to reach it. `build_tunable_get_fn`/`build_tunable_set_fn` synthesize a single
-// dispatcher function each -- a flat if-chain comparing the requested name against every
-// `@tunable` static's own name, generated by `parse_program`'s own tail (see `tunable_names`'s
-// header) ONLY once, from every tunable collected across the WHOLE file, regardless of how many
-// there are. `build_tunable_names_fn` gives that same debug console a way to enumerate every
-// registered tunable without hardcoding names either. Zero `Checker.hotc`/`Codegen.hotc`
-// changes -- pure AST synthesis reusing already-proven `Assign`/`If`/`Binary("==")` constructs.
-//
-// Scope cut, disclosed: `Float`-only (validated where `@tunable` is parsed, `parse_program`'s own
-// STATIC branch) -- the overwhelmingly common "balance tuning" case (multipliers, speeds,
-// cooldowns), not a general any-type registry (which would need real type-erasure/boxing
-// machinery this compiler doesn't have a clean story for yet, see `Codegen.hotc`'s own primitive-
-// boxing header on `PhoenixTask::join()`'s similar `Object`-erasure cost). An unknown name passed
-// to `tunable_get` returns `0.0f` silently (no exception) -- `tunable_names()` is the intended
-// way for a caller to know what's actually valid, rather than probing with unknown strings.
 pub fn build_tunable_get_fn(names: &Vec<String>) -> FnDecl {
     var params = empty_param_vec();
     params.push(Param { name: "name", type_name: "String", is_ref: false, is_mut_ref: false });
@@ -1077,8 +771,6 @@ pub fn build_tunable_get_fn(names: &Vec<String>) -> FnDecl {
     return FnDecl { name: "tunable_get", params: params, ret_type: some_string("Float"), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `build_tunable_get_fn`'s own write-side twin -- `NAME = value;` (`Assign`) is the exact same
-// real `PUTSTATIC` fallback that fn's own header explains, just used to WRITE instead of read.
 pub fn build_tunable_set_fn(names: &Vec<String>) -> FnDecl {
     var params = empty_param_vec();
     params.push(Param { name: "name", type_name: "String", is_ref: false, is_mut_ref: false });
@@ -1096,10 +788,6 @@ pub fn build_tunable_set_fn(names: &Vec<String>) -> FnDecl {
     return FnDecl { name: "tunable_set", params: params, ret_type: none_string(), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// Every `@tunable` static's own name, as a real `Vec<String>` -- lets a debug console enumerate
-// what's actually valid to pass to `tunable_get`/`tunable_set` instead of guessing names. `names`
-// is never empty when this is called (`parse_program`'s own tail only synthesizes all three
-// tunable fns together, gated on `self.tunable_names.length() > 0`).
 pub fn build_tunable_names_fn(names: &Vec<String>) -> FnDecl {
     var body = empty_stmt_vec();
     var first_args = empty_expr_vec();
@@ -1116,17 +804,11 @@ pub fn build_tunable_names_fn(names: &Vec<String>) -> FnDecl {
     return FnDecl { name: "tunable_names", params: empty_param_vec(), ret_type: some_string("Vec$String"), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
 
-// `String` has no built-in `startsWith` in this compiler's own intrinsic set (`length`/
-// `substring`/`indexOf`/etc only, see `Checker.hotc`'s own matching `extern class` declaration) --
-// built from those instead. Used by `doc_comment_block`'s own tag dispatch.
 pub fn str_starts_with(s: String, prefix: String) -> Bool {
     if s.length() < prefix.length() { return false; }
     return s.substring(0, prefix.length()) == prefix;
 }
 
-// The text after `prefix`, with exactly one leading space (if any) also stripped -- `"@param x
-// the thing"` stripped of `"@param"` is `" x the thing"`, and every doc-comment tag line has
-// that one separating space before its own real content.
 pub fn str_after_prefix(s: String, prefix: String) -> String {
     var rest = s.substring(prefix.length(), s.length());
     if rest.length() > 0 && rest.substring(0, 1) == " " {
@@ -1160,12 +842,6 @@ pub fn empty_fn_decl_vec() -> Vec<FnDecl> {
     return Vec { data: v.data, len: 0 };
 }
 
-// A meaningless placeholder `FnDecl`, pushed into `macro_item_fns` for every macro that ISN'T an
-// item macro (`macro_item_kind.get(i) == ""`) -- keeps that Vec index-aligned with `macro_names`
-// without needing an `Option<FnDecl>` (a real, previously-hit monomorphization gap for OTHER
-// `Option<T>` instantiations this session -- the now-removed `IDEAS.md`'s "const fn" entry -- so this
-// compiler's own established workaround is to just never construct the risky generic shape at
-// all, using an always-safe placeholder value instead).
 pub fn placeholder_fn_decl() -> FnDecl {
     return FnDecl { name: "_", params: empty_param_vec(), ret_type: none_string(), body: empty_stmt_vec(), type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
 }
@@ -1185,12 +861,6 @@ pub fn empty_system_decl_vec() -> Vec<SystemDecl> {
     return Vec { data: v.data, len: 0 };
 }
 
-// `pub`: `Codegen.hotc`'s own `materialize_default_methods` needs this cross-module too now.
-// `impl Texture<Loading> { fn poll(&self) .. }` is an impl for ONE instantiation of the generic struct (typestate through a phantom parameter): its target stays
-// `Texture$Loading` so the checker and code generator register its methods for that instantiation only. Every other trailing `<..>` (`impl Box<T>`, where `T` is
-// the struct's own parameter) is only a spelling of the whole generic struct, so the target goes back to the plain name. A specialisation needs every argument to be
-// a struct, an enum or a primitive of THIS program; when the struct is declared elsewhere (another file) it cannot be told and the impl applies to every
-// instantiation, as before.
 fn impl_arg_is_known(arg: String, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>) -> Bool {
     if arg == "Int" || arg == "String" || arg == "Bool" || arg == "Float" || arg == "Double" || arg == "Long" || arg == "Char" || arg == "Byte" { return true; }
     var i = 0;
@@ -1226,7 +896,6 @@ fn impl_target_is_generic(base: String, structs: &Vec<StructDecl>, enums: &Vec<E
     return false;
 }
 
-// `is_final` is false while one file is parsed (the struct may be declared in another file: such an impl is kept as written, to be decided later) and true once the whole program is together (`compile_program`): then an impl is a specialisation only if its struct is a known generic one.
 pub fn normalize_impl_targets(impls: Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, is_final: Bool) -> Vec<ImplDecl> {
     var out = empty_impl_decl_vec();
     var i = 0;
@@ -1240,7 +909,7 @@ pub fn normalize_impl_targets(impls: Vec<ImplDecl>, structs: &Vec<StructDecl>, e
             let rest = im.struct_name.substring(dollar + 1, im.struct_name.length());
             var specialised = impl_target_is_generic(base, structs, enums);
             var seg_from = 0;
-            // the struct is not in this file: keep the written arguments as they are, `compile_program` decides once every file is together
+            
             var args_only = !specialised && !is_final;
             if args_only { specialised = true; }
             while seg_from <= rest.length() && specialised && !args_only {
@@ -1273,14 +942,11 @@ pub fn empty_extend_decl_vec() -> Vec<ExtendDecl> {
     return Vec { data: v.data, len: 0 };
 }
 
-// `pub`: `Ast.hc`'s own `flatten_interface_methods_depth`/`remove_interface_method_named` need
-// this cross-module too now.
 pub fn empty_interface_method_vec() -> Vec<InterfaceMethod> {
     var v = vec_of(InterfaceMethod { name: "_", params: empty_param_vec(), ret_type: "Unit", body: none_stmt_vec() });
     return Vec { data: v.data, len: 0 };
 }
 
-// `first` followed by every element of `rest`, in order.
 pub fn prepend_arg(first: Expr, rest: Vec<Expr>) -> Vec<Expr> {
     var out = vec_of(first);
     var i = 0;
@@ -1296,8 +962,6 @@ pub fn empty_interface_decl_vec() -> Vec<InterfaceDecl> {
     return Vec { data: v.data, len: 0 };
 }
 
-// `pub`: `Ast.hc`'s own `transitive_supertraits`/`push_str_if_absent` need this cross-module too
-// now.
 pub fn empty_str_vec() -> Vec<String> {
     var v = vec_of("__init__");
     return Vec { data: v.data, len: 0 };
@@ -1343,33 +1007,11 @@ pub fn empty_static_decl_vec() -> Vec<StaticDecl> {
     return Vec { data: v.data, len: 0 };
 }
 
-// Small helpers standing in for real `[]`-empty-array-literal / generic-type-inference support
-// this phase doesn't need to solve -- `vec_of` needs a real first element to infer `T` from, so
-// an empty starting `Vec` needs its element pushed onto a throwaway one instead. `Option<T>`'s
-// `Some`/`None` constructors need `T` inferrable the same way -- these fns just give the checker
-// a call site with a concrete `T` already on hand.
 pub fn empty_expr_vec() -> Vec<Expr> {
     var v = vec_of(IntLit { value: 0 });
     return Vec { data: v.data, len: 0 };
 }
 
-// Substitutes every bare `Ident` in `e` naming one of `pnames` with the matching entry of
-// `pargs` (same index) -- the whole mechanism behind `macro_decl`/`expand_macro`'s expansion
-// (see `macro_decl`'s own header). Structurally mirrors `Checker.hotc`'s own `subst_expr` (the
-// generic-monomorphization substitution walker) almost exactly, variant for variant, but the
-// substitution RULE is different: that one replaces TYPE NAME STRINGS wherever a generic type
-// parameter appears (`substitute_field_type`), for a fixed ONE-name-to-one-string mapping; this
-// one replaces bare `Ident` EXPRESSIONS wherever one of potentially several PARAM names appears,
-// with a full caller-supplied Expr spliced in each time -- so every struct/enum/static-call NAME
-// string here (`StructLit.name`, `StaticCall.type_name`, `Cast`/`IsCheck.target_type`, ...) is
-// left completely untouched (macro substitution is about VALUES, never types), unlike that fn's
-// own matching branches. `rnames`/`rvals` is a SECOND, independent name -> name rename map (empty
-// for every expression-macro call, see `expand_macro`'s own header) -- `expand_stmt_macro`'s own
-// hygiene mechanism for a statement macro's top-level `let`/`var` bindings, checked in the exact
-// same `Ident` arm right after the param check, and ALSO applied to `Assign`'s own bare target
-// `name` field (an assignment target is never a param -- reassigning a macro PARAM doesn't mean
-// anything, since params are substituted as whole caller expressions, not real mutable locals --
-// so only the rename map, never `pargs`, ever touches that one field).
 pub fn subst_macro_expr(e: Expr, pnames: &Vec<String>, pargs: &Vec<Expr>, rnames: &Vec<String>, rvals: &Vec<String>) -> Expr {
     match e {
         IntLit { value } => { return IntLit { value: value }; }
@@ -1452,15 +1094,6 @@ pub fn empty_stmt_vec() -> Vec<Stmt> {
     return Vec { data: v.data, len: 0 };
 }
 
-// Statement-level counterpart to `subst_macro_expr`, used only by `expand_stmt_macro` (a
-// STATEMENT macro's body -- an expression macro's body is a single `Expr`, never a `Stmt`, so
-// this is never reached from that path). Structurally mirrors `Checker.hotc`'s own `subst_stmt`/
-// `subst_stmt_list`/`subst_arm_list`/`subst_catches` (the generic-substitution walkers) almost
-// exactly, threading `subst_macro_expr`'s same 4 params through every `Expr` field, PLUS applying
-// the `rnames`/`rvals` rename (see `subst_macro_expr`'s own header) to `Let`'s own binding `name`
-// -- the ONE place a NEW name is actually introduced by a statement macro's body (every other
-// binder -- `For.var_name`, `Try`'s own `catch_var`, a `MatchArm`'s own `bind_names` -- is left
-// completely alone; see `expand_stmt_macro`'s own header on why only `Let`/`var` ever needs this).
 pub fn subst_macro_stmt(s: Stmt, pnames: &Vec<String>, pargs: &Vec<Expr>, rnames: &Vec<String>, rvals: &Vec<String>) -> Stmt {
     match s {
         Let { name, mutable, init, declared_type, line } => {
@@ -1533,8 +1166,7 @@ pub fn empty_param_vec() -> Vec<Param> {
     var v = vec_of(Param { name: "_", type_name: "_", is_ref: false, is_mut_ref: false });
     return Vec { data: v.data, len: 0 };
 }
-// `event_field_counts`'s own empty seed -- same "seed via a real value, then reset `len` to 0"
-// convention every other `empty_*_vec` helper here already uses.
+
 pub fn empty_int_vec_ev() -> Vec<Int> {
     var seed = vec_of(0);
     return Vec { data: seed.data, len: 0 };
@@ -1546,10 +1178,7 @@ pub fn none_expr() -> Option<Expr> {
 pub fn some_expr(e: Expr) -> Option<Expr> {
     return Some { value: e };
 }
-// `pub`: `Checker.hotc`'s own `checker_new` seed and `Ast.hc`'s `InterfaceMethod` construction
-// need a genuine cross-module `Option<Vec<Stmt>>::None` too now that a default method's own `body`
-// field is one (see `Ast.hc`'s own `InterfaceMethod` header) -- every other caller of these two was
-// already inside this same module, so this never needed to be `pub` before.
+
 pub fn none_stmt_vec() -> Option<Vec<Stmt>> {
     return None;
 }
@@ -1582,8 +1211,6 @@ pub fn parse_int(s: String) -> Int {
     return JInt::parseInt(s);
 }
 
-// Is this run of digits within `Int`'s range? (No sign: a leading `-` is a separate operator in the source. `2147483648` is allowed to pass for `-2147483648`'s sake only
-// through `parse_int` failing, so it is kept out here too and spelled `-2147483648L`.)
 pub fn int_literal_fits(digits: String) -> Bool {
     var start = 0;
     while start < digits.length() - 1 && digits.substring(start, start + 1) == "0" {
@@ -1595,8 +1222,6 @@ pub fn int_literal_fits(digits: String) -> Bool {
     return digits.substring(start, digits.length()).compareTo("2147483647") <= 0;
 }
 
-// A declaration's type parameter list as the AST stores it: the first parameter and its bounds, then the second (exactly two parameters)
-// or the second and later ones packed as `"B|C"` (more than two), with the packed ones' bounds written `"C:Z"`.
 pub struct TypeParamList {
     first: Option<String>,
     bounds1: Vec<String>,
@@ -1646,8 +1271,6 @@ pub fn pack_type_params(names: &Vec<String>, bounds: &Vec<Vec<String>>) -> TypeP
     return TypeParamList { first: first, bounds1: bounds1, second: second, bounds2: bounds2 };
 }
 
-// The bounds that belong to `name` in a packed parameter list of `count` names (see `pack_type_params`): all of them for a lone name, the
-// `"name:Bound"` entries otherwise.
 pub fn pack_member_bounds(name: String, count: Int, bounds2: &Vec<String>) -> Vec<String> {
     var out = empty_str_vec();
     var i = 0;

@@ -1,4 +1,4 @@
-// `@deterministic` through an interface, all implementations clean: fine.
+
 interface Source {
     fn next(&self) -> Long;
 }

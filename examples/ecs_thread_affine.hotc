@@ -1,7 +1,5 @@
-// `@main_thread extern class` marks a Java class that only works on the thread that made it (a window, a GL context, a native library's handle). A system that reaches it, directly or through
-// the functions it calls (a static call such as `Canvas::new()`, or a method the class declares), counts as a `@main_thread` system: it runs alone, a group of its own, so two of them never
-// run side by side. Run with `--explain-schedule` to see the groups: `Draw` and `Hud` each reach `Canvas`, so they run one after the other (and `Physics` after them, since a main-thread
-// system is never grouped with an ordinary one).
+
+
 use ecs;
 
 @main_thread

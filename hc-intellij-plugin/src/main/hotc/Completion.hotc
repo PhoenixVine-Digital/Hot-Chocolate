@@ -1,19 +1,5 @@
 module hc.intellij.front;
 
-// --- Basic completion (Ctrl+Space): what to suggest ---
-//
-// Dispatches on the shape of the completion position's own parent. During completion the platform inserts a dummy identifier at the caret and re-parses, so the real parser
-// reads the code around the caret into a real (if throwaway) tree, and the same node-shape knowledge as go-to-declaration (`References.hotc`) applies in the other direction.
-// Three contexts:
-//  - the dummy name sits in a `TYPE_REF` (`let x: <caret>`, `fn f(p: <caret>)`): type names -- structs, enums, interfaces, extern classes and the primitive type names (ordinary
-//    names in this grammar, not keywords);
-//  - it sits in a `FIELD_ACCESS_EXPR`/`METHOD_CALL_EXPR` with a real `.` before it (not the `::` static reading): the receiver's fields and methods, or every struct's when the
-//    receiver's type is not known (an imprecise suggestion is harmless, unlike an imprecise error);
-//  - anything else: the keywords that can start a statement or expression, every local binding in the enclosing function, and every top-level name (functions, statics, enum
-//    variants, and struct/enum/interface/extern-class names, since `Point { .. }` and `Status::Active` both start as a bare name).
-// The answer is a flat list, three strings per suggestion: the text, the type text shown beside it ("" for none) and how to draw it: "keyword", "call" (with a `()` tail) or
-// "plain". `HcCompletion.kt` turns them into lookup elements. Names start with `cp_` (one flat namespace, see `PsiTree.hotc`).
-
 fn cp_keywords() -> [String] {
     return ["fn", "struct", "enum", "interface", "extern", "impl", "let", "var", "if", "else", "while",
         "for", "in", "match", "return", "break", "continue", "true", "false", "null", "self", "arena",
@@ -23,12 +9,10 @@ fn cp_keywords() -> [String] {
         "as", "by", "class", "const", "defer", "dyn", "extend", "extends", "is", "macro", "open", "override", "priv", "using"];
 }
 
-// the stdlib topics `use <topic>;` can name (one per `stdlib/<topic>.hotc`)
 fn cp_stdlib_topics() -> [String] {
     return ["actions", "animgraph", "assets", "audio", "behavior", "bigint", "builder", "camera", "cli", "collections", "collision", "config", "content", "crash", "csv", "devtools", "dialogue", "ease", "ecs", "editors", "encoding", "engine", "events", "format", "fraction", "frametime", "fs", "gameloop", "gpu", "graphics", "hash", "hotstate", "input", "inventory", "io", "json", "locale", "log", "math", "mathx", "midi", "model", "music", "nav", "net", "noise", "option", "particles", "phoenix", "phoenix_virtual", "physics", "postfx", "procgen", "queues", "random", "regex", "registry", "replay", "result", "rigid", "rigid2d", "rpc", "save", "scene", "sequence", "sets", "settings", "sprite", "stage", "stats", "strings", "synth", "terrain", "testing", "text", "tilemap", "time", "timer", "tuple", "tween", "ui", "vec", "vecops", "voxel", "window"];
 }
 
-// the `@name` markers the compiler gives a meaning to
 fn cp_annotation_names() -> [String] {
     return ["after", "client", "deterministic", "derive", "dev", "ensures", "fixed_update", "gpu", "hot_reload", "item", "main_thread", "must_use", "packet", "profile", "render", "replicated", "requires", "rpc", "run_if", "sendable", "serializable", "server", "startup", "tunable", "update", "warning"];
 }
@@ -43,20 +27,18 @@ fn cp_add_all(out: &TiArrayList, names: [String], type_text: String) {
 
 fn cp_primitives() -> [String] { return ["Int", "Long", "Float", "Double", "Bool", "String", "Char"]; }
 
-// the style of a name declared in file number `f` of the scope: the current file (0) ranks above the sibling and stdlib files
 fn cp_own(f: Int, style: String) -> String {
     if f == 0 { return style; }
     return style + "_lib";
 }
 
 fn cp_add(out: &TiArrayList, name: String, type_text: String, style: String) {
-    if name.startsWith("__") { return; }    // the compiler's own generated names (`__AgMath`, ...), never something to type
+    if name.startsWith("__") { return; }    
     ti_add_str(out, name);
     ti_add_str(out, type_text);
     ti_add_str(out, style);
 }
 
-// the kind of a top-level declaration, "" when it is none of the kinds completion offers
 fn cp_decl_kind(decl: &TiElem) -> String {
     if ti_is(decl, Et::FN_DECL) { return "function"; }
     if ti_is(decl, Et::STRUCT_DECL) { return "struct"; }
@@ -94,7 +76,6 @@ fn cp_type_names(file: &TiFile, out: &TiArrayList) {
     }
 }
 
-// every struct name in scope
 fn cp_struct_names(file: &TiFile) -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
     let files = ti_files(file);
@@ -113,7 +94,6 @@ fn cp_struct_names(file: &TiFile) -> Vec<String> {
     return out;
 }
 
-// the fields of the first struct called `struct_name`
 fn cp_add_fields(struct_name: String, file: &TiFile, out: &TiArrayList) {
     let files = ti_files(file);
     var f = 0;
@@ -138,7 +118,6 @@ fn cp_add_fields(struct_name: String, file: &TiFile, out: &TiArrayList) {
     }
 }
 
-// the methods of every `impl` block for `struct_name`
 fn cp_add_methods(struct_name: String, file: &TiFile, out: &TiArrayList) {
     let files = ti_files(file);
     var f = 0;
@@ -178,7 +157,6 @@ fn cp_members(host: &TiElem, file: &TiFile, out: &TiArrayList) {
     }
 }
 
-// Every name bound in the function: parameters (`self` too), `let`, `for`, `using`, `catch`, the names a `match`/`if let` pattern binds and lambda parameters.
 fn cp_add_locals(fn_decl: &TiElem, out: &TiArrayList) {
     let named = [Et::PARAM, Et::LET_STMT, Et::FOR_STMT, Et::USING_STMT, Et::CATCH_CLAUSE];
     var k = 0;
@@ -253,8 +231,6 @@ fn cp_general(position: &TiElem, file: &TiFile, out: &TiArrayList) {
     }
 }
 
-// What the plugin calls (by reflection, from HcCompletion.kt): the suggestions at `position` (a leaf of the throwaway completion copy of the file) as triples of strings.
-// `file` is the real, physical file: the copy has no directory, so it cannot find the sibling files in scope.
 pub fn cp_complete(position: TiElem, file: TiFile) -> TiArrayList {
     let out = TiArrayList::new();
     let parents = ti_parent(&position);

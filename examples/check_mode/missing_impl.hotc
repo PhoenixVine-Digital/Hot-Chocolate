@@ -1,4 +1,4 @@
-// `check` mode: a missing interface method and a method no type has.
+
 interface Greeter {
     fn greet(&self) -> String;
     fn shout(&self) -> String;

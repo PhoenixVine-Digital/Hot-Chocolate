@@ -1,28 +1,8 @@
-// crash: what a shipped game does when it fails, and how it knows its own version -- `use crash;` (needs `fs`, `strings`).
-//
-// A game that stops with an error should leave a file a player can send, not a window that vanishes. Wrap the game:
-//
-//     fn main() {
-//         let info = build_info();                         // the version the package was made with ("dev" when run from the source)
-//         try {
-//             game_main();
-//         } catch (e: CrashError) {
-//             crash_report("My Game", &info, e, "crash.log");
-//             crash_exit(1);                              // ends the program with an error code (the launcher then shows the player where the log is)
-//         }
-//     }
-//
-// `crash_report` adds a report to the file (the game and its version, the time, the machine, the error and the whole chain of what caused it, each with its stack) and
-// keeps the file from growing without end (the newest reports stay). `build_info()` reads `version.txt` beside the game, which the package task writes:
-//
-//     version=1.2.0
-//     commit=3f9c1ab
-//     built=2026-11-15T10:20:30Z
+
 
 use fs;
 use strings;
 
-// Anything that can be thrown (a Java `Throwable`).
 extern class CrashError = "java.lang.Throwable" {
     fn getMessage(&self) -> String;
     fn getCause(&self) -> CrashError;
@@ -57,12 +37,10 @@ pub struct BuildInfo {
     built: String,
 }
 
-// The version, commit and build time from `version.txt` in the folder the game runs from; "dev" and empty texts when there is no such file (a run from the source).
 pub fn build_info() -> BuildInfo {
     return build_info_from("version.txt");
 }
 
-// The same from another file.
 pub fn build_info_from(path: String) -> BuildInfo {
     var info = BuildInfo { version: "dev", commit: "", built: "" };
     match fs_read_file(path) {
@@ -82,7 +60,6 @@ pub fn build_info_from(path: String) -> BuildInfo {
     return info;
 }
 
-// "version 1.2.0 (3f9c1ab, built 2026-11-15T10:20:30Z)", or "development version".
 pub fn build_info_text(info: &BuildInfo) -> String {
     if info.version == "dev" { return "development version"; }
     var out = "version {info.version}";
@@ -90,7 +67,6 @@ pub fn build_info_text(info: &BuildInfo) -> String {
     return out;
 }
 
-// The text of a report: the game, the version, the time and the machine, then the error and each thing that caused it, with the places in the program they came from.
 pub fn crash_text(game: String, info: &BuildInfo, ex: CrashError) -> String {
     var out = "=== {game} stopped with an error ===\n";
     out = out + "{build_info_text(info)}\n";
@@ -112,8 +88,6 @@ pub fn crash_text(game: String, info: &BuildInfo, ex: CrashError) -> String {
     return out + "\n";
 }
 
-// Adds a report to the file `path` (made if there is none) and gives its text. The file keeps about the last 100 000 characters: older reports go. Also prints one line saying
-// where the report is, for a player who started the game from a terminal.
 pub fn crash_report(game: String, info: &BuildInfo, ex: CrashError, path: String) -> String {
     let message = ex.getMessage();
     let text = crash_text(game, info, ex);
@@ -124,7 +98,7 @@ pub fn crash_report(game: String, info: &BuildInfo, ex: CrashError, path: String
     }
     if all.length() > 100000 {
         all = all.substring(all.length() - 80000, all.length());
-        // (start the kept part at the beginning of a report)
+        
         let mark = str_index_of_from(all, "=== ", 0);
         if mark > 0 { all = all.substring(mark, all.length()); }
     }
@@ -135,16 +109,9 @@ pub fn crash_report(game: String, info: &BuildInfo, ex: CrashError, path: String
     return text;
 }
 
-// Ends the program at once with this exit code (0 means all is well; a launcher treats anything else as a failure).
 pub fn crash_exit(code: Int) {
     CrashSystem::exit(code);
 }
-
-// ---- starting the game from a Windows program (an .exe made with jpackage) ----
-//
-// A program started by an .exe does not run in its own folder, but a game reads its `assets` and writes its `saves` and `crash.log` relative to where it runs. So the .exe starts the
-// game twice over: the Java it carries runs the game's `main` with `-Dgame.relaunch=1 -Dgame.appdir=<its folder>`, which calls `relaunch_in_app_dir` -- it starts the game again as
-// a second Java program, this time in the right folder and with the game's own settings, waits for it and passes its exit code on. `package.gradle.kts` sets all this up.
 
 extern class RelaunchFile = "java.io.File" {
     fn new(path: String) -> Self;
@@ -162,13 +129,10 @@ extern class RelaunchBuilder = "java.lang.ProcessBuilder" {
     fn start(&self) -> RelaunchProcess;
 }
 
-// Whether this run is the first, outer one of a packaged .exe (it was started with `-Dgame.relaunch=1`) and should hand over to `relaunch_in_app_dir`.
 pub fn relaunch_requested() -> Bool {
     return CrashSystem::getProperty("game.relaunch") != null;
 }
 
-// Runs the game's main class (`main_class`, "hc" for a Hot Chocolate project) again as a second program from the folder in `-Dgame.appdir` (all the jars in it), with the Java
-// that is running now, and waits for it. Gives its exit code (-1 if it could not be started).
 pub fn relaunch_in_app_dir(main_class: String, jvm_option: String) -> Int {
     var dir = CrashSystem::getProperty("game.appdir");
     if dir == null { dir = "."; }
@@ -201,8 +165,6 @@ extern class DialogEnv = "java.lang.System" {
     static fn getenv(name: String) -> String;
 }
 
-// Shows a window with a message (an error, for a program with no console to print it on). Does nothing when the environment variable GAME_NO_DIALOG is set (for tests and
-// scripts) or when there is no screen; never fails.
 pub fn crash_dialog(title: String, message: String) {
     if DialogEnv::getenv("GAME_NO_DIALOG") != null { return; }
     try {

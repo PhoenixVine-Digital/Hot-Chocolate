@@ -1,10 +1,5 @@
-// A host that keeps a game's state alive while the game's code is rebuilt under it -- `use hotstate;`.
-//
-//   1. In one terminal, from `examples/hotstate/live/build` (make it first):   hc --watch ../game.hotc     (rebuilds the game's classes into it when game.hotc is saved)
-//   2. In another, from `examples/hotstate/live`:                              hc run harness.hotc
-//   3. Edit game.hotc and save: add a field to `World`, change `tick`. The next line is the new code running on the old state, and the migration report is printed.
-//
-// Stops after a minute. (The game's classes go in their own folder so the host does not find them on its own class path: that would make them part of the host.)
+
+
 use vec;
 use time;
 use hotstate;

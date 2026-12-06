@@ -1,16 +1,5 @@
-// `World` -- see ECS_IDEAS.md's own design doc. Deliberately opaque/empty: the REAL archetype
-// storage a program needs is synthesized directly by the compiler (`Codegen.hotc`'s own
-// archetype-synthesis pass) as hidden top-level statics, one per distinct component set actually
-// spawned via `world.spawn(...)` -- there's only ever ONE implicit world per program this phase
-// (a real, disclosed scope cut), so `World` itself carries no per-instance state at all.
-//
-// `spawn`/`run_all` are deliberately NOT real declared methods here -- there's no way to give
-// `spawn` a single fixed signature (it takes an arbitrary set of DIFFERENT component types per
-// call site), so both are recognized and compiled specially by `Checker.hotc`/`Codegen.hotc`, the
-// same way `PhoenixPool::spawn` (see `stdlib/phoenix.hotc`) is.
-// A system parameter `e: Entity` (by value) is the id of the entity the system is being run for (`e.id`, what `world.spawn(..)` returned). A system with no component parameter, only
-// an `Entity`, runs once for every entity. Pass `e.id` to `world.despawn(..)`, `world.add(..)` and `world.remove(..)` to change the entity from inside the system (a `World::new()` is
-// the one world there is: it holds nothing, so a system can make one to call these). Such a system is run on its own, never beside another one that does the same.
+
+
 pub struct Entity {
     id: Int,
 }

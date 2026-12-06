@@ -1,5 +1,5 @@
-// `rigid` extras (spheres and capsules, hinge limits and motors, the world that runs the rounds for you) checked with `use testing;`.
-// A good run prints one line: "rigid more: N passed, 0 failed".
+
+
 use rigid;
 use testing;
 use vec;
@@ -7,7 +7,7 @@ use vec;
 fn main() {
     var t = Tests::new("rigid more");
     let dt = 1.0f / 60.0f;
-    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        
 
     t.section("spheres");
     var ball = RigidBody::sphere(0.0f, 3.0f, 0.0f, 0.5f, 1.0f);
@@ -96,7 +96,7 @@ fn main() {
     t.check("two capsules side by side that overlap are pushed apart", rb_contacts(&c1, &c2).length() == 1 && rb_contacts(&c1, &c2).get(0).nx < -0.99f && rb_abs(rb_contacts(&c1, &c2).get(0).depth - 0.1f) < 0.001f);
     var cross = RigidBody::capsule(0.0f, 0.0f, 0.0f, 0.2f, 1.0f, 1.0f);
     var bar = RigidBody::capsule(0.0f, 0.3f, 0.0f, 0.2f, 1.0f, 1.0f);
-    bar.set_axis_angle(0.0f, 0.0f, 1.0f, 3.14159265f / 2.0f);                   // horizontal, 0.3 above the upright one's axis: they cross
+    bar.set_axis_angle(0.0f, 0.0f, 1.0f, 3.14159265f / 2.0f);                   
     t.check("crossing capsules touch where the axes pass", rb_contacts(&cross, &bar).length() == 1 && rb_contacts(&cross, &bar).get(0).depth > 0.09f);
     var far = RigidBody::capsule(5.0f, 0.0f, 0.0f, 0.3f, 0.5f, 1.0f);
     t.check("far apart: nothing", rb_contacts(&c1, &far).length() == 0);
@@ -131,7 +131,7 @@ fn main() {
     var hinge = HingeJoint::pinned(&door, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
     t.near("the angle starts at 0", hinge.angle_pinned(&door), 0.0f, 0.001f);
     hinge.set_limits(0.0f - 0.3f, 1.0f);
-    door.apply_impulse(0.0f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f);                       // pushes it round the positive way
+    door.apply_impulse(0.0f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f);                       
     var top = -10.0f;
     steps = 0;
     while steps < 180 {
@@ -146,7 +146,7 @@ fn main() {
     var door2 = RigidBody::new(0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f);
     var hinge2 = HingeJoint::pinned(&door2, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
     hinge2.set_limits(0.0f - 0.3f, 1.0f);
-    door2.apply_impulse(0.0f, 0.0f, 3.0f, 1.0f, 0.0f, 0.0f);                       // the other way
+    door2.apply_impulse(0.0f, 0.0f, 3.0f, 1.0f, 0.0f, 0.0f);                       
     var bottom = 10.0f;
     steps = 0;
     while steps < 180 {

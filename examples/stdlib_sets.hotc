@@ -1,4 +1,4 @@
-// `use sets;` checked with `use testing;`. A good run prints one line: "sets: N passed, 0 failed".
+
 use sets;
 use testing;
 use vec;

@@ -2,7 +2,6 @@ module audio;
 
 static LEVEL: Int = 3;
 
-// the same names as in `video`: each module's own are used inside its own files
 fn describe() -> String {
     return "audio level {LEVEL}";
 }

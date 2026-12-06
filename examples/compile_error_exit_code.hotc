@@ -1,6 +1,5 @@
-// Regression: a compile error reported by the CLI must make the process exit non-zero (build tools key off
-// the exit code; before, errors printed but the exit status was 0 and Gradle said BUILD SUCCESSFUL).
-// INTENTIONALLY invalid (use of a moved value) -- run by hand and check the exit status is 1.
+
+
 fn take(v: [Int]) -> Int { return v.length; }
 
 fn main() {

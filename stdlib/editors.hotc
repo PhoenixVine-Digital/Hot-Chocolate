@@ -1,18 +1,4 @@
-// editors: panels for making the things of a game inside the game -- `use editors;` (needs `ui`, `synth`, `json`, `save`, `stage`).
-//
-// A synthesizer patch editor: every setting of a `Patch` as a slider or a choice, in four tabs, with a list of presets and a button to hear a note. The game decides
-// what hearing means (render the note and play it) and when to make its instruments again (when a slider is let go: `released`).
-//
-//     var editor = PatchEditor::new();
-//     var tuned = patch_bell();
-//     ...each frame, between `ui.begin` and `ui.end`:
-//     let edit = patch_editor(&mut eng.ui, "Bell", 20.0f, 20.0f, 330.0f, 420.0f, &mut tuned, &mut editor);
-//     if edit.released { render the instrument again from `tuned` }
-//     if edit.audition { play one note of `tuned` }
-//
-// Patches go to a file and back (`patches_save`, `patches_load`) and to JSON (`patch_to_json`, `patch_from_json`); a setting missing from the file keeps the value of the
-// patch it is read onto, so a file written by an older version of the game keeps working when settings are added. `patch_get`, `patch_set`, `patch_keys`, `patch_min`
-// and `patch_max` give every number setting by name, for a console command or another editor.
+
 
 use ui;
 use synth;
@@ -20,9 +6,6 @@ use json;
 use save;
 use stage;
 
-// ---- settings by name ----
-
-// The names of the number settings of a patch, in the order the editor shows them. (The wave shapes and the filter kind are numbers too: `wave1`, `wave2`, `filter`.)
 pub fn patch_keys() -> Vec<String> {
     var k = Vec<String> { data: [], len: 0 };
     k.push("wave1"); k.push("level1"); k.push("wave2"); k.push("level2"); k.push("octave2"); k.push("detune2"); k.push("pulse");
@@ -64,7 +47,6 @@ pub fn patch_get(p: &Patch, key: String) -> Float {
     return 0.0f;
 }
 
-// Sets a setting by name (to a value kept inside its range; the whole-number settings are rounded). Returns false for a name that is not a setting.
 pub fn patch_set(p: &mut Patch, key: String, value: Float) -> Bool {
     var v = value;
     if v < patch_min(key) { v = patch_min(key); }
@@ -103,7 +85,6 @@ fn editors_round(v: Float) -> Int {
     return (v + 0.5f) as Int;
 }
 
-// The lowest and highest value of a setting the editor lets through.
 pub fn patch_min(key: String) -> Float {
     if key == "octave2" { return -3.0f; }
     if key == "detune2" { return -100.0f; }
@@ -135,9 +116,6 @@ pub fn patch_max(key: String) -> Float {
     return 1.0f;
 }
 
-// ---- patches in files ----
-
-// A patch as JSON: its name and every setting.
 pub fn patch_to_json(p: &Patch) -> Json {
     var j = json_object();
     json_set(&j, "name", json_str(p.name));
@@ -150,7 +128,6 @@ pub fn patch_to_json(p: &Patch) -> Json {
     return j;
 }
 
-// A patch from JSON: the settings the JSON has, on top of a copy of `base` (so a setting that is not in it keeps the base's value).
 pub fn patch_from_json(j: &Json, base: &Patch) -> Patch {
     var p = patch_copy(base);
     p.name = json_as_string(&json_get_or_null(j, "name"), base.name);
@@ -165,7 +142,6 @@ pub fn patch_from_json(j: &Json, base: &Patch) -> Patch {
     return p;
 }
 
-// Writes a list of patches to a file the safe way (see `save`). Returns whether it worked.
 pub fn patches_save(list: &Vec<Patch>, path: String, game: String) -> Bool {
     var arr = json_array();
     var i = 0;
@@ -178,7 +154,6 @@ pub fn patches_save(list: &Vec<Patch>, path: String, game: String) -> Bool {
     return save_write(path, game, 1, &doc, 3);
 }
 
-// Reads patches written by `patches_save` onto `base` (the same number of patches: entry n of the file changes patch n; a missing file or entry leaves it as it is).
 pub fn patches_load(base: &Vec<Patch>, path: String, game: String) -> Vec<Patch> {
     var out = Vec<Patch> { data: [], len: 0 };
     let doc = save_read(path, game);
@@ -198,9 +173,6 @@ pub fn patches_load(base: &Vec<Patch>, path: String, game: String) -> Vec<Patch>
     return out;
 }
 
-// ---- the patch editor panel ----
-
-// What the editor remembers between frames: which tab is open, which preset was last picked, and whether something was changed and not yet let go.
 pub struct PatchEditor {
     page: Int,
     preset: Int,
@@ -213,8 +185,6 @@ impl PatchEditor {
     }
 }
 
-// What happened in the editor this frame: `changed` (a setting moved: the patch is different), `released` (the mouse was let go after changes, or a key or button made
-// one: a good moment to make the instrument's sounds again) and `audition` (the button to hear a note was pressed).
 pub struct PatchEdit {
     changed: Bool,
     released: Bool,
@@ -251,7 +221,6 @@ fn editors_preset(i: Int) -> Patch {
     return patch_hat();
 }
 
-// One slider of the editor for the setting `key`: returns whether it moved.
 fn editors_slider(ui: &mut Ui, label: String, p: &mut Patch, key: String) -> Bool {
     let before = patch_get(p, key);
     let after = ui.slider(label, before, patch_min(key), patch_max(key));
@@ -262,7 +231,6 @@ fn editors_slider(ui: &mut Ui, label: String, p: &mut Patch, key: String) -> Boo
     return false;
 }
 
-// A choice (a drop-down) for a setting that is a whole number into a list of names.
 fn editors_choice(ui: &mut Ui, label: String, p: &mut Patch, key: String, names: &Vec<String>) -> Bool {
     let before = editors_round(patch_get(p, key));
     let after = ui.dropdown(label, names, before);
@@ -273,8 +241,6 @@ fn editors_choice(ui: &mut Ui, label: String, p: &mut Patch, key: String, names:
     return false;
 }
 
-// The panel: a title, the tabs (sound, envelope, filter, motion), the settings of the open tab, a list of presets and a button to hear a note. Draw it between `begin`
-// and `end` of the ui like any panel.
 pub fn patch_editor(ui: &mut Ui, title: String, x: Float, y: Float, w: Float, h: Float, p: &mut Patch, ed: &mut PatchEditor) -> PatchEdit {
     var changed = false;
     var audition = false;
@@ -339,19 +305,15 @@ pub fn patch_editor(ui: &mut Ui, title: String, x: Float, y: Float, w: Float, h:
     ui.end_panel();
     if changed { ed.pending = true; }
     var released = false;
-    // a change made without the mouse (a key, a button, a preset) counts as let go at once; one made by dragging when the button comes up
+    
     if ed.pending && !ui.down { released = true; ed.pending = false; }
     return PatchEdit { changed: changed, released: released, audition: audition };
 }
-
-// ---- undo ----
 
 fn stage_snapshot(s: &Stage) -> String {
     return json_to_string(&stage_to_json(s));
 }
 
-// Steps back and forward through the states of a `Stage`. Call `record` BEFORE a change (it keeps the state as it is); `undo` then puts that state back (and keeps the one it
-// replaced for `redo`). A state is kept as text, so nothing in it is shared with the live stage; ids come back exactly as they were.
 pub struct UndoStack {
     before: Vec<String>,
     after: Vec<String>,
@@ -373,7 +335,6 @@ impl UndoStack {
 
     fn can_redo(&self) -> Bool { return self.after.length() > 0; }
 
-    // Puts the stage back as it was at the last `record`. Returns false when there is nothing to undo.
     fn undo(&mut self, s: &mut Stage) -> Bool {
         if self.before.length() == 0 { return false; }
         let now = stage_snapshot(s);
@@ -403,32 +364,16 @@ impl UndoStack {
     }
 }
 
-// ---- the stage inspector ----
-//
-// Two panels for looking at and changing the things of a `Stage`: a tree of every entity (what hangs from what; right-click one for a menu: add a child, duplicate, set its
-// parent, detach, delete) with buttons to add, undo and redo, and the settings of the selected one (name, tags, place, turn, every named setting as a number, text or tick box,
-// and a way to add and remove settings). Every change can be undone. The game keeps a `StageInspector`, draws the panels with `stage_inspector` and, last of all (so that
-// they are on top), the menu and dialog with `stage_inspector_popups`:
-//
-//     let a = stage_inspector(&mut eng.ui, 12.0f, 12.0f, 300.0f, 300.0f, 380.0f, &mut stage, &mut inspector);
-//     ...every other panel...
-//     let b = stage_inspector_popups(&mut eng.ui, &mut stage, &mut inspector);
-//     if a.structure || b.structure { things were added, removed or undone: look at the stage's lists again }
-//     if a.changed || b.changed { something changed: save it, update what depends on it }
-//
-// `selected` is the id shown (the game may set it, to select what was clicked in the world). `snap` above 0 rounds places to whole numbers (for a game with a grid), and
-// `spawn_x`, `spawn_y`, `spawn_z` is where "add" puts a new thing (set it each frame to where the player is or what is aimed at).
-
 pub struct StageInspector {
     selected: Int,
-    // the ids whose branch of the tree is open, as " id id "
+    
     expanded: String,
     undo: UndoStack,
-    // a change is being made (a drag, a typed value): one undo step for all of it
+    
     editing: Bool,
     new_key: String,
     new_kind: String,
-    // the entity waiting for a new parent (NO_ENTITY for none), the one a menu was opened for, and the one a dialog asks about deleting
+    
     reparent: Int,
     menu_id: Int,
     delete_id: Int,
@@ -459,14 +404,11 @@ impl StageInspector {
     }
 }
 
-// What happened in the inspector this frame: something was changed (`changed`), and things were added, removed or undone (`structure`: the game's own lists of entities are
-// out of date).
 pub struct InspectorEvent {
     changed: Bool,
     structure: Bool,
 }
 
-// The entities of the open parts of the tree, in the order they are shown, and how far in each is.
 fn inspector_rows(s: &Stage, st: &StageInspector, id: Int, depth: Int, ids: &mut Vec<Int>, depths: &mut Vec<Int>) {
     ids.push(id);
     depths.push(depth);
@@ -484,7 +426,6 @@ fn inspector_label(s: &Stage, id: Int) -> String {
     return "{s.name_of(id)} ({s.get_x(id) as Int},{s.get_y(id) as Int},{s.get_z(id) as Int})";
 }
 
-// Keeps the state before a change so that it can be undone: once for a whole drag or typed value (`editing` stays set until the mouse is up and nothing is being typed).
 fn inspector_begin_edit(st: &mut StageInspector, s: &Stage) {
     if !st.editing {
         st.undo.record(s);
@@ -496,7 +437,6 @@ fn inspector_round(v: Float) -> Float {
     return editors_round(v) as Float;
 }
 
-// What a choice of the right-click menu does (0 add a child, 1 duplicate, 2 set the parent, 3 detach, 4 delete -- which asks first).
 pub fn inspector_menu_action(s: &mut Stage, st: &mut StageInspector, choice: Int) -> InspectorEvent {
     var ev = InspectorEvent { changed: false, structure: false };
     let id = st.menu_id;
@@ -505,7 +445,7 @@ pub fn inspector_menu_action(s: &mut Stage, st: &mut StageInspector, choice: Int
         st.undo.record(s);
         let child = s.spawn(st.new_kind, s.get_x(id), s.get_y(id), s.get_z(id));
         let linked = s.set_parent(child, id);
-        // (it was made at the same place as its parent, which as a child means the parent's own place plus nothing)
+        
         s.set_pos(child, 0.0f, 0.0f, 0.0f);
         st.open_branch(id);
         st.selected = child;
@@ -528,7 +468,6 @@ pub fn inspector_menu_action(s: &mut Stage, st: &mut StageInspector, choice: Int
     return ev;
 }
 
-// Deletes the entity a dialog asked about (and what hangs from it).
 pub fn inspector_delete(s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
     var ev = InspectorEvent { changed: false, structure: false };
     if !s.alive(st.delete_id) { return ev; }
@@ -542,7 +481,6 @@ pub fn inspector_delete(s: &mut Stage, st: &mut StageInspector) -> InspectorEven
     return ev;
 }
 
-// The two panels: the tree (`tree_h` tall) and the settings of the selected thing (`props_h` tall, under it).
 pub fn stage_inspector(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float, props_h: Float, s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
     var ev = InspectorEvent { changed: false, structure: false };
     var edited = false;
@@ -620,7 +558,7 @@ pub fn stage_inspector(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float,
         if name != s.name_of(id) { inspector_begin_edit(st, s); s.set_name(id, name); edited = true; }
         let tags = ui.text_field("tags", s.tags_of(id));
         if tags != s.tags_of(id) { inspector_begin_edit(st, s); s.set_tags(id, tags); edited = true; }
-        // the place (relative to the parent, if there is one)
+        
         var nx = ui.drag_value("x", s.get_x(id), 0.05f);
         var ny = ui.drag_value("y", s.get_y(id), 0.05f);
         var nz = ui.drag_value("z", s.get_z(id), 0.05f);
@@ -656,7 +594,7 @@ pub fn stage_inspector(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float,
             if kind == 0 {
                 let before = s.get_num(id, key, 0.0f);
                 var after = ui.drag_value(key, before, 0.1f);
-                // a whole number stays one when dragged (a typed value is taken as typed)
+                
                 if after != before && before == (editors_round(before) as Float) && !ui.typed_commit { after = inspector_round(after); }
                 if after != before { inspector_begin_edit(st, s); s.set_num(id, key, after); edited = true; }
             } else if kind == 1 {
@@ -696,12 +634,11 @@ pub fn stage_inspector(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float,
     ui.end_panel();
 
     if edited { ev.changed = true; }
-    // one undo step for a whole drag or typed value: a new one starts when the mouse is up and nothing is being typed
+    
     if !edited && !ui.down && !ui.has_focus() { st.editing = false; }
     return ev;
 }
 
-// The right-click menu and the delete question. Call it after every other panel of the frame.
 pub fn stage_inspector_popups(ui: &mut Ui, s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
     var ev = InspectorEvent { changed: false, structure: false };
     var items = Vec<String> { data: [], len: 0 };
@@ -723,28 +660,16 @@ pub fn stage_inspector_popups(ui: &mut Ui, s: &mut Stage, st: &mut StageInspecto
     return ev;
 }
 
-// ---- schema hints for the JSON editor ----
-//
-// What a game knows about its data that the editor cannot see in the file: that "stat" is one of nine words, that a cost is a whole number from 0, what a setting means. A
-// `Schema` is a list of hints, each for a path with `*` standing for any one key or list number ("recipes/*/cost/*"); the first hint that fits a path is the one used, so put the
-// special cases before the general ones. The editor then offers the choices of a word in a drop-down, a slider with the limits for a number, the meaning of a part in a line of
-// help, a list of the settings an object may have to add from, and a ready-made new item for a list; and it marks in the tree (with "!") any value that breaks its hint.
-//
-//     var schema = Schema::new();
-//     schema.add_choice("missions/*/stat", &stats, "what the mission counts");
-//     schema.add_number("recipes/*/count", 1.0f, 99.0f, true, "how many one making gives");
-//     editor.schema = schema;
-
 pub struct SchemaHint {
     pattern: Vec<String>,
-    // 0 only a line of help, 1 one of a list of words, 2 a number, 3 text, 4 true or false, 5 an object with known settings, 6 a list
+    
     kind: Int,
     choices: Vec<String>,
     min: Float,
     max: Float,
     whole: Bool,
     note: String,
-    // for an object: the settings it may have; for an object or list: what a new item looks like (JSON text, "" for none)
+    
     keys: Vec<String>,
     item_default: String,
 }
@@ -775,12 +700,10 @@ impl Schema {
         self.hints.push(SchemaHint { pattern: parts, kind: kind, choices: c, min: min, max: max, whole: whole, note: note, keys: k, item_default: item_default });
     }
 
-    // A part that is one of a list of words.
     fn add_choice(&mut self, pattern: String, choices: &Vec<String>, note: String) {
         self.add(pattern, 1, choices, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, "");
     }
 
-    // A number between `min` and `max` (a whole number when `whole`).
     fn add_number(&mut self, pattern: String, min: Float, max: Float, whole: Bool, note: String) {
         self.add(pattern, 2, &Vec<String> { data: [], len: 0 }, min, max, whole, note, &Vec<String> { data: [], len: 0 }, "");
     }
@@ -793,17 +716,14 @@ impl Schema {
         self.add(pattern, 4, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, "");
     }
 
-    // An object that may have these settings (the editor offers the ones it lacks), and a new item for a list of such objects when `item_default` is not "".
     fn add_object(&mut self, pattern: String, keys: &Vec<String>, item_default: String, note: String) {
         self.add(pattern, 5, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, keys, item_default);
     }
 
-    // A list, with what a new item of it looks like (JSON text).
     fn add_list(&mut self, pattern: String, item_default: String, note: String) {
         self.add(pattern, 6, &Vec<String> { data: [], len: 0 }, 0.0f, 0.0f, false, note, &Vec<String> { data: [], len: 0 }, item_default);
     }
 
-    // Which hint is for this path (the first that fits), or -1.
     fn find(&self, path: String) -> Int {
         let parts = jed_path_parts(path);
         var h = 0;
@@ -824,8 +744,6 @@ impl Schema {
     }
 }
 
-// A schema as JSON, to keep in a file next to the data it describes (so that another program, such as an editor, can show the same hints): {"hints": [{"pattern": "recipes/*/count",
-// "kind": 2, "min": 1, "max": 99, "whole": true, "note": "...", "choices": [...], "keys": [...], "item_default": "..."}, ...]}, in the order of the hints.
 pub fn schema_to_json(schema: &Schema) -> Json {
     var list = json_array();
     var h = 0;
@@ -868,7 +786,6 @@ pub fn schema_to_json(schema: &Schema) -> Json {
     return doc;
 }
 
-// A schema from what `schema_to_json` made (a hint that is damaged is left out).
 pub fn schema_from_json(doc: &Json) -> Schema {
     var schema = Schema::new();
     let list = json_get_or_null(doc, "hints");
@@ -910,7 +827,6 @@ pub fn schema_from_json(doc: &Json) -> Schema {
     return schema;
 }
 
-// What is wrong with a value for its hint ("" when nothing is): not one of the words, outside the limits, a fraction where a whole number is wanted, the wrong sort of value.
 pub fn schema_violation(schema: &Schema, path: String, value: &Json) -> String {
     let h = schema.find(path);
     if h < 0 { return ""; }
@@ -932,7 +848,6 @@ pub fn schema_violation(schema: &Schema, path: String, value: &Json) -> String {
     return "";
 }
 
-// Every value of a document that breaks its hint, as "path: what is wrong" (the editor marks them with "!"; this is the list, for a program that must not save them).
 pub fn schema_check_all(schema: &Schema, doc: &Json) -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
     schema_check_at(schema, doc, "", &mut out);
@@ -967,7 +882,6 @@ fn jed_num_text(v: Float) -> String {
     return json_to_string(&json_num(v as Double));
 }
 
-// A sensible new value for a path with a hint: the first word, the lowest number that is allowed (0 if that is), false, empty text, an empty list or object.
 pub fn schema_default(schema: &Schema, path: String) -> Json {
     let h = schema.find(path);
     if h < 0 { return json_num(0.0); }
@@ -986,38 +900,21 @@ pub fn schema_default(schema: &Schema, path: String) -> Json {
     return json_num(0.0);
 }
 
-// ---- the JSON editor ----
-//
-// Two panels for changing a JSON document (a game's data tables) in the running game: a tree of everything in it, and the editor of the one selected -- a number to drag or type, text,
-// a tick box, and for a list or an object a way to add things, and for any part a way to remove, duplicate, move or rename it. Every change can be undone. The editor changes
-// the document and says so (`json_editor_panels` returns true); what the game does with that is its own: it writes the text (`json_pretty_compact(&editor.doc, 2, 110)`) to the file when
-// the game's own reading of it (`content`) finds nothing wrong, and puts what it found in `editor.errors`, which the panel shows under the value being edited.
-//
-//     var editor = JsonEditor::new(doc);
-//     ...each frame, between `ui.begin` and `ui.end`:
-//     if json_editor_panels(&mut eng.ui, 12.0f, 12.0f, 380.0f, 300.0f, 360.0f, &mut editor) {
-//         let text = json_pretty_compact(&editor.doc, 2, 110);
-//         let checked = my_rules_parse(text);
-//         if checked.ok { write the file and use the new rules; editor.errors = empty } else { editor.errors = checked.errors }
-//     }
-//
-// A part of the document is named by its path: the keys and list numbers from the top, joined with "/" ("recipes/2/cost/stone"); "" is the whole document.
-
 pub struct JsonEditor {
     doc: Json,
-    // the path selected, and which containers are open, as " path path "
+    
     selected: String,
     open: String,
-    // the states before and after (as text) for undo and redo
+    
     before: Vec<String>,
     after: Vec<String>,
-    // a change is being made (a drag, typed text): one step of undo for all of it
+    
     editing: Bool,
     new_key: String,
     new_name: String,
-    // the problems the game found in the last change, for the panel to show
+    
     errors: Vec<String>,
-    // what the game knows about the data (see `Schema`); empty to start with
+    
     schema: Schema,
     pick: Int,
 }
@@ -1042,7 +939,6 @@ impl JsonEditor {
         if !self.is_open(path) { self.open = self.open + path + " "; }
     }
 
-    // Keeps the document as it is now so that the next change can be undone (once for a whole drag or typed value).
     fn record(&mut self) {
         if self.editing { return; }
         self.before.push(json_to_string(&self.doc));
@@ -1083,7 +979,6 @@ impl JsonEditor {
     }
 }
 
-// What a JSON value is: 0 a number, 1 text, 2 true or false, 3 a list, 4 an object, 5 nothing.
 fn jed_kind(j: &Json) -> Int {
     match j {
         JsonNumber { value } => { return 0; }
@@ -1128,7 +1023,6 @@ fn jed_last(path: String) -> String {
     return parts.get(parts.length() - 1);
 }
 
-// The part of the document at a path (nothing when there is none). It is the part itself, not a copy: changing a list or object changes the document.
 pub fn jed_get(doc: &Json, path: String) -> Json {
     var node = json_copy_shallow(doc);
     let parts = jed_path_parts(path);
@@ -1157,7 +1051,6 @@ pub fn jed_get(doc: &Json, path: String) -> Json {
     return node;
 }
 
-// (the same document handle, for walking down from)
 fn json_copy_shallow(doc: &Json) -> Json {
     match doc {
         JsonArray { items } => { return JsonArray { items: items }; }
@@ -1182,7 +1075,6 @@ fn jed_exists(doc: &Json, path: String) -> Bool {
     return false;
 }
 
-// Puts a new value in place of the one at a path (the whole document for ""). Returns false when there is no such place.
 pub fn jed_set(ed: &mut JsonEditor, path: String, value: Json) -> Bool {
     if path.length() == 0 { ed.record(); ed.doc = value; return true; }
     if !jed_exists(&ed.doc, path) { return false; }
@@ -1199,7 +1091,6 @@ pub fn jed_set(ed: &mut JsonEditor, path: String, value: Json) -> Bool {
     return true;
 }
 
-// Adds to the list or object at `path`: a value for an object under the name `key` (refused when the name is taken), at the end of a list. Gives the path of the new part ("" if refused).
 pub fn jed_add(ed: &mut JsonEditor, path: String, key: String, value: Json) -> String {
     let node = jed_get(&ed.doc, path);
     if jed_kind(&node) == 3 {
@@ -1218,7 +1109,6 @@ pub fn jed_add(ed: &mut JsonEditor, path: String, key: String, value: Json) -> S
     return "";
 }
 
-// Takes the part at a path out of the document.
 pub fn jed_remove(ed: &mut JsonEditor, path: String) -> Bool {
     if path.length() == 0 || !jed_exists(&ed.doc, path) { return false; }
     ed.record();
@@ -1234,7 +1124,6 @@ pub fn jed_remove(ed: &mut JsonEditor, path: String) -> Bool {
     return true;
 }
 
-// Makes a copy of the part at a path next to it (after it in a list; under a new name, "<name>_copy", in an object). Gives the path of the copy ("" if there is none).
 pub fn jed_duplicate(ed: &mut JsonEditor, path: String) -> String {
     if path.length() == 0 || !jed_exists(&ed.doc, path) { return ""; }
     let original = jed_get(&ed.doc, path);
@@ -1260,7 +1149,6 @@ pub fn jed_duplicate(ed: &mut JsonEditor, path: String) -> String {
     return jed_join(jed_parent_path(path), name);
 }
 
-// Moves the part at a path one place up or down (-1, 1) among its neighbours. Gives the new path ("" when it cannot move).
 pub fn jed_move(ed: &mut JsonEditor, path: String, delta: Int) -> String {
     if path.length() == 0 || !jed_exists(&ed.doc, path) { return ""; }
     let parent = jed_get(&ed.doc, jed_parent_path(path));
@@ -1288,7 +1176,6 @@ pub fn jed_move(ed: &mut JsonEditor, path: String, delta: Int) -> String {
     return path;
 }
 
-// Gives the key at a path another name (the same place in the object). Gives the new path ("" when it cannot: the name is taken, empty, or the part is in a list).
 pub fn jed_rename(ed: &mut JsonEditor, path: String, new_name: String) -> String {
     if path.length() == 0 || !jed_exists(&ed.doc, path) { return ""; }
     let parent = jed_get(&ed.doc, jed_parent_path(path));
@@ -1305,7 +1192,6 @@ fn jed_round(v: Float) -> Float {
     return r / 10000.0f;
 }
 
-// A short text for a part, to show in the tree: "7 items", "5 settings", the number, the text in quotes (cut short).
 fn jed_summary(j: &Json) -> String {
     let k = jed_kind(j);
     if k == 3 { return "{json_len(j)} items"; }
@@ -1316,7 +1202,6 @@ fn jed_summary(j: &Json) -> String {
     return text;
 }
 
-// What to call an item of a list in the tree: its number and, when it is an object with a name, title or the like, that.
 fn jed_item_label(index: Int, item: &Json) -> String {
     if jed_kind(item) == 4 {
         let hints = ["title", "name", "makes", "stat", "id", "kind"];
@@ -1332,13 +1217,11 @@ fn jed_item_label(index: Int, item: &Json) -> String {
     return "[{index}]";
 }
 
-// "! " in front of a value that breaks its hint, nothing otherwise.
 fn jed_flag(ed: &JsonEditor, path: String, item: &Json) -> String {
     if schema_violation(&ed.schema, path, item).length() > 0 { return "! "; }
     return "";
 }
 
-// The paths of the parts shown in the tree, in order, and how far in each is: the children of every open container.
 fn jed_rows(node: &Json, path: String, depth: Int, ed: &JsonEditor, paths: &mut Vec<String>, depths: &mut Vec<Int>, labels: &mut Vec<String>) {
     let kind = jed_kind(node);
     if kind == 3 {
@@ -1371,7 +1254,6 @@ fn jed_rows(node: &Json, path: String, depth: Int, ed: &JsonEditor, paths: &mut 
     }
 }
 
-// The two panels: the tree (`tree_h` tall) and the editor of the selected part (`value_h` tall, under it). Gives whether the document was changed this frame.
 pub fn json_editor_panels(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Float, value_h: Float, ed: &mut JsonEditor) -> Bool {
     var changed = false;
     ui.begin_panel("Rules", x, y, w, tree_h);
@@ -1418,7 +1300,7 @@ pub fn json_editor_panels(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Flo
             let before = json_as_double(&node, 0.0) as Float;
             var after = before;
             if hint_kind == 2 {
-                // a slider between the limits
+                
                 let lo = ed.schema.hints.get(hint_at).min;
                 let hi = ed.schema.hints.get(hint_at).max;
                 var shown = before;
@@ -1439,7 +1321,7 @@ pub fn json_editor_panels(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Flo
             let before = json_as_string(&node, "");
             var after = before;
             if hint_kind == 1 {
-                // one of the words
+                
                 let words = ed.schema.hints.get(hint_at).choices;
                 let now_at = words.index_of(before);
                 let picked = ui.dropdown("choose", &words, now_at);
@@ -1455,7 +1337,7 @@ pub fn json_editor_panels(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Flo
             let after = ui.checkbox("true", before);
             if after != before { if jed_set(ed, sel, json_bool(after)) { changed = true; } }
         } else if kind == 3 || kind == 4 {
-            // the settings an object may have that it does not, and a new item ready made for a list
+            
             if hint_kind == 5 || hint_kind == 6 {
                 if hint_kind == 5 {
                     var missing = Vec<String> { data: [], len: 0 };
@@ -1522,7 +1404,7 @@ pub fn json_editor_panels(ui: &mut Ui, x: Float, y: Float, w: Float, tree_h: Flo
         }
     }
     ui.end_panel();
-    // one step of undo for a whole drag or typed value
+    
     if !changed && !ui.down && !ui.has_focus() { ed.editing = false; }
     return changed;
 }

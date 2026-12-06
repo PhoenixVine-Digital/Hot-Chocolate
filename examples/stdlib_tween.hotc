@@ -1,4 +1,4 @@
-// `use tween;` -- easing curves, tweens, smoothing and key tracks. Every line should print true.
+
 use tween;
 use vec;
 
@@ -9,13 +9,12 @@ fn near(a: Float, b: Float) -> Bool {
 }
 
 fn main() {
-    // helpers
-    print(near(lerp(10.0f, 20.0f, 0.25f), 12.5f) && near(inverse_lerp(10.0f, 20.0f, 15.0f), 0.5f) && near(inverse_lerp(3.0f, 3.0f, 9.0f), 0.0f));   // true
-    print(near(remap(5.0f, 0.0f, 10.0f, 100.0f, 200.0f), 150.0f));                                  // true
-    print(near(smoothstep(0.0f, 1.0f, -1.0f), 0.0f) && near(smoothstep(0.0f, 1.0f, 2.0f), 1.0f) && near(smoothstep(0.0f, 1.0f, 0.5f), 0.5f));   // true
-    print(near(smootherstep(0.0f, 1.0f, 0.5f), 0.5f) && near(smootherstep(0.0f, 1.0f, 0.0f), 0.0f));   // true
+    
+    print(near(lerp(10.0f, 20.0f, 0.25f), 12.5f) && near(inverse_lerp(10.0f, 20.0f, 15.0f), 0.5f) && near(inverse_lerp(3.0f, 3.0f, 9.0f), 0.0f));   
+    print(near(remap(5.0f, 0.0f, 10.0f, 100.0f, 200.0f), 150.0f));                                  
+    print(near(smoothstep(0.0f, 1.0f, -1.0f), 0.0f) && near(smoothstep(0.0f, 1.0f, 2.0f), 1.0f) && near(smoothstep(0.0f, 1.0f, 0.5f), 0.5f));   
+    print(near(smootherstep(0.0f, 1.0f, 0.5f), 0.5f) && near(smootherstep(0.0f, 1.0f, 0.0f), 0.0f));   
 
-    // every named curve starts at 0 and ends at 1 (bounce and elastic included)
     var names = vec_of("linear");
     names.push("in_quad");
     names.push("out_quad");
@@ -51,50 +50,44 @@ fn main() {
         if !near(ease(id, 0.0f), 0.0f) || !near(ease(id, 1.0f), 1.0f) { ends_ok = false; print("bad ends: " + names.get(i)); }
         i = i + 1;
     }
-    print(ends_ok);                                                                                  // true
-    print(ease_id("nonsense") == 0 && ease_id("linear") == 0 && ease_id("in_quad") != ease_id("out_quad"));   // true
-    print(ease_in_quad(0.5f) < 0.5f && ease_out_quad(0.5f) > 0.5f && near(ease_in_out_quad(0.5f), 0.5f));   // true
-    print(near(ease_in_quad(0.5f), 0.25f) && near(ease_out_quad(0.5f), 0.75f) && near(ease_in_cubic(0.5f), 0.125f));   // true
-    print(near(ease_in_out_sine(0.5f), 0.5f) && near(ease_in_out_cubic(0.5f), 0.5f) && ease_in_out_cubic(0.25f) < 0.25f);   // true
-    // back pulls below 0 on the way in and goes past 1 on the way out; bounce stays inside 0..1; elastic goes past 1
-    print(ease_in_back(0.2f) < 0.0f && ease_out_back(0.8f) > 1.0f && ease_out_bounce(0.5f) > 0.0f && ease_out_bounce(0.5f) < 1.0f && ease_out_elastic(0.4f) > 1.0f);   // true
-    // the function names and the numbered curves agree
-    print(near(ease_out_expo(0.4f), ease(ease_id("out_expo"), 0.4f)) && near(ease_out_bounce(0.7f), ease(ease_id("out_bounce"), 0.7f)));   // true
-    // outside 0..1 is clamped
-    print(near(ease(ease_id("in_quad"), -3.0f), 0.0f) && near(ease(ease_id("in_quad"), 5.0f), 1.0f));   // true
+    print(ends_ok);                                                                                  
+    print(ease_id("nonsense") == 0 && ease_id("linear") == 0 && ease_id("in_quad") != ease_id("out_quad"));   
+    print(ease_in_quad(0.5f) < 0.5f && ease_out_quad(0.5f) > 0.5f && near(ease_in_out_quad(0.5f), 0.5f));   
+    print(near(ease_in_quad(0.5f), 0.25f) && near(ease_out_quad(0.5f), 0.75f) && near(ease_in_cubic(0.5f), 0.125f));   
+    print(near(ease_in_out_sine(0.5f), 0.5f) && near(ease_in_out_cubic(0.5f), 0.5f) && ease_in_out_cubic(0.25f) < 0.25f);   
+    
+    print(ease_in_back(0.2f) < 0.0f && ease_out_back(0.8f) > 1.0f && ease_out_bounce(0.5f) > 0.0f && ease_out_bounce(0.5f) < 1.0f && ease_out_elastic(0.4f) > 1.0f);   
+    
+    print(near(ease_out_expo(0.4f), ease(ease_id("out_expo"), 0.4f)) && near(ease_out_bounce(0.7f), ease(ease_id("out_bounce"), 0.7f)));   
+    
+    print(near(ease(ease_id("in_quad"), -3.0f), 0.0f) && near(ease(ease_id("in_quad"), 5.0f), 1.0f));   
 
-    // a one-shot tween: halfway after half the time, finished at the end and stays there
     var tw = Tween::new(0.0f, 10.0f, 2.0f, "linear");
-    print(near(tw.value(), 0.0f) && !tw.finished());                                                 // true
-    print(near(tw.step(1.0f), 5.0f) && !tw.finished());                                              // true
-    print(near(tw.step(1.0f), 10.0f) && tw.finished() && near(tw.step(5.0f), 10.0f));                // true
+    print(near(tw.value(), 0.0f) && !tw.finished());                                                 
+    print(near(tw.step(1.0f), 5.0f) && !tw.finished());                                              
+    print(near(tw.step(1.0f), 10.0f) && tw.finished() && near(tw.step(5.0f), 10.0f));                
     tw.restart();
-    print(near(tw.value(), 0.0f) && !tw.finished());                                                 // true
+    print(near(tw.value(), 0.0f) && !tw.finished());                                                 
 
-    // a delay holds the start value; the curve's clock starts after it
     var late = Tween::new(0.0f, 10.0f, 1.0f, "linear");
     late.set_delay(0.5f);
-    print(near(late.step(0.4f), 0.0f) && near(late.step(0.6f), 5.0f) && !late.finished() && near(late.step(0.9f), 10.0f) && late.finished());   // true
+    print(near(late.step(0.4f), 0.0f) && near(late.step(0.6f), 5.0f) && !late.finished() && near(late.step(0.9f), 10.0f) && late.finished());   
 
-    // loop jumps back (a quarter into the second round); ping-pong goes out and back
     var lp = Tween::new(0.0f, 4.0f, 1.0f, "linear");
     lp.set_mode(1);
-    print(near(lp.step(1.25f), 1.0f) && !lp.finished());                                             // true
+    print(near(lp.step(1.25f), 1.0f) && !lp.finished());                                             
     var pq = Tween::new(0.0f, 4.0f, 1.0f, "linear");
     pq.set_mode(2);
-    print(near(pq.step(0.75f), 3.0f) && near(pq.step(0.5f), 3.0f) && near(pq.step(0.75f), 0.0f) && near(pq.step(0.25f), 1.0f));   // true
+    print(near(pq.step(0.75f), 3.0f) && near(pq.step(0.5f), 3.0f) && near(pq.step(0.75f), 0.0f) && near(pq.step(0.25f), 1.0f));   
 
-    // reverse keeps the current value as the new start
     var rv = Tween::new(0.0f, 8.0f, 2.0f, "linear");
     rv.step(1.0f);
     rv.reverse();
-    print(near(rv.value(), 4.0f) && near(rv.step(1.0f), 2.0f) && near(rv.step(1.0f), 0.0f));          // true
+    print(near(rv.value(), 4.0f) && near(rv.step(1.0f), 2.0f) && near(rv.step(1.0f), 0.0f));          
 
-    // a zero-length tween is already at its end
     var instant = Tween::new(3.0f, 7.0f, 0.0f, "in_quad");
-    print(near(instant.value(), 7.0f) && instant.finished());                                         // true
+    print(near(instant.value(), 7.0f) && instant.finished());                                         
 
-    // damping: moves toward the target, never past it, settles, and takes about the same path however time is sliced
     var d = Damp::new(0.0f);
     var past = false;
     var k = 0;
@@ -103,26 +96,25 @@ fn main() {
         if v > 10.0f { past = true; }
         k = k + 1;
     }
-    print(!past && near(d.value, 10.0f));                                                             // true
+    print(!past && near(d.value, 10.0f));                                                             
     var coarse = Damp::new(0.0f);
     var fine = Damp::new(0.0f);
     coarse.step(10.0f, 0.5f, 0.1f);
     var f = 0;
     while f < 10 { fine.step(10.0f, 0.5f, 0.01f); f = f + 1; }
-    print(coarse.value - fine.value < 0.2f && fine.value - coarse.value < 0.2f);                      // true
+    print(coarse.value - fine.value < 0.2f && fine.value - coarse.value < 0.2f);                      
     var first = Damp::new(0.0f);
-    print(first.step(10.0f, 0.3f, 0.016f) < 0.5f);                                                    // true (no sudden jump)
+    print(first.step(10.0f, 0.3f, 0.016f) < 0.5f);                                                    
 
-    // key tracks: before, between (eased), after
     var times = vec_of(0.0f);
     times.push(1.0f);
     times.push(3.0f);
     var values = vec_of(10.0f);
     values.push(20.0f);
     values.push(0.0f);
-    print(near(track_sample(&times, &values, -1.0f, 0), 10.0f) && near(track_sample(&times, &values, 0.5f, 0), 15.0f));   // true
-    print(near(track_sample(&times, &values, 2.0f, 0), 10.0f) && near(track_sample(&times, &values, 9.0f, 0), 0.0f));     // true
-    print(near(track_sample(&times, &values, 0.5f, ease_id("in_quad")), 12.5f));                      // true
+    print(near(track_sample(&times, &values, -1.0f, 0), 10.0f) && near(track_sample(&times, &values, 0.5f, 0), 15.0f));   
+    print(near(track_sample(&times, &values, 2.0f, 0), 10.0f) && near(track_sample(&times, &values, 9.0f, 0), 0.0f));     
+    print(near(track_sample(&times, &values, 0.5f, ease_id("in_quad")), 12.5f));                      
     let none = Vec<Float> { data: [], len: 0 };
-    print(near(track_sample(&none, &none, 1.0f, 0), 0.0f));                                           // true
+    print(near(track_sample(&none, &none, 1.0f, 0), 0.0f));                                           
 }

@@ -1,5 +1,5 @@
-// `PostFx::watch` (the composite pass read from files that rebuild when saved) checked with `use testing;`. Opens a hidden OpenGL window, so it needs a graphics
-// driver and the LWJGL libraries on the class path. A good run prints one line: "postfx watch: N passed, 0 failed".
+
+
 use graphics;
 use postfx;
 use window;

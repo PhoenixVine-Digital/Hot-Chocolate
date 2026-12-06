@@ -1,5 +1,5 @@
-// `world.count()`, `world.count(Component)`, `world.ids()`, `world.ids(Component)`: ask the world how many entities there are, or which ids have a component (a `Vec<Int>`), from ordinary code.
-// `world.get(id)` finds an entity by its id in one step (the world remembers each entity's place), whatever the number of entities.
+
+
 use ecs;
 
 component Pos { x: Int }
@@ -29,7 +29,7 @@ fn main() {
     print(total == 40);
 
     world.despawn(a);
-    world.run_all();                       // the despawn happens here
+    world.run_all();                       
     print(world.count() == 2 && world.count(Name) == 1);
     let everyone = world.ids();
     print(everyone.length() == 2);
@@ -39,7 +39,6 @@ fn main() {
         None => { print(true); }
     }
 
-    // many entities: the lookups stay one step each
     var k = 0;
     var last = 0;
     while k < 20000 {

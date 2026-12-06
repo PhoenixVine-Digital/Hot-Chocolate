@@ -1,17 +1,4 @@
-// Regular expressions -- `use regex;`. See stdlib/README.md. Depends on `vec`, `option` and `result`. The patterns are Java's (`\d` a digit, `\w` a word letter, `(...)` a group,
-// `[a-z]+`, `a|b`, `^` and `$`...). In an HC string write a backslash twice: "\\d+".
-//
-//     match regex_compile("(\\w+)@(\\w+)\\.com") {
-//         Ok { value: re } => {
-//             print(re.is_match("ann@example.com"));              // true: the whole text fits
-//             match re.find("mail ann@example.com now") {          // the first place it fits anywhere in the text
-//                 Some { value: m } => print(m.group(1)),          // ann   (group 0 is everything that matched, 1 the first bracket)
-//                 None => {}
-//             }
-//             print(re.replace_all("a@b.com c@d.com", "<$1>"));    // <a> <c>   ($1 is the first bracket)
-//         }
-//         Err { error: why } => print(why),                       // the pattern was not valid
-//     }
+
 
 extern class __RxCS = "java.lang.CharSequence" {}
 extern class __RxSB = "java.lang.StringBuilder" {
@@ -42,7 +29,6 @@ fn rx_text(s: String) -> __RxCS {
     return __RxSB::new(s) as __RxCS;
 }
 
-// One place the pattern fitted: where it starts and ends in the text (`end` is just past the last letter) and the text of the whole match and of each bracket.
 pub struct RegexMatch {
     start: Int,
     end: Int,
@@ -50,7 +36,7 @@ pub struct RegexMatch {
 }
 
 impl RegexMatch {
-    // Group 0 is the whole match, 1 the first bracket, and so on ("" for a bracket that did not take part).
+    
     fn group(&self, n: Int) -> String {
         if n < 0 || n >= self.groups.length() { return ""; }
         return self.groups.get(n);
@@ -60,7 +46,6 @@ impl RegexMatch {
         return self.groups.get(0);
     }
 
-    // How many brackets the pattern has.
     fn group_count(&self) -> Int {
         return self.groups.length() - 1;
     }
@@ -82,7 +67,6 @@ fn rx_match_here(m: &__RxMatcher) -> RegexMatch {
     return RegexMatch { start: m.start(), end: m.end(), groups: groups };
 }
 
-// Compiles a pattern, or says why it is not a valid one.
 pub fn regex_compile(source: String) -> Result<Regex, String> {
     try {
         return Result<Regex, String>::Ok { value: Regex { pattern: __RxPattern::compile(source, 0), source: source } };
@@ -91,7 +75,6 @@ pub fn regex_compile(source: String) -> Result<Regex, String> {
     }
 }
 
-// The same, ignoring the difference between capital and small letters.
 pub fn regex_compile_ignore_case(source: String) -> Result<Regex, String> {
     try {
         return Result<Regex, String>::Ok { value: Regex { pattern: __RxPattern::compile(source, 2), source: source } };
@@ -100,7 +83,6 @@ pub fn regex_compile_ignore_case(source: String) -> Result<Regex, String> {
     }
 }
 
-// A pattern that matches `text` exactly as written (every special character made plain).
 pub fn regex_escape(text: String) -> String {
     return __RxPattern::quote(text);
 }
@@ -110,22 +92,18 @@ impl Regex {
         return self.source;
     }
 
-    // Does the pattern fit the whole of `text`?
     fn is_match(&self, text: String) -> Bool {
         return self.pattern.matcher(rx_text(text)).matches();
     }
 
-    // Does the pattern fit anywhere inside `text`?
     fn contains(&self, text: String) -> Bool {
         return self.pattern.matcher(rx_text(text)).find();
     }
 
-    // The first place the pattern fits inside `text`.
     fn find(&self, text: String) -> Option<RegexMatch> {
         return self.find_from(text, 0);
     }
 
-    // The first fit that starts at or after position `from`.
     fn find_from(&self, text: String, from: Int) -> Option<RegexMatch> {
         if from < 0 || from > text.length() { return None; }
         let m = self.pattern.matcher(rx_text(text));
@@ -133,7 +111,6 @@ impl Regex {
         return None;
     }
 
-    // Every non-overlapping fit, in order.
     fn find_all(&self, text: String) -> Vec<RegexMatch> {
         var out = Vec<RegexMatch> { data: [], len: 0 };
         let m = self.pattern.matcher(rx_text(text));
@@ -143,7 +120,6 @@ impl Regex {
         return out;
     }
 
-    // The text of every fit (group 0 of each), for when that is all you want.
     fn matches_in(&self, text: String) -> Vec<String> {
         var out = Vec<String> { data: [], len: 0 };
         let m = self.pattern.matcher(rx_text(text));
@@ -153,7 +129,6 @@ impl Regex {
         return out;
     }
 
-    // Replaces every fit; `$1`, `$2` in `replacement` stand for the brackets (write `\\$` for a dollar sign).
     fn replace_all(&self, text: String, replacement: String) -> String {
         return self.pattern.matcher(rx_text(text)).replaceAll(replacement);
     }
@@ -162,7 +137,6 @@ impl Regex {
         return self.pattern.matcher(rx_text(text)).replaceFirst(replacement);
     }
 
-    // The pieces of `text` between the fits of the pattern: with `,\\s*` "a, b,c" gives a, b, c.
     fn split(&self, text: String) -> Vec<String> {
         var out = Vec<String> { data: [], len: 0 };
         let parts = self.pattern.split(rx_text(text));

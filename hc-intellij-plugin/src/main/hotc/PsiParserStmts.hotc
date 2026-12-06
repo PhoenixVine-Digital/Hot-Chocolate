@@ -1,7 +1,5 @@
 module hc.intellij.front;
 
-// Blocks and statements. See PsiParserCore.hotc for what this parser is and how it is checked.
-
 fn pp_block(b: &PbBuilder) {
     let m = b.mark();
     pp_expect(b, Tk::LBRACE, "'\{'");
@@ -15,7 +13,7 @@ fn pp_block(b: &PbBuilder) {
 }
 
 fn pp_statement(b: &PbBuilder) {
-    // `@server print(..);` / `@client if .. { }`: a side marker in front of a statement
+    
     if pp_at(b, Tk::AT) { pp_leading_annotations(b); }
     if pp_at_kw(b, "let") || pp_at_kw(b, "var") { pp_let_stmt(b); return; }
     if pp_at_kw(b, "if") { pp_if_or_if_let_or_dev_stmt(b); return; }
@@ -129,7 +127,7 @@ fn pp_try_stmt(b: &PbBuilder) {
 
 fn pp_let_stmt(b: &PbBuilder) {
     let m = b.mark();
-    b.advanceLexer(); // let / var
+    b.advanceLexer(); 
     pp_expect(b, Tk::IDENT, "a variable name");
     if pp_at(b, Tk::COLON) {
         b.advanceLexer();
@@ -176,7 +174,6 @@ fn pp_if_stmt(b: &PbBuilder) {
     m.done(El::IF_STMT);
 }
 
-// `if dev { ... }` -- compiled out of release builds.
 fn pp_dev_if_stmt(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "if");
@@ -198,7 +195,6 @@ fn pp_if_let_stmt(b: &PbBuilder) {
     m.done(El::IF_LET_STMT);
 }
 
-// `Name`, `Name::Inner`, `Name { field: bind, ... }`, `Name(a, b)`
 fn pp_variant_pattern(b: &PbBuilder) {
     let m = b.mark();
     pp_expect(b, Tk::IDENT, "a variant name");
@@ -236,7 +232,6 @@ fn pp_variant_pattern(b: &PbBuilder) {
     m.done(El::VARIANT_PATTERN);
 }
 
-// A loop body: a block, or (the language allows it) a single statement wrapped in a synthetic BLOCK.
 fn pp_block_or_single_stmt(b: &PbBuilder) {
     if pp_at(b, Tk::LBRACE) {
         pp_block(b);
@@ -283,7 +278,6 @@ fn pp_match_stmt(b: &PbBuilder) {
     m.done(El::MATCH_STMT);
 }
 
-// A match arm's pattern: a literal (incl. a negative number) or a variant pattern.
 fn pp_match_pattern(b: &PbBuilder) {
     let is_negative_number = pp_at_op(b, "-") && (pp_la(b, 1, Tk::INT) || pp_la(b, 1, Tk::LONG));
     if is_negative_number || pp_at_literal(b) {

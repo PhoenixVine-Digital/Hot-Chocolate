@@ -1,28 +1,4 @@
-// Config files you write by hand -- `use config;`. See stdlib/README.md. Depends on `vec`, `strings`, `option`, `result` and `fs`.
-// (`settings` keeps a game's options as JSON; this reads the friendlier `name = value` text format, with `[sections]` and comments.)
-//
-//     # game.ini
-//     title = "My Game"           # a comment after a value
-//     [window]
-//     width = 1280
-//     fullscreen = no
-//     [audio]
-//     volume = 0.8
-//     devices = speakers, headphones
-//
-//     match config_load("game.ini") {
-//         Ok { value: cfg } => {
-//             print(cfg.get("title", "untitled"));                // My Game
-//             print(cfg.get_int("window.width", 800));            // 1280  (a name inside a section is `section.name`)
-//             print(cfg.get_bool("window.fullscreen", true));     // false
-//             print(cfg.get_list("audio.devices").length());      // 2
-//         }
-//         Err { error: why } => print(why),                       // "game.ini: line 4: expected name = value"
-//     }
-//
-// Format: one `name = value` per line; `[section]` lines start a section (its names are looked up as `section.name`, and a section may itself contain dots); a line starting with `#` or `;` is a comment,
-// and so is the end of a value after a space and `#` or `;`. Text in "double quotes" may use \n \t \" \\ and keeps spaces, `#` and `;`; 'single quotes' keep everything as it is.
-// When a name is given twice the last one wins. `get_bool` understands true/false, yes/no, on/off and 1/0. Every `get` takes the value to use when the name is missing (or is not a number, for `get_int`/`get_float`).
+
 
 extern class __CfgSys = "java.lang.System" {
     static fn getenv(name: String) -> String;
@@ -43,7 +19,6 @@ fn cfg_char(s: String, i: Int) -> Int {
     return s.codePointAt(i);
 }
 
-// The index of a comment marker (# or ;) that has a space or tab before it, or -1.
 fn cfg_comment_start(s: String) -> Int {
     var i = 1;
     while i < s.length() {
@@ -54,7 +29,6 @@ fn cfg_comment_start(s: String) -> Int {
     return -1;
 }
 
-// Is what is left after a closing quote or bracket empty or a comment?
 fn cfg_only_comment(rest: String) -> Bool {
     let r = rest.trim();
     if r.length() == 0 { return true; }
@@ -62,7 +36,6 @@ fn cfg_only_comment(rest: String) -> Bool {
     return c == 35 || c == 59;
 }
 
-// Turns the text after `=` into the value: unquoted text loses its comment and surrounding spaces; quoted text is read up to its closing quote.
 fn cfg_value(raw: String) -> Result<String, String> {
     let s = raw.trim();
     if s.length() == 0 { return Ok { value: "" }; }
@@ -101,7 +74,6 @@ fn cfg_value(raw: String) -> Result<String, String> {
     return Ok { value: s };
 }
 
-// Does this value need quotes to be read back the same?
 fn cfg_needs_quotes(v: String) -> Bool {
     if v.length() == 0 { return false; }
     if v != v.trim() { return true; }
@@ -132,14 +104,12 @@ fn cfg_quote(v: String) -> String {
     return out + "\"";
 }
 
-// The part of a full name before its last dot ("" when there is none).
 fn cfg_section_of(full: String) -> String {
     let d = full.lastIndexOf(".");
     if d < 0 { return ""; }
     return full.substring(0, d);
 }
 
-// Reads config text. A mistake is reported as `line N: ...`.
 pub fn config_parse(text: String) -> Result<Config, String> {
     var cfg = Config { names: cfg_empty_list(), values: cfg_empty_list() };
     let lines = str_lines(text);
@@ -177,7 +147,6 @@ pub fn config_parse(text: String) -> Result<Config, String> {
     return Ok { value: cfg };
 }
 
-// Reads a config file. A problem (no such file, or a mistake in it) comes back with the file name in front.
 pub fn config_load(path: String) -> Result<Config, String> {
     match fs_read_file(path) {
         Ok { value: text } => {
@@ -191,7 +160,7 @@ pub fn config_load(path: String) -> Result<Config, String> {
 }
 
 impl Config {
-    // A config with nothing in it (fill it with `set`, or use it as the defaults to `merge` a file onto).
+    
     static fn new() -> Config {
         return Config { names: cfg_empty_list(), values: cfg_empty_list() };
     }
@@ -246,7 +215,6 @@ impl Config {
         return fallback;
     }
 
-    // A comma-separated value as a list: `a, b, "c d"` and `[a, b]` both work. A missing or empty value gives an empty list.
     fn get_list(&self, key: String) -> Vec<String> {
         var out = cfg_empty_list();
         let i = self.find(key);
@@ -297,7 +265,6 @@ impl Config {
         self.values.remove(i);
     }
 
-    // Every full name (`section.name`), in the order they were first set.
     fn keys(&self) -> Vec<String> {
         var out = cfg_empty_list();
         var i = 0;
@@ -308,7 +275,6 @@ impl Config {
         return out;
     }
 
-    // The section names in use, in order ("" for the names that are in no section is not listed).
     fn sections(&self) -> Vec<String> {
         var out = cfg_empty_list();
         var i = 0;
@@ -320,7 +286,6 @@ impl Config {
         return out;
     }
 
-    // The names inside one section, without the section in front ("" asks for the names in no section).
     fn keys_in(&self, section: String) -> Vec<String> {
         var out = cfg_empty_list();
         var i = 0;
@@ -334,7 +299,6 @@ impl Config {
         return out;
     }
 
-    // Puts every value of `other` on top of this one (use it to lay a user's file over the defaults).
     fn merge(&mut self, other: &Config) {
         var i = 0;
         while i < other.names.length() {
@@ -343,7 +307,6 @@ impl Config {
         }
     }
 
-    // Lets environment variables override values: for the name `window.width` and the prefix `GAME_` the variable `GAME_WINDOW_WIDTH` is looked at (dots and dashes become underscores, letters are capitals).
     fn apply_env(&mut self, prefix: String) {
         var i = 0;
         while i < self.names.length() {
@@ -354,7 +317,6 @@ impl Config {
         }
     }
 
-    // The text that `config_parse` reads back to the same config: names with no section first, then each section in turn.
     fn to_text(&self) -> String {
         var out = "";
         let order = self.sections();
@@ -389,7 +351,6 @@ impl Config {
         return out;
     }
 
-    // Writes the config to a file (it replaces what was there). Comments in a file you read are not kept.
     fn save(&self, path: String) -> Result<Bool, String> {
         return fs_write_file(path, self.to_text());
     }

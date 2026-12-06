@@ -1,11 +1,4 @@
-// Files and paths -- `use fs;`. See stdlib/README.md.
-//
-// Reading and writing are whole-file and UTF-8. Anything that can fail for a reason the caller cares about returns a
-// `Result<_, String>` whose error is the Java exception's message; simple questions (`fs_exists`, `fs_is_dir`) just
-// answer. Paths may use `/` or `\` -- the path helpers accept either and join with `/`, which every JVM accepts on
-// every OS.
-//
-// Depends on `vec`, `option`, `result` and `strings` (directory listings come back sorted).
+
 
 extern class __FsFile = "java.io.File" {
     fn new(path: String) -> Self;
@@ -55,8 +48,6 @@ extern class __FsException = "java.lang.Exception" {
     fn getMessage(&self) -> String;
 }
 
-// --- questions about a path ---
-
 pub fn fs_exists(path: String) -> Bool {
     return __FsFile::new(path).exists();
 }
@@ -69,14 +60,10 @@ pub fn fs_is_dir(path: String) -> Bool {
     return __FsFile::new(path).isDirectory();
 }
 
-// Size in bytes (0 for a missing file or a directory).
 pub fn fs_file_size(path: String) -> Long {
     return __FsFile::new(path).length();
 }
 
-// --- reading and writing ---
-
-// The whole file as text, or the reason it could not be read.
 pub fn fs_read_file(path: String) -> Result<String, String> {
     try {
         let text = __FsFiles::readString(__FsPaths::get(path, ["x"; 0]));
@@ -86,8 +73,6 @@ pub fn fs_read_file(path: String) -> Result<String, String> {
     }
 }
 
-// The file's lines, without their line endings (both `\n` and `\r\n` count; a final line ending does not add an
-// empty last line). `None` when the file cannot be read -- use `fs_read_file` when you need the reason.
 pub fn fs_read_lines(path: String) -> Option<Vec<String>> {
     try {
         let text = __FsFiles::readString(__FsPaths::get(path, ["x"; 0]));
@@ -101,7 +86,6 @@ pub fn fs_read_lines(path: String) -> Option<Vec<String>> {
     }
 }
 
-// Writes `lines` to the file, each followed by a newline (replacing the file's contents). `Ok(true)` on success.
 pub fn fs_write_lines(path: String, lines: &Vec<String>) -> Result<Bool, String> {
     var text = "";
     var i = 0;
@@ -112,7 +96,6 @@ pub fn fs_write_lines(path: String, lines: &Vec<String>) -> Result<Bool, String>
     return fs_write_file(path, text);
 }
 
-// Replaces the file's contents (creating it if needed). `Ok(true)` on success.
 pub fn fs_write_file(path: String, content: String) -> Result<Bool, String> {
     try {
         let w = __FsWriter::new(path, __FsCharset::forName("UTF-8"));
@@ -124,7 +107,6 @@ pub fn fs_write_file(path: String, content: String) -> Result<Bool, String> {
     }
 }
 
-// Adds `content` to the end of the file (creating it if needed). `Ok(true)` on success.
 pub fn fs_append_file(path: String, content: String) -> Result<Bool, String> {
     try {
         let w = __FsAppendWriter::new(path, __FsCharset::forName("UTF-8"), true);
@@ -136,11 +118,6 @@ pub fn fs_append_file(path: String, content: String) -> Result<Bool, String> {
     }
 }
 
-// --- bytes ---
-//
-// Binary data is a `Vec<Int>` of byte values 0..255.
-
-// The whole file as bytes, or the reason it could not be read.
 pub fn fs_read_bytes(path: String) -> Result<Vec<Int>, String> {
     try {
         let raw = __FsFiles::readAllBytes(__FsPaths::get(path, ["x"; 0]));
@@ -174,32 +151,13 @@ fn fs_write_bytes_mode(path: String, bytes: &Vec<Int>, append: Bool) -> Result<B
     }
 }
 
-// Replaces the file's contents with `bytes` (each taken modulo 256). `Ok(true)` on success.
 pub fn fs_write_bytes(path: String, bytes: &Vec<Int>) -> Result<Bool, String> {
     return fs_write_bytes_mode(path, bytes, false);
 }
 
-// Adds `bytes` to the end of the file (creating it if needed). `Ok(true)` on success.
 pub fn fs_append_bytes(path: String, bytes: &Vec<Int>) -> Result<Bool, String> {
     return fs_write_bytes_mode(path, bytes, true);
 }
-
-// --- streaming lines ---
-//
-// For files too big to hold in memory, or output produced a line at a time. Always `close` when done:
-//
-//     match fs_open_lines("big.log") {
-//         Ok { value: reader } => {
-//             while true {
-//                 match reader.next() {
-//                     Some { value: line } => { ... }
-//                     None => { break; }
-//                 }
-//             }
-//             reader.close();
-//         }
-//         Err { error } => { print(error); }
-//     }
 
 pub struct LineReader {
     reader: __FsReader,
@@ -214,7 +172,6 @@ pub fn fs_open_lines(path: String) -> Result<LineReader, String> {
     }
 }
 
-// The next line without its line ending, or `None` at the end of the file.
 pub fn linereader_next(r: &LineReader) -> Option<String> {
     try {
         let line = r.reader.readLine();
@@ -245,17 +202,14 @@ fn fs_open_writer_mode(path: String, append: Bool) -> Result<LineWriter, String>
     }
 }
 
-// Opens `path` for writing lines, replacing its contents.
 pub fn fs_create_lines(path: String) -> Result<LineWriter, String> {
     return fs_open_writer_mode(path, false);
 }
 
-// Opens `path` for writing lines after its current contents.
 pub fn fs_append_lines(path: String) -> Result<LineWriter, String> {
     return fs_open_writer_mode(path, true);
 }
 
-// Writes `line` followed by a newline.
 pub fn linewriter_write(w: &LineWriter, line: String) {
     try {
         w.writer.write(line + "\n");
@@ -270,9 +224,6 @@ pub fn linewriter_close(w: &LineWriter) {
     }
 }
 
-// --- directories ---
-
-// The names (not full paths) of the entries of directory `path`, sorted; empty when `path` is not a directory.
 pub fn fs_list_dir(path: String) -> Vec<String> {
     var names = vec_of("");
     names.clear();
@@ -286,7 +237,6 @@ pub fn fs_list_dir(path: String) -> Vec<String> {
     return str_sort(names);
 }
 
-// Creates `path` and any missing parents. True when the directory exists afterwards.
 pub fn fs_create_dirs(path: String) -> Bool {
     let dir = __FsFile::new(path);
     if dir.isDirectory() { return true; }
@@ -294,13 +244,10 @@ pub fn fs_create_dirs(path: String) -> Bool {
     return dir.isDirectory();
 }
 
-// Deletes one file or one empty directory (see `fs_delete_all` for a whole tree). True when something was deleted.
 pub fn fs_delete(path: String) -> Bool {
     return __FsFile::new(path).delete();
 }
 
-// Deletes `path` and everything under it. A symbolic link is removed as a link -- what it points at is never followed or
-// touched -- and a file system root (`/`, `C:\`) is refused. True when `path` existed and is gone afterwards.
 pub fn fs_delete_all(path: String) -> Bool {
     let target = __FsFile::new(path);
     if !target.exists() { return false; }
@@ -320,13 +267,10 @@ pub fn fs_delete_all(path: String) -> Bool {
     return target.delete();
 }
 
-// --- path strings (no file system access) ---
-
 fn path_is_sep(c: Int) -> Bool {
     return c == 47 || c == 92;
 }
 
-// Index of the last `/` or `\`, or -1.
 fn path_last_sep(p: String) -> Int {
     var i = p.length() - 1;
     while i >= 0 {
@@ -336,8 +280,6 @@ fn path_last_sep(p: String) -> Int {
     return -1;
 }
 
-// `a` and `b` with exactly one `/` between them (`path_join("src/", "main")` and `path_join("src", "main")` are both
-// `"src/main"`). An empty side returns the other one.
 pub fn path_join(a: String, b: String) -> String {
     if a.length() == 0 { return b; }
     if b.length() == 0 { return a; }
@@ -345,21 +287,17 @@ pub fn path_join(a: String, b: String) -> String {
     return a + "/" + b;
 }
 
-// The last component: `path_file_name("a/b/c.txt")` is `"c.txt"`.
 pub fn path_file_name(p: String) -> String {
     let at = path_last_sep(p);
     return p.substring(at + 1, p.length());
 }
 
-// Everything before the last component, without the trailing separator (`""` when there is none).
 pub fn path_parent(p: String) -> String {
     let at = path_last_sep(p);
     if at <= 0 { return ""; }
     return p.substring(0, at);
 }
 
-// The extension of the last component without the dot (`"txt"`), or `""`. A leading dot (`.gitignore`) is not an
-// extension.
 pub fn path_extension(p: String) -> String {
     let name = path_file_name(p);
     var dot = name.length() - 1;
@@ -370,7 +308,6 @@ pub fn path_extension(p: String) -> String {
     return "";
 }
 
-// The last component without its extension: `path_stem("a/b/c.txt")` is `"c"`.
 pub fn path_stem(p: String) -> String {
     let name = path_file_name(p);
     let ext = path_extension(p);

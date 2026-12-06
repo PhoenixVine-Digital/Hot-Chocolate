@@ -1,4 +1,4 @@
-// Expected (with `--side client`): a compile error -- the method `Player::heal_server` is server code, which a client build leaves out, but the client's `main` calls it.
+
 struct Player {
     hp: Int,
 }

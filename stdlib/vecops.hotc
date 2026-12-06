@@ -1,22 +1,4 @@
-// Searching, mapping, filtering and sorting `Vec`s -- `use vecops;`. See stdlib/README.md. Depends on `vec`.
-//
-// Hot Chocolate has no function types: a lambda (`|x| x * 2`) can only be passed where a single-method INTERFACE is
-// expected, and interfaces cannot be generic. So the helpers that take a lambda come in concrete flavours -- one set for
-// `Vec<Int>` (`..._ints`) and one for `Vec<String>` (`..._strings`) -- each with its own small interface, defined here:
-//
-//     let big = vec_filter_ints(&xs, |x| x > 10);
-//     let names = vec_map_strings(&words, |w| w.toUpperCase());
-//     let by_len = vec_sort_strings_by(words, |a, b| a.length() - b.length());
-//
-// For any other element type there is `vec_sort`, which needs no lambda: make the type implement `Ord`.
-//
-//     impl Ord for Item { fn compare(&self, other: &Item) -> Int { return self.price - other.price; } }
-//     let cheapest_first = vec_sort(items);
-//
-// All the sorts are stable merge sorts (O(n log n)). Functions that build a new list leave the input untouched; the sorts
-// take their input by value, like `str_sort`.
 
-// ---- Int ---------------------------------------------------------------------------------------------------------------
 
 interface IntPredicate {
     fn test(&self, x: Int) -> Bool;
@@ -26,7 +8,6 @@ interface IntMapper {
     fn apply(&self, x: Int) -> Int;
 }
 
-// Negative when `a` sorts before `b`, 0 when equal, positive when after.
 interface IntComparator {
     fn compare(&self, a: Int, b: Int) -> Int;
 }
@@ -45,7 +26,6 @@ fn ints_new() -> Vec<Int> {
     return Vec<Int> { data: [], len: 0 };
 }
 
-// The elements for which `keep` is true, in order.
 pub fn vec_filter_ints(v: &Vec<Int>, keep: &dyn IntPredicate) -> Vec<Int> {
     var out = ints_new();
     var i = 0;
@@ -56,7 +36,6 @@ pub fn vec_filter_ints(v: &Vec<Int>, keep: &dyn IntPredicate) -> Vec<Int> {
     return out;
 }
 
-// A new list with `f` applied to every element.
 pub fn vec_map_ints(v: &Vec<Int>, f: &dyn IntMapper) -> Vec<Int> {
     var out = ints_new();
     var i = 0;
@@ -67,7 +46,6 @@ pub fn vec_map_ints(v: &Vec<Int>, f: &dyn IntMapper) -> Vec<Int> {
     return out;
 }
 
-// True when at least one element passes (false for an empty list).
 pub fn vec_any_ints(v: &Vec<Int>, test: &dyn IntPredicate) -> Bool {
     var i = 0;
     while i < v.length() {
@@ -77,7 +55,6 @@ pub fn vec_any_ints(v: &Vec<Int>, test: &dyn IntPredicate) -> Bool {
     return false;
 }
 
-// True when every element passes (true for an empty list).
 pub fn vec_all_ints(v: &Vec<Int>, test: &dyn IntPredicate) -> Bool {
     var i = 0;
     while i < v.length() {
@@ -87,7 +64,6 @@ pub fn vec_all_ints(v: &Vec<Int>, test: &dyn IntPredicate) -> Bool {
     return true;
 }
 
-// Index of the first element that passes, or -1.
 pub fn vec_find_index_ints(v: &Vec<Int>, test: &dyn IntPredicate) -> Int {
     var i = 0;
     while i < v.length() {
@@ -97,7 +73,6 @@ pub fn vec_find_index_ints(v: &Vec<Int>, test: &dyn IntPredicate) -> Int {
     return -1;
 }
 
-// The sum, as a `Long` so it cannot overflow.
 pub fn vec_sum_ints(v: &Vec<Int>) -> Long {
     var total = 0L;
     var i = 0;
@@ -108,7 +83,6 @@ pub fn vec_sum_ints(v: &Vec<Int>) -> Long {
     return total;
 }
 
-// The elements joined with `sep`: `vec_join_ints(&xs, ", ")` is `"1, 2, 3"`.
 pub fn vec_join_ints(v: &Vec<Int>, sep: String) -> String {
     var out = "";
     var i = 0;
@@ -120,7 +94,6 @@ pub fn vec_join_ints(v: &Vec<Int>, sep: String) -> String {
     return out;
 }
 
-// Sorted by `cmp` (stable).
 pub fn vec_sort_ints_by(v: Vec<Int>, cmp: &dyn IntComparator) -> Vec<Int> {
     if v.length() <= 1 { return v; }
     let mid = v.length() / 2;
@@ -150,13 +123,10 @@ pub fn vec_sort_ints_by(v: Vec<Int>, cmp: &dyn IntComparator) -> Vec<Int> {
     return out;
 }
 
-// Sorted ascending.
 pub fn vec_sort_ints(v: Vec<Int>) -> Vec<Int> {
     let asc = IntAscending {};
     return vec_sort_ints_by(v, &asc);
 }
-
-// ---- String ------------------------------------------------------------------------------------------------------------
 
 interface StringPredicate {
     fn test(&self, s: String) -> Bool;
@@ -236,7 +206,6 @@ pub fn vec_find_index_strings(v: &Vec<String>, test: &dyn StringPredicate) -> In
     return -1;
 }
 
-// Sorted by `cmp` (stable).
 pub fn vec_sort_strings_by(v: Vec<String>, cmp: &dyn StringComparator) -> Vec<String> {
     if v.length() <= 1 { return v; }
     let mid = v.length() / 2;
@@ -266,21 +235,15 @@ pub fn vec_sort_strings_by(v: Vec<String>, cmp: &dyn StringComparator) -> Vec<St
     return out;
 }
 
-// Sorted ascending, code unit by code unit (`"Zebra"` before `"apple"`).
 pub fn vec_sort_strings(v: Vec<String>) -> Vec<String> {
     let asc = StringAscending {};
     return vec_sort_strings_by(v, &asc);
 }
 
-// ---- any element type: `Ord` -------------------------------------------------------------------------------------------
-
-// Implement this for a struct to make `vec_sort` work on lists of it. `compare` follows the same convention as
-// `IntComparator`: negative when `self` sorts first, 0 when equal, positive when `other` sorts first.
 interface Ord {
     fn compare(&self, other: &Self) -> Int;
 }
 
-// Sorted ascending by `T`'s own `compare` (stable merge sort).
 pub fn vec_sort<T: Ord>(v: Vec<T>) -> Vec<T> {
     if v.length() <= 1 { return v; }
     let mid = v.length() / 2;
@@ -310,16 +273,6 @@ pub fn vec_sort<T: Ord>(v: Vec<T>) -> Vec<T> {
     return out;
 }
 
-// ---- any element type, with lambdas: generic interfaces -----------------------------------------------------------------
-
-// The function-shaped interfaces behind the helpers below. A lambda (`|x| x * 2`) can be passed wherever one of these is
-// expected; the element types are inferred, including a `map` result type read off the lambda's body:
-//
-//     let names = vec_map(&items, |item| item.name);          // Vec<String>, from Vec<Item>
-//     let cheap = vec_filter(&items, |item| item.price < 10);
-//     let sorted = vec_sort_by(items, |a, b| a.price - b.price);
-//
-// A struct can implement them instead: `impl Predicate<Item> for IsCheap { fn test(&self, x: Item) -> Bool { ... } }`.
 interface Fn1<A, R> {
     fn call(&self, a: A) -> R;
 }
@@ -328,7 +281,6 @@ interface Predicate<T> {
     fn test(&self, x: T) -> Bool;
 }
 
-// Negative when `a` sorts before `b`, 0 when equal, positive when after.
 interface Comparator<T> {
     fn compare(&self, a: T, b: T) -> Int;
 }
@@ -337,7 +289,6 @@ interface Consumer<T> {
     fn accept(&self, x: T);
 }
 
-// A new list with `f` applied to every element.
 pub fn vec_map<T, U>(v: &Vec<T>, f: &dyn Fn1<T, U>) -> Vec<U> {
     var out = Vec<U> { data: [], len: 0 };
     var i = 0;
@@ -348,7 +299,6 @@ pub fn vec_map<T, U>(v: &Vec<T>, f: &dyn Fn1<T, U>) -> Vec<U> {
     return out;
 }
 
-// The elements for which `keep` is true, in order.
 pub fn vec_filter<T>(v: &Vec<T>, keep: &dyn Predicate<T>) -> Vec<T> {
     var out = Vec<T> { data: [], len: 0 };
     var i = 0;
@@ -359,7 +309,6 @@ pub fn vec_filter<T>(v: &Vec<T>, keep: &dyn Predicate<T>) -> Vec<T> {
     return out;
 }
 
-// True when at least one element passes (false for an empty list).
 pub fn vec_any<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Bool {
     var i = 0;
     while i < v.length() {
@@ -369,7 +318,6 @@ pub fn vec_any<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Bool {
     return false;
 }
 
-// True when every element passes (true for an empty list).
 pub fn vec_all<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Bool {
     var i = 0;
     while i < v.length() {
@@ -379,7 +327,6 @@ pub fn vec_all<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Bool {
     return true;
 }
 
-// Index of the first element that passes, or -1.
 pub fn vec_find_index<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Int {
     var i = 0;
     while i < v.length() {
@@ -389,7 +336,6 @@ pub fn vec_find_index<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Int {
     return -1;
 }
 
-// Calls `f` on every element, in order.
 pub fn vec_for_each<T>(v: &Vec<T>, f: &dyn Consumer<T>) {
     var i = 0;
     while i < v.length() {
@@ -398,8 +344,6 @@ pub fn vec_for_each<T>(v: &Vec<T>, f: &dyn Consumer<T>) {
     }
 }
 
-// `Some`/`None` of the element type, built inside a method of the list: a bare `Some { value: x }` only resolves in a function
-// whose return type is fixed, and in a generic function it takes the receiver's element type from here (same trick as `HashMap`).
 impl Vec<T> {
     fn some_at(&self, i: Int) -> Option<T> {
         return Some { value: self.get(i) };
@@ -414,9 +358,6 @@ impl Vec<T> {
     }
 }
 
-// Combines the elements left to right: `step(step(init, v[0]), v[1])` and so on. `A` is the accumulator type, whatever `init` is.
-//
-//     let total = vec_fold(&items, 0, |sum, item| sum + item.price);
 interface Folder<T, A> {
     fn step(&self, acc: A, x: T) -> A;
 }
@@ -431,7 +372,6 @@ pub fn vec_fold<T, A>(v: &Vec<T>, init: A, f: &dyn Folder<T, A>) -> A {
     return acc;
 }
 
-// The first element that passes, or `None`.
 pub fn vec_find<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Option<T> {
     var i = 0;
     while i < v.length() {
@@ -441,7 +381,6 @@ pub fn vec_find<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Option<T> {
     return v.none_of();
 }
 
-// How many elements pass.
 pub fn vec_count<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Int {
     var n = 0;
     var i = 0;
@@ -452,7 +391,6 @@ pub fn vec_count<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Int {
     return n;
 }
 
-// The first `n` elements (all of them when there are fewer).
 pub fn vec_take<T>(v: &Vec<T>, n: Int) -> Vec<T> {
     var out = Vec<T> { data: [], len: 0 };
     var i = 0;
@@ -463,7 +401,6 @@ pub fn vec_take<T>(v: &Vec<T>, n: Int) -> Vec<T> {
     return out;
 }
 
-// Everything after the first `n` elements.
 pub fn vec_skip<T>(v: &Vec<T>, n: Int) -> Vec<T> {
     var out = Vec<T> { data: [], len: 0 };
     var i = n;
@@ -475,7 +412,6 @@ pub fn vec_skip<T>(v: &Vec<T>, n: Int) -> Vec<T> {
     return out;
 }
 
-// `f` applied to every element, the lists it returns joined end to end.
 pub fn vec_flat_map<T, U>(v: &Vec<T>, f: &dyn Fn1<T, Vec<U>>) -> Vec<U> {
     var out = Vec<U> { data: [], len: 0 };
     var i = 0;
@@ -491,7 +427,6 @@ pub fn vec_flat_map<T, U>(v: &Vec<T>, f: &dyn Fn1<T, Vec<U>>) -> Vec<U> {
     return out;
 }
 
-// Pairs the elements of two lists position by position; stops at the shorter one. Needs `Tuple2` (`item0`, `item1`).
 pub fn vec_zip<A, B>(a: &Vec<A>, b: &Vec<B>) -> Vec<Tuple2<A, B>> {
     var out = Vec<Tuple2<A, B>> { data: [], len: 0 };
     var i = 0;
@@ -502,7 +437,6 @@ pub fn vec_zip<A, B>(a: &Vec<A>, b: &Vec<B>) -> Vec<Tuple2<A, B>> {
     return out;
 }
 
-// Splits into (the elements that pass, the ones that do not), each in order.
 pub fn vec_partition<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Tuple2<Vec<T>, Vec<T>> {
     var yes = Vec<T> { data: [], len: 0 };
     var no = Vec<T> { data: [], len: 0 };
@@ -514,7 +448,6 @@ pub fn vec_partition<T>(v: &Vec<T>, test: &dyn Predicate<T>) -> Tuple2<Vec<T>, V
     return tuple2(yes, no);
 }
 
-// Consecutive runs of `n` elements (the last may be shorter). `n` below 1 gives an empty list.
 pub fn vec_chunks<T>(v: &Vec<T>, n: Int) -> Vec<Vec<T>> {
     var out = Vec<Vec<T>> { data: [], len: 0 };
     if n < 1 { return out; }
@@ -532,7 +465,6 @@ pub fn vec_chunks<T>(v: &Vec<T>, n: Int) -> Vec<Vec<T>> {
     return out;
 }
 
-// Groups elements by a string key, groups and members both in first-seen order.
 pub fn vec_group_by<T>(v: &Vec<T>, key: &dyn Fn1<T, String>) -> Vec<Tuple2<String, Vec<T>>> {
     var out = Vec<Tuple2<String, Vec<T>>> { data: [], len: 0 };
     var i = 0;
@@ -557,7 +489,6 @@ pub fn vec_group_by<T>(v: &Vec<T>, key: &dyn Fn1<T, String>) -> Vec<Tuple2<Strin
     return out;
 }
 
-// The first element for each distinct key, in order.
 pub fn vec_distinct_by<T>(v: &Vec<T>, key: &dyn Fn1<T, String>) -> Vec<T> {
     var out = Vec<T> { data: [], len: 0 };
     var seen = Vec<String> { data: [], len: 0 };
@@ -573,7 +504,6 @@ pub fn vec_distinct_by<T>(v: &Vec<T>, key: &dyn Fn1<T, String>) -> Vec<T> {
     return out;
 }
 
-// The element `cmp` ranks highest (the first of equals), or `None` for an empty list. `vec_min_by` ranks lowest.
 pub fn vec_max_by<T>(v: &Vec<T>, cmp: &dyn Comparator<T>) -> Option<T> {
     if v.length() == 0 { return v.none_of(); }
     var best = v.get(0);
@@ -596,7 +526,6 @@ pub fn vec_min_by<T>(v: &Vec<T>, cmp: &dyn Comparator<T>) -> Option<T> {
     return v.some_of(best);
 }
 
-// Sorted by `cmp` (stable merge sort).
 pub fn vec_sort_by<T>(v: Vec<T>, cmp: &dyn Comparator<T>) -> Vec<T> {
     if v.length() <= 1 { return v; }
     let mid = v.length() / 2;

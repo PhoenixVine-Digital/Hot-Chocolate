@@ -1,5 +1,5 @@
-// `use gameloop;` -- a fixed-timestep loop driven by hand with `advance` (so it needs no real clock and prints the same every time):
-// a 60-steps-per-second simulation fed 144 frames per second, then one very long frame.
+
+
 use gameloop;
 
 fn main() {
@@ -7,30 +7,27 @@ fn main() {
     var frame = 0;
     var steps = 0;
     var alpha_ok = true;
-    while frame < 144 {                                       // one second of a 144 Hz display
+    while frame < 144 {                                       
         steps = steps + clock.advance(1.0f / 144.0f);
         if clock.alpha() < 0.0f || clock.alpha() >= 1.0f { alpha_ok = false; }
         frame = frame + 1;
     }
-    print(steps >= 59 && steps <= 60);                        // true: the simulation ran 60 steps for 144 frames
-    print(alpha_ok);                                          // true: alpha always in [0, 1)
-    print(clock.dropped_steps());                             // 0
+    print(steps >= 59 && steps <= 60);                        
+    print(alpha_ok);                                          
+    print(clock.dropped_steps());                             
 
-    // a frame that took half a second owes 30 steps, but at most 5 run per frame: the rest is dropped, not run late
     var late = FixedTimestep::new(60);
     let burst = late.advance(0.5f);
-    print(burst);                                             // 5
-    print(late.dropped_steps() >= 24 && late.dropped_steps() <= 25);   // true (25, give or take float rounding)
-    print(late.alpha() < 1.0f);                               // true
-    print(late.advance(0.0f));                                // 0: the backlog is gone, nothing is owed
-    print(late.steps_run());                                  // 5
+    print(burst);                                             
+    print(late.dropped_steps() >= 24 && late.dropped_steps() <= 25);   
+    print(late.alpha() < 1.0f);                               
+    print(late.advance(0.0f));                                
+    print(late.steps_run());                                  
 
-    // a limit of your own
     var careful = FixedTimestep::with_limit(30, 2);
-    print(careful.advance(1.0f));                             // 2
-    print(careful.step_seconds() > 0.033f && careful.step_seconds() < 0.034f);   // true
+    print(careful.advance(1.0f));                             
+    print(careful.step_seconds() > 0.033f && careful.step_seconds() < 0.034f);   
 
-    // negative time (a clock that stepped back) adds nothing
     var odd = FixedTimestep::new(60);
-    print(odd.advance(-1.0f));                                // 0
+    print(odd.advance(-1.0f));                                
 }

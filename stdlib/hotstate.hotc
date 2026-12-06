@@ -1,31 +1,4 @@
-// Keeping a running game's state across a code change that alters its structs -- `use hotstate;`. See stdlib/README.md. Depends on `vec`.
-//
-// `hotreload/` swaps method bodies into a running program, but the JVM refuses a change to what a struct holds (a field added, removed or retyped): live
-// objects cannot change class. This is the other way to do it, the way Erlang and Elm do: load the new version's classes beside the old, and COPY the
-// live state across, object by object, by field name.
-//
-//     var code = HotCode::load("build", "game", hot_system_loader());   // the folder `hc --watch` writes the game's classes into, and the game's main class
-//     var state = code.call0("make_world");                           // the first state, made by the game's own code
-//     while running {
-//         if code.poll() {                                            // the classes were rebuilt and have settled
-//             state = code.migrate(&state);                           // the old state, as the new version's structs
-//             print(code.report);                                     // what was dropped, and what was defaulted
-//         }
-//         code.call_with("tick", &state);                             // `fn tick(w: &mut World)` in the game
-//     }
-// Keep the game's classes in a folder of their own, not on the host's class path, or the host would find them first and never reload them.
-// A rebuild that fails to compile writes nothing, so the last good version keeps running. See `examples/hotstate/live` for a runnable host and game.
-//
-// What a migration does (every struct and enum of the game is a class with a public field per member):
-//   * a field in both versions keeps its value; one only in the new version gets a default (zero, "", an empty array or list, the first unit variant of an
-//     enum, or what `set_default("Enemy.health", ...)` says, or what the source declares: `@hot_reload struct Enemy { health: Int = 100 }`); one only in the old version is dropped;
-//   * numbers widen or narrow to the new type (`Int` to `Long` to `Float` to `Double`); a change that makes no sense (a struct that is now a number) takes
-//     the default and is reported;
-//   * the graph is copied as it is: two references to one object stay two references to one object, and cycles are kept;
-//   * arrays, `Vec`s (a different class for each element type) and structs inside structs are followed; Java's `HashMap` and `ArrayList` are rebuilt;
-//   * unit variants of an enum map to the same-named variant of the new enum. Variants are told apart by position, so add new ones at the END of an enum;
-//   * a class that is the very same class in both versions (the engine's, which both share: see `HotCode::load`) is not copied, it is simply kept.
-// Not carried over: anything held only in a Java object this does not know (a window, a file), and the values of local variables on the stack.
+
 
 extern class JObjectHm = "java.lang.Object" {
     fn getClass(&self) -> JClassHm;
@@ -179,7 +152,6 @@ extern class JStackHm = "java.lang.StackTraceElement" {
     fn toString(&self) -> String;
 }
 
-// The first few places a throw came from, for the message that says what went wrong in the game's code ("" when there are none).
 fn hot_where(e: &JThrowableHm) -> String {
     let frames = e.getStackTrace();
     var out = "";
@@ -191,17 +163,12 @@ fn hot_where(e: &JThrowableHm) -> String {
     return out;
 }
 
-// Makes a class loader over a directory of compiled classes: classes the parent already has (the engine's, shared) come from the parent, the rest from the
-// directory. A new one each time, so the classes of a rebuild never clash with the ones already loaded.
 fn hot_loader_for(dir: String, parent: &JLoaderHm) -> JLoaderHm {
     let url = JFileHm::new(dir).toURI().toURL();
     let urls = [url; 1];
     return JUrlLoaderHm::new(urls, parent) as JLoaderHm;
 }
 
-// The classes in `dir` that the `parent` loader also has, with different contents (`Vec$String` made by two separate builds, each with only the methods that
-// build calls). The parent's copy is the one that runs, so the game's calls to a method only its own copy has fail with `NoSuchMethodError`. Names, one per
-// entry; the list is empty when nothing is shadowed.
 fn hot_shadowed(dir: String, parent: &JLoaderHm) -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
     let names = JFileHm::new(dir).list();
@@ -240,8 +207,6 @@ fn hot_shadow_hint(names: &Vec<String>) -> String {
     return s + " runs in place of the game's, and the two builds differ: a method only the game's calls is missing. Make the host not use the same generic type, or give both the same methods)";
 }
 
-// ---- the migration ----
-
 pub struct HotMigrator {
     old_loader: JLoaderHm,
     new_loader: JLoaderHm,
@@ -250,17 +215,17 @@ pub struct HotMigrator {
     number: JClassHm,
     boolean: JClassHm,
     string: JClassHm,
-    // what happened, one line each: a field defaulted, dropped, or changed to something that does not fit
+    
     notes: Vec<String>,
-    // `Class.field` -> value for fields that only the new version has
+    
     default_keys: Vec<String>,
     default_values: Vec<JObjectHm>,
-    // objects copied (not counting ones kept as they were)
+    
     copied: Int,
 }
 
 impl HotMigrator {
-    // A migrator from the classes of `old_loader` to those of `new_loader` (the same class names in each).
+    
     static fn new(old_loader: &JLoaderHm, new_loader: &JLoaderHm) -> HotMigrator {
         let unsafe_class = JClassHm::forName("sun.misc.Unsafe");
         let field = unsafe_class.getDeclaredField("theUnsafe");
@@ -273,7 +238,6 @@ impl HotMigrator {
         };
     }
 
-    // The value a new field gets when the old version had no such field: `key` is `"Class.field"`, the value is boxed (`hot_box_int(100)`).
     fn set_default(&mut self, key: String, value: JObjectHm) {
         self.default_keys.push(key);
         self.default_values.push(value);
@@ -288,9 +252,6 @@ impl HotMigrator {
         self.notes.push(text);
     }
 
-    // ---- finding things ----
-
-    // The new version's class with this name, or null.
     fn new_class(&self, name: String) -> JClassHm {
         try {
             return JClassHm::forName(name, false, self.new_loader);
@@ -324,9 +285,6 @@ impl HotMigrator {
         return null as JObjectHm;
     }
 
-    // ---- values ----
-
-    // A number or flag as the primitive `target` ("int", "long", "float", "double", "boolean", ...), boxed; null when it cannot be one.
     fn box_as(&self, v: &JObjectHm, target: String) -> JObjectHm {
         if v == null { return null as JObjectHm; }
         if self.boolean.isInstance(v) {
@@ -351,13 +309,12 @@ impl HotMigrator {
         return JIntegerHm::valueOf(0) as JObjectHm;
     }
 
-    // What a field of type `to` holds when nothing says: zero, "", an empty array, a struct of defaults, the first unit variant of an enum.
     fn make_default(&mut self, to: &JClassHm, depth: Int) -> JObjectHm {
         if to.isPrimitive() { return self.zero_of(to.getName()); }
         if to == self.string { return "" as JObjectHm; }
         if to.isArray() { return JArrayHm::newInstance(to.getComponentType(), 0); }
         if self.is_new_class(&to) && depth < 6 {
-            // an enum: the first static member that is a value of this very class
+            
             let fields = to.getDeclaredFields();
             var i = 0;
             while i < fields.length {
@@ -375,7 +332,6 @@ impl HotMigrator {
         return null as JObjectHm;
     }
 
-    // A class of the game or its libraries (made by `hc`), as opposed to one of Java's or the graphics libraries': the ones a default can be built for.
     fn is_new_class(&self, cls: &JClassHm) -> Bool {
         let l = cls.getClassLoader();
         if l == null { return false; }
@@ -397,7 +353,6 @@ impl HotMigrator {
         }
     }
 
-    // `v` (from the old version) as something that fits a field of type `to` in the new one; null when nothing sensible does.
     fn adapt(&mut self, v: &JObjectHm, to: &JClassHm) -> JObjectHm {
         if to.isPrimitive() { return self.box_as(v, to.getName()); }
         if v == null { return null as JObjectHm; }
@@ -407,7 +362,6 @@ impl HotMigrator {
         return null as JObjectHm;
     }
 
-    // The new version's copy of the old object `v` (the same object each time it is met, however many places refer to it).
     fn migrate(&mut self, v: &JObjectHm) -> JObjectHm {
         if v == null { return null as JObjectHm; }
         let known = self.seen.get(v);
@@ -420,7 +374,7 @@ impl HotMigrator {
             self.note("class " + cls.getName() + " no longer exists: its objects were dropped");
             return null as JObjectHm;
         }
-        // an enum's unit variant is a single shared object: the new enum's variant of that name
+        
         let fields = cls.getDeclaredFields();
         var i = 0;
         while i < fields.length {
@@ -446,7 +400,7 @@ impl HotMigrator {
         let fresh = self.unsafe_.allocateInstance(target);
         self.seen.put(v, fresh);
         self.copied = self.copied + 1;
-        // the new version's fields, each from the old one of the same name
+        
         let new_fields = target.getDeclaredFields();
         var k = 0;
         while k < new_fields.length {
@@ -480,7 +434,7 @@ impl HotMigrator {
             }
             k = k + 1;
         }
-        // fields the new version dropped
+        
         k = 0;
         while k < fields.length {
             let f = fields[k];
@@ -528,7 +482,6 @@ impl HotMigrator {
         return copy;
     }
 
-    // An object of a Java class: kept as it is, except the two collections games use, which may hold structs.
     fn migrate_foreign(&mut self, v: &JObjectHm, cls: &JClassHm) -> JObjectHm {
         let name = cls.getName();
         if name == "java.util.HashMap" {
@@ -558,8 +511,6 @@ impl HotMigrator {
         return v;
     }
 
-    // Copies the values of a class's static (global) variables from the old version to the new: the game's own `static` state (`only` is the one variable
-    // to copy, or "" for all of them). Variables that are only in one version are left as the new version's own start-up set them.
     fn migrate_statics(&mut self, class_name: String, only: String) {
         var old_class = null as JClassHm;
         try {
@@ -587,7 +538,6 @@ impl HotMigrator {
         }
     }
 
-    // The notes as lines of text, one per thing worth knowing, then a line with how many objects were copied.
     fn report_text(&self) -> String {
         var out = "";
         var i = 0;
@@ -619,29 +569,24 @@ pub fn hot_box_bool(b: Bool) -> JObjectHm {
     return JBooleanHm::valueOf(b) as JObjectHm;
 }
 
-// ---- the reloadable code ----
-
-// A directory of compiled classes (what `hc --watch` writes) that is loaded again when it is rebuilt, with the running state moved across (see the top of
-// this file). Classes the `parent` loader already has (the engine, `Vec` of numbers) are shared with it and not reloaded; the game's own are, so build the
-// game's classes with `hc` as usual and keep the program that runs the loop (the harness) small and separate.
 pub struct HotCode {
     dir: String,
     main_class: String,
     parent: JLoaderHm,
     loader: JLoaderHm,
-    // the loader before the last reload, kept for the migration
+    
     previous: JLoaderHm,
-    // the newest file time as loaded, and as last seen while waiting for a build to finish writing
+    
     stamp: Long,
     pending: Long,
-    // `poll` looks at the directory every `every` calls
+    
     every: Int,
     countdown: Int,
-    // how many times it has reloaded, the last error from a call into the game's code ("" when it went well), and the last migration's report
+    
     reloads: Int,
     error: String,
     report: String,
-    // `Class.field` defaults for the next migration, and classes whose `static` variables are carried over
+    
     default_keys: Vec<String>,
     default_values: Vec<JObjectHm>,
     static_classes: Vec<String>,
@@ -649,8 +594,7 @@ pub struct HotCode {
 }
 
 impl HotCode {
-    // Loads the classes in `dir`; `main_class` is the class that holds the game's top-level functions (the name of its source file: `game` for `game.hotc`).
-    // `parent` is the loader whose classes are shared (usually `hot_system_loader()`).
+
     static fn load(dir: String, main_class: String, parent: JLoaderHm) -> HotCode {
         let first = hot_loader_for(dir, &parent);
         let spare = hot_loader_for(dir, &parent);
@@ -660,33 +604,27 @@ impl HotCode {
         return c;
     }
 
-    // Looks at the directory every `n` calls to `poll` (10 as made).
     fn set_every(&mut self, n: Int) {
         self.every = n;
         if self.every < 1 { self.every = 1; }
         self.countdown = 1;
     }
 
-    // The default a field gets in the next migration if the old version has no such field (`"Enemy.health"`, `hot_box_int(100)`).
     fn set_default(&mut self, key: String, value: JObjectHm) {
         self.default_keys.push(key);
         self.default_values.push(value);
     }
 
-    // Carry every `static` variable of this class over in each migration (the game's own class, `game`, if it keeps its state in statics). A static that is
-    // really a constant would be carried over too, and keep its old value: use `keep_static` for the variables that hold state.
     fn keep_statics(&mut self, class_name: String) {
         self.static_classes.push(class_name);
         self.static_only.push("");
     }
 
-    // Carry just the static variable `var_name` of this class over.
     fn keep_static(&mut self, class_name: String, var_name: String) {
         self.static_classes.push(class_name);
         self.static_only.push(var_name);
     }
 
-    // The latest time any `.class` file in the directory was changed (0 for none).
     fn newest(&self) -> Long {
         let names = JFileHm::new(self.dir).list();
         var best = 0L;
@@ -703,8 +641,6 @@ impl HotCode {
         return best;
     }
 
-    // Call each frame. When classes in the directory have changed and the build has stopped writing, loads them anew and returns true: then call `migrate`
-    // with the state, before calling into the game again.
     fn poll(&mut self) -> Bool {
         self.countdown = self.countdown - 1;
         if self.countdown > 0 { return false; }
@@ -725,7 +661,6 @@ impl HotCode {
         return true;
     }
 
-    // The old state as the new version's classes (see the top of this file). `state` is whatever the game's code gave back from `make_world` and the like.
     fn migrate(&mut self, state: &JObjectHm) -> JObjectHm {
         var m = HotMigrator::new(&self.previous, &self.loader);
         var i = 0;
@@ -744,8 +679,6 @@ impl HotCode {
         return moved;
     }
 
-    // The defaults the game's source declares (`@hot_reload struct Enemy { health: Int = 100 }`): for each the compiler writes a function
-    // `hot_default__Enemy__health()` in the game's class, which gives the value. Defaults set with `set_default` come first and win.
     fn declared_defaults(&mut self, m: &mut HotMigrator) {
         var cls = null as JClassHm;
         try {
@@ -773,8 +706,6 @@ impl HotCode {
         }
     }
 
-    // Calls the game's top-level function `name` with these arguments (boxed: `hot_box_float(dt)`; a state object as it is). Returns what it returned (boxed,
-    // or null for nothing). If it throws, `error` says what and null is returned, so a mistake in the code being edited does not end the session.
     fn call(&mut self, name: String, args: &[JObjectHm]) -> JObjectHm {
         self.error = "";
         var cls = null as JClassHm;
@@ -819,7 +750,6 @@ impl HotCode {
         return self.call(name, &[state; 1]);
     }
 
-    // `name(state, dt)`: the usual per-frame call.
     fn call_with_dt(&mut self, name: String, state: &JObjectHm, dt: Float) -> JObjectHm {
         var args = [state; 2];
         args[1] = hot_box_float(dt);
@@ -831,8 +761,6 @@ pub fn hot_system_loader() -> JLoaderHm {
     return JLoaderHm::getSystemClassLoader();
 }
 
-// The value of the field `name` of a struct (or enum) object of the game's, boxed: for looking at a state from outside (a debug panel, a test). Null when
-// there is no such field.
 pub fn hot_field(obj: &JObjectHm, name: String) -> JObjectHm {
     if obj == null { return null as JObjectHm; }
     let fields = obj.getClass().getDeclaredFields();
@@ -847,7 +775,6 @@ pub fn hot_field(obj: &JObjectHm, name: String) -> JObjectHm {
     return null as JObjectHm;
 }
 
-// The text form of a boxed value ("" for null).
 pub fn hot_text(v: &JObjectHm) -> String {
     if v == null { return ""; }
     return v.toString();

@@ -1,17 +1,4 @@
-// Sets of strings and of whole numbers -- `use sets;`. See stdlib/README.md. Depends on `vec` and `collections`.
-//
-//     var seen = StringSet::new();
-//     seen.add("apple");
-//     seen.add("pear");
-//     seen.add("apple");                              // already there: nothing changes
-//     print(seen.length());                           // 2
-//     print(seen.contains("pear"));                   // true
-//     var more = StringSet::of(&vec_of("pear"));      // a set from a list
-//     let both = seen.intersect(&more);               // the things in both ("pear")
-//     let all = seen.union(&more);
-//     let only_here = seen.difference(&more);        // in `seen` but not in `more` ("apple")
-//
-// `values()` lists the members (in no particular order; `sorted()` gives them in order). A set holds each thing once and answers "is it in there" at once, however big it is.
+
 
 pub struct StringSet {
     map: HashMap<Int>,
@@ -22,7 +9,6 @@ impl StringSet {
         return StringSet { map: hash_map_empty(0) };
     }
 
-    // A set of everything in the list.
     static fn of(items: &Vec<String>) -> StringSet {
         var s = StringSet::new();
         var i = 0;
@@ -33,14 +19,12 @@ impl StringSet {
         return s;
     }
 
-    // Adds `item`; true when it was not already there.
     fn add(&mut self, item: String) -> Bool {
         if self.map.contains_key(item) { return false; }
         self.map.register(item, 1);
         return true;
     }
 
-    // Takes `item` out; true when it was there.
     fn remove(&mut self, item: String) -> Bool {
         if !self.map.contains_key(item) { return false; }
         self.map.remove(item);
@@ -67,7 +51,6 @@ impl StringSet {
         return self.map.keys();
     }
 
-    // The members in alphabetical order.
     fn sorted(&self) -> Vec<String> {
         var out = self.map.keys();
         var i = 1;
@@ -88,7 +71,6 @@ impl StringSet {
         return StringSet::of(&self.values());
     }
 
-    // Everything in this set or the other.
     fn union(&self, other: &StringSet) -> StringSet {
         var out = self.copy();
         let theirs = other.values();
@@ -100,7 +82,6 @@ impl StringSet {
         return out;
     }
 
-    // What is in both.
     fn intersect(&self, other: &StringSet) -> StringSet {
         var out = StringSet::new();
         let mine = self.values();
@@ -112,7 +93,6 @@ impl StringSet {
         return out;
     }
 
-    // What is in this set and not in the other.
     fn difference(&self, other: &StringSet) -> StringSet {
         var out = StringSet::new();
         let mine = self.values();
@@ -124,7 +104,6 @@ impl StringSet {
         return out;
     }
 
-    // Is every member of this set in the other?
     fn is_subset_of(&self, other: &StringSet) -> Bool {
         let mine = self.values();
         var i = 0;
@@ -191,7 +170,6 @@ impl IntSet {
         return self.map.keys();
     }
 
-    // The members smallest first.
     fn sorted(&self) -> Vec<Int> {
         var out = self.map.keys();
         var i = 1;

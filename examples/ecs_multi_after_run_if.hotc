@@ -1,9 +1,5 @@
-// Real multi-target `@after`/`@before` (`@after(A, B)`, not just one name) and `@run_if(condition)`
-// -- both real, previously-deferred `ECS_IDEAS.md` "Still open" items. `Render` here depends on
-// BOTH `Movement` and `Regen` having already run this tick; `Regen` is gated by `@run_if
-// (regen_enabled)` (always true here) and `Poison` by `@run_if(poison_enabled)` (always false) --
-// a plain top-level `fn -> Bool` the compiler calls once per dispatch, skipping the WHOLE system
-// body for the tick when it returns `false`.
+
+
 use ecs;
 
 component Transform { x: Int }
@@ -30,8 +26,6 @@ system Regen {
     }
 }
 
-// Never actually runs (`poison_enabled` always returns false) -- if `@run_if` didn't work at all,
-// this would subtract 50 every tick and the final hp would be wrong.
 @run_if(poison_enabled)
 system Poison {
     fn run(h: &mut Health) {
@@ -50,8 +44,8 @@ fn main() {
     var world = World::new();
     world.spawn(Transform { x: 0 }, Health { hp: 100 });
 
-    world.run_all(); // expect "1 105" -- Regen ran (+5), Poison never did
-    world.run_all(); // expect "2 110"
+    world.run_all(); 
+    world.run_all(); 
 
     print("done");
 }

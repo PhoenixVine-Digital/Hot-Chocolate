@@ -1,5 +1,5 @@
-// `@server` / `@client` inside an item: on a field (in the struct and in a literal that fills it), a method, a statement, or an `if`/`while`/`for` statement.
-// Run with `--side server` or `--side client` (or neither: everything stays). Each side leaves the other's pieces out.
+
+
 struct Player {
     name: String,
     hp: Int,

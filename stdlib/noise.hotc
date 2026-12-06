@@ -1,17 +1,10 @@
-// Smooth pseudo-random noise for terrain, clouds and the like -- `use noise;`. See stdlib/README.md. No dependencies.
-//
-//     let h = fbm2(x / 40.0f, z / 40.0f, 1234, 4);     // 0.0 .. 1.0, rolling hills
-//
-// `noise2` is value noise: a fixed random value at every whole-number grid point, blended smoothly in between. The same (x, y, seed) always gives the same
-// number (it is a pure function of its arguments, nothing is stored), so a world can be generated chunk by chunk in any order. `fbm2` adds several
-// layers of it, each twice as fine and half as strong, which looks like natural terrain instead of one lumpy wave.
+
 
 extern class __NoiseMath = "java.lang.Math" {
     static fn floor(x: Double) -> Double;
     static fn sin(x: Double) -> Double;
 }
 
-// A repeatable pseudo-random number from 0.0 to 1.0 for the grid point (x, y).
 pub fn noise_hash(x: Int, y: Int, seed: Int) -> Float {
     let v = __NoiseMath::sin((x as Double) * 12.9898 + (y as Double) * 78.233 + (seed as Double) * 37.719) * 43758.5453;
     return (v - __NoiseMath::floor(v)) as Float;
@@ -21,7 +14,6 @@ fn noise_smooth(t: Float) -> Float {
     return t * t * (3.0f - 2.0f * t);
 }
 
-// Value noise at (x, y), from 0.0 to 1.0. One grid cell is one unit: divide the coordinates to stretch it out.
 pub fn noise2(x: Float, y: Float, seed: Int) -> Float {
     let fx = __NoiseMath::floor(x as Double) as Float;
     let fy = __NoiseMath::floor(y as Double) as Float;
@@ -38,7 +30,6 @@ pub fn noise2(x: Float, y: Float, seed: Int) -> Float {
     return top + (bottom - top) * ty;
 }
 
-// `octaves` layers of `noise2`, each at twice the detail and half the weight of the one before, scaled to stay within 0.0 .. 1.0.
 pub fn fbm2(x: Float, y: Float, seed: Int, octaves: Int) -> Float {
     var total = 0.0f;
     var weight = 1.0f;

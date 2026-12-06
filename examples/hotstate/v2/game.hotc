@@ -1,10 +1,10 @@
 use vec;
 struct Stats { hp: Int }
-// `health` has a declared default too, but the test's own `set_default("Enemy.health", 100)` comes first and wins
+
 @hot_reload
 struct Enemy { speed: Double, name: String, tags: Vec<Int>, stats: Stats, health: Int = 77, nick: String, friend: Long }
 enum Mood { Calm, Angry { level: Int }, Sleepy, Berserk }
-// `wave` takes its default from the source (`hot_default__World__wave`), not from a `set_default` call
+
 @hot_reload
 struct World { enemies: Vec<Enemy>, mood: Mood, resting: Mood, score: Long, boss: Enemy, bag: [Enemy], wave: Int = 2 + 3, loot: Vec<Int> }
 fn make_world() -> World {

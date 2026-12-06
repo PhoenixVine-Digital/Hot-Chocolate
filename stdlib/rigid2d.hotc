@@ -1,22 +1,4 @@
-// Bodies that turn, in a plane -- `use rigid2d;`. See stdlib/README.md. Depends on `vec`.
-//
-// The flat version of `rigid`: circles and boxes that can be turned, moving in x and y with one angular velocity, for side-on or top-down games.
-//
-//     var world = Rigid2World::new(-18.0f);                                  // gravity along y (negative is down)
-//     world.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));                // a floor: centre, half width, half height
-//     let crate = world.add(Rigid2::rect(0.0f, 3.0f, 0.5f, 0.5f, 1.0f));      // centre, half sizes, mass
-//     let ball = world.add(Rigid2::circle(0.3f, 5.0f, 0.4f, 1.0f));          // centre, radius, mass
-//     while running {
-//         world.step(1.0f / 60.0f);                                          // fixed step (see `gameloop`)
-//         draw the crate at world.body(crate).px, .py turned by .angle
-//     }
-//
-// Contacts between boxes are found by separating-axis tests and clipping (up to two points a pair), circles against circles and boxes exactly. They are
-// resolved with sequential impulses (bounce, Coulomb friction), the bodies are pushed out of any overlap that remains, and bodies that stop moving fall
-// asleep until something touches them. Mass 0 (or less) makes a body immovable, so floors and walls are bodies too.
-//
-// Joints: `add_pin` holds a point of one body to a point of another (or to a spot in the world): a pendulum, a wheel on an axle, a chain. Bodies joined
-// together do not collide with each other, and a joined body does not fall asleep.
+
 
 extern class __Rb2Math = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
@@ -39,8 +21,6 @@ fn rb2_sqrt(x: Float) -> Float {
     return __Rb2Math::sqrt(x as Double) as Float;
 }
 
-// One place two bodies touch: the point, the direction (nx, ny) that moves the first body away from the second, how deep the overlap is, and the numbers the
-// solver keeps while it works (the two bodies, the impulses given so far, the speed they closed at).
 pub struct Rb2Contact {
     a: Int,
     b: Int,
@@ -57,18 +37,18 @@ pub struct Rb2Contact {
 pub struct Rigid2 {
     px: Float,
     py: Float,
-    // how far it is turned, in radians (and the sine and cosine of that)
+    
     angle: Float,
     cs: Float,
     sn: Float,
     vx: Float,
     vy: Float,
-    // turning speed in radians a second
+    
     w: Float,
     hx: Float,
     hy: Float,
     radius: Float,
-    // 0 = a box, 1 = a circle
+    
     shape: Int,
     inv_mass: Float,
     inv_inertia: Float,
@@ -82,24 +62,22 @@ pub struct Rigid2 {
 }
 
 impl Rigid2 {
-    // A box centred on (x, y) reaching `hx` and `hy` to each side before it is turned. `mass` of 0 or less makes it immovable.
+    
     static fn rect(x: Float, y: Float, hx: Float, hy: Float, mass: Float) -> Rigid2 {
         var inv = 0.0f;
         var inv_i = 0.0f;
         if mass > 0.0f {
             inv = 1.0f / mass;
-            // a solid box: I = m (width^2 + height^2) / 12
+            
             inv_i = 3.0f / (mass * (hx * hx + hy * hy));
         }
         return Rigid2 { px: x, py: y, angle: 0.0f, cs: 1.0f, sn: 0.0f, vx: 0.0f, vy: 0.0f, w: 0.0f, hx: hx, hy: hy, radius: 0.0f, shape: 0, inv_mass: inv, inv_inertia: inv_i, lin_damp: 0.0f, ang_damp: 0.0f, layer: 1, mask: -1, asleep: false, rest_time: 0.0f, grounded: false };
     }
 
-    // A box that never moves, for floors and walls.
     static fn fixed_box(x: Float, y: Float, hx: Float, hy: Float) -> Rigid2 {
         return Rigid2::rect(x, y, hx, hy, 0.0f);
     }
 
-    // A disc centred on (x, y).
     static fn circle(x: Float, y: Float, radius: Float, mass: Float) -> Rigid2 {
         var b = Rigid2::rect(x, y, radius, radius, mass);
         b.shape = 1;
@@ -114,13 +92,11 @@ impl Rigid2 {
         self.sn = __Rb2Math::sin(angle as Double) as Float;
     }
 
-    // Slows the body down a little all the time (0 = none): `linear` for movement, `angular` for turning.
     fn set_damping(&mut self, linear: Float, angular: Float) {
         self.lin_damp = linear;
         self.ang_damp = angular;
     }
 
-    // Which group the body is in (`layer`, one bit) and which groups it hits (`mask`, bits).
     fn set_layers(&mut self, layer: Int, mask: Int) {
         self.layer = layer;
         self.mask = mask;
@@ -139,24 +115,20 @@ impl Rigid2 {
         return self.asleep;
     }
 
-    // The world position of the point (lx, ly) given in the body's own frame (where it is centred on 0, 0 and not turned): returns [x, y].
     fn to_world(&self, lx: Float, ly: Float) -> [Float] {
         return [self.px + self.cs * lx - self.sn * ly, self.py + self.sn * lx + self.cs * ly];
     }
 
-    // The same the other way round.
     fn to_local(&self, x: Float, y: Float) -> [Float] {
         let dx = x - self.px;
         let dy = y - self.py;
         return [self.cs * dx + self.sn * dy, 0.0f - self.sn * dx + self.cs * dy];
     }
 
-    // How fast the body's point at the world position (x, y) is moving: [vx, vy].
     fn point_velocity(&self, x: Float, y: Float) -> [Float] {
         return [self.vx - self.w * (y - self.py), self.vy + self.w * (x - self.px)];
     }
 
-    // Gives the body a kick of (jx, jy) at the world point (x, y): off-centre it spins it too. Wakes it.
     fn apply_impulse(&mut self, jx: Float, jy: Float, x: Float, y: Float) {
         if self.inv_mass == 0.0f { return; }
         self.wake();
@@ -165,7 +137,6 @@ impl Rigid2 {
         self.w = self.w + self.inv_inertia * ((x - self.px) * jy - (y - self.py) * jx);
     }
 
-    // How far the body reaches from its centre along x and along y (it is turned, so a box reaches further than its half sizes).
     fn reach_x(&self) -> Float {
         if self.shape == 1 { return self.radius; }
         return rb2_abs(self.cs) * self.hx + rb2_abs(self.sn) * self.hy;
@@ -176,7 +147,6 @@ impl Rigid2 {
         return rb2_abs(self.sn) * self.hx + rb2_abs(self.cs) * self.hy;
     }
 
-    // True when the world point (x, y) is inside the body.
     fn contains(&self, x: Float, y: Float) -> Bool {
         let l = self.to_local(x, y);
         if self.shape == 1 { return l[0] * l[0] + l[1] * l[1] <= self.radius * self.radius; }
@@ -187,8 +157,6 @@ impl Rigid2 {
         return self.vx * self.vx + self.vy * self.vy;
     }
 }
-
-// ---- contacts ----
 
 fn rb2_push(out: &mut Vec<Rb2Contact>, x: Float, y: Float, nx: Float, ny: Float, depth: Float) {
     out.push(Rb2Contact { a: 0, b: 0, x: x, y: y, nx: nx, ny: ny, depth: depth, jn: 0.0f, jt: 0.0f, vn0: 0.0f });
@@ -211,21 +179,20 @@ fn rb2_circle_circle(a: &Rigid2, b: &Rigid2, out: &mut Vec<Rb2Contact>) {
     rb2_push(out, a.px + nx * (a.radius - depth * 0.5f), a.py + ny * (a.radius - depth * 0.5f), nx, ny, depth);
 }
 
-// A circle `c` against a box `bx`: the direction points from the circle to the box.
 fn rb2_circle_box(c: &Rigid2, bx: &Rigid2, out: &mut Vec<Rb2Contact>) {
     let l = bx.to_local(c.px, c.py);
     let lx = l[0];
     let ly = l[1];
     let cx = rb2_clamp(lx, 0.0f - bx.hx, bx.hx);
     let cy = rb2_clamp(ly, 0.0f - bx.hy, bx.hy);
-    // from the box towards the circle, in the box's own frame
+    
     var nlx = 0.0f;
     var nly = 0.0f;
     var depth = 0.0f;
     var qx = cx;
     var qy = cy;
     if rb2_abs(lx) <= bx.hx && rb2_abs(ly) <= bx.hy {
-        // the centre is inside: leave by the nearest face
+        
         let gx = bx.hx - rb2_abs(lx);
         let gy = bx.hy - rb2_abs(ly);
         if gx < gy {
@@ -257,7 +224,6 @@ fn rb2_circle_box(c: &Rigid2, bx: &Rigid2, out: &mut Vec<Rb2Contact>) {
     rb2_push(out, p[0], p[1], 0.0f - nwx, 0.0f - nwy, depth);
 }
 
-// The two corners (as [x0, y0, x1, y1]) of the face of box `h`/`pos`/(c, s) that points most against `fnx, fny`.
 fn rb2_incident(hx: Float, hy: Float, px: Float, py: Float, c: Float, s: Float, fnx: Float, fny: Float) -> [Float] {
     let nx = 0.0f - (c * fnx + s * fny);
     let ny = 0.0f - (0.0f - s * fnx + c * fny);
@@ -281,7 +247,6 @@ fn rb2_incident(hx: Float, hy: Float, px: Float, py: Float, c: Float, s: Float, 
     return [px + c * x0 - s * y0, py + s * x0 + c * y0, px + c * x1 - s * y1, py + s * x1 + c * y1];
 }
 
-// Cuts a segment [x0, y0, x1, y1] to the side of the line `n . p = offset` that is at or below it: returns [count, x0, y0, x1, y1].
 fn rb2_clip(p: &[Float], nx: Float, ny: Float, offset: Float) -> [Float] {
     let d0 = nx * p[0] + ny * p[1] - offset;
     let d1 = nx * p[2] + ny * p[3] - offset;
@@ -307,7 +272,6 @@ fn rb2_clip(p: &[Float], nx: Float, ny: Float, offset: Float) -> [Float] {
     return out;
 }
 
-// Two boxes: finds the axis they overlap least along, then clips the face of one against the sides of the other (the way Box2D-lite does).
 fn rb2_box_box(a: &Rigid2, b: &Rigid2, out: &mut Vec<Rb2Contact>) {
     let ca = a.cs;
     let sa = a.sn;
@@ -319,7 +283,7 @@ fn rb2_box_box(a: &Rigid2, b: &Rigid2, out: &mut Vec<Rb2Contact>) {
     let day = 0.0f - sa * dpx + ca * dpy;
     let dbx = cb * dpx + sb * dpy;
     let dby = 0.0f - sb * dpx + cb * dpy;
-    // C = (a's rotation)^T (b's rotation), its absolute values
+    
     let c00 = rb2_abs(ca * cb + sa * sb);
     let c01 = rb2_abs(0.0f - ca * sb + sa * cb);
     let c10 = rb2_abs(0.0f - sa * cb + ca * sb);
@@ -330,7 +294,7 @@ fn rb2_box_box(a: &Rigid2, b: &Rigid2, out: &mut Vec<Rb2Contact>) {
     let fbx = rb2_abs(dbx) - (c00 * a.hx + c10 * a.hy) - b.hx;
     let fby = rb2_abs(dby) - (c01 * a.hx + c11 * a.hy) - b.hy;
     if fbx > 0.0f || fby > 0.0f { return; }
-    // the axis with the least overlap (a little biased towards a's faces)
+    
     var axis = 0;
     var sep = fax;
     var nx = ca;
@@ -371,7 +335,7 @@ fn rb2_box_box(a: &Rigid2, b: &Rigid2, out: &mut Vec<Rb2Contact>) {
             ny = 0.0f - cb;
         }
     }
-    // the face everything is measured from, and the face of the other box that is cut against it
+    
     var fnx = nx;
     var fny = ny;
     var front = 0.0f;
@@ -432,7 +396,6 @@ fn rb2_box_box(a: &Rigid2, b: &Rigid2, out: &mut Vec<Rb2Contact>) {
     }
 }
 
-// Every contact between two bodies, with the direction pointing from `a` to `b`.
 pub fn rb2_contacts(a: &Rigid2, b: &Rigid2) -> Vec<Rb2Contact> {
     var out = Vec<Rb2Contact> { data: [], len: 0 };
     if a.shape == 1 && b.shape == 1 {
@@ -454,9 +417,6 @@ pub fn rb2_contacts(a: &Rigid2, b: &Rigid2) -> Vec<Rb2Contact> {
     return out;
 }
 
-// ---- joints ----
-
-// A point of body `a` held to a point of body `b` (or to a spot in the world when `b` is -1).
 pub struct Pin2 {
     a: Int,
     b: Int,
@@ -467,8 +427,6 @@ pub struct Pin2 {
     wx: Float,
     wy: Float,
 }
-
-// ---- the world ----
 
 pub struct Rigid2World {
     gravity: Float,
@@ -481,7 +439,7 @@ pub struct Rigid2World {
 }
 
 impl Rigid2World {
-    // `gravity_y` is the pull along y (negative is down).
+    
     static fn new(gravity_y: Float) -> Rigid2World {
         return Rigid2World {
             gravity: gravity_y,
@@ -494,19 +452,16 @@ impl Rigid2World {
         };
     }
 
-    // How springy (0 to 1) and how grippy (0 up to 1 or more) every contact is.
     fn set_surface(&mut self, bounce: Float, friction: Float) {
         self.bounce = bounce;
         self.friction = friction;
     }
 
-    // How many passes the solver makes each step (more holds taller stacks, costs more). At least 1.
     fn set_iterations(&mut self, n: Int) {
         self.iterations = n;
         if self.iterations < 1 { self.iterations = 1; }
     }
 
-    // Gives the world a body; the number it returns is how you refer to it afterwards.
     fn add(&mut self, b: Rigid2) -> Int {
         self.bodies.push(b);
         return self.bodies.length() - 1;
@@ -516,13 +471,10 @@ impl Rigid2World {
         return self.bodies.length();
     }
 
-    // The body with this number (changes made through it, such as `apply_impulse`, stay).
     fn body(&self, i: Int) -> Rigid2 {
         return self.bodies.get(i);
     }
 
-    // Holds the world point (x, y) of body `a` to the same point of body `b` (-1 for the world), made while the bodies are where they should be.
-    // Returns the joint's number.
     fn add_pin(&mut self, a: Int, b: Int, x: Float, y: Float) -> Int {
         let ba = self.bodies.get(a);
         let la = ba.to_local(x, y);
@@ -535,7 +487,6 @@ impl Rigid2World {
         return self.pins.length() - 1;
     }
 
-    // The number of the first body that contains the world point (x, y), or -1.
     fn body_at(&self, x: Float, y: Float) -> Int {
         var i = 0;
         while i < self.bodies.length() {
@@ -546,7 +497,6 @@ impl Rigid2World {
         return 0 - 1;
     }
 
-    // How many contact points the last step found.
     fn contact_count(&self) -> Int {
         return self.contacts.length();
     }
@@ -562,7 +512,6 @@ impl Rigid2World {
         return total;
     }
 
-    // True when a joint ties these two bodies together.
     fn linked(&self, i: Int, k: Int) -> Bool {
         var n = 0;
         while n < self.pins.length() {
@@ -573,11 +522,10 @@ impl Rigid2World {
         return false;
     }
 
-    // One step of `dt` seconds (use a fixed one).
     fn step(&mut self, dt: Float) {
         let n = self.bodies.length();
         var i = 0;
-        // gravity and damping
+        
         while i < n {
             var b = self.bodies.get(i);
             if !b.asleep { b.grounded = false; }
@@ -595,7 +543,7 @@ impl Rigid2World {
             }
             i = i + 1;
         }
-        // contacts between bodies whose bounding boxes touch
+        
         self.contacts.clear();
         i = 0;
         while i < n {
@@ -608,14 +556,14 @@ impl Rigid2World {
             }
             i = i + 1;
         }
-        // the solver
+        
         var pass = 0;
         while pass < self.iterations {
             self.solve_contacts();
             self.solve_pins(dt);
             pass = pass + 1;
         }
-        // movement
+        
         i = 0;
         while i < n {
             var b = self.bodies.get(i);
@@ -627,7 +575,7 @@ impl Rigid2World {
             i = i + 1;
         }
         self.separate();
-        // sleeping
+        
         i = 0;
         while i < n {
             var b = self.bodies.get(i);
@@ -662,7 +610,6 @@ impl Rigid2World {
         return false;
     }
 
-    // Adds the contacts between bodies `i` and `k` (`a` and `b`) to the list.
     fn find_contacts(&mut self, i: Int, k: Int, a: &mut Rigid2, b: &mut Rigid2) {
         if a.inv_mass + b.inv_mass == 0.0f { return; }
         if a.asleep && b.asleep { return; }
@@ -672,7 +619,7 @@ impl Rigid2World {
         if self.linked(i, k) { return; }
         let found = rb2_contacts(a, b);
         if found.length() == 0 { return; }
-        // something moving wakes a sleeper it touches
+        
         if a.asleep && b.speed_squared() >= 0.0225f { a.wake(); }
         if b.asleep && a.speed_squared() >= 0.0225f { b.wake(); }
         var up = 1.0f;
@@ -698,14 +645,13 @@ impl Rigid2World {
         }
     }
 
-    // One pass over every contact: impulses along the contact direction and along the surface.
     fn solve_contacts(&mut self) {
         var m = 0;
         while m < self.contacts.length() {
             var c = self.contacts.get(m);
             var a = self.bodies.get(c.a);
             var b = self.bodies.get(c.b);
-            // a sleeping body is treated as immovable for the pass
+            
             var ma = a.inv_mass;
             var ia = a.inv_inertia;
             if a.asleep {
@@ -722,7 +668,7 @@ impl Rigid2World {
             let ray = c.y - a.py;
             let rbx = c.x - b.px;
             let rby = c.y - b.py;
-            // along the contact direction
+            
             var vx = (b.vx - b.w * rby) - (a.vx - a.w * ray);
             var vy = (b.vy + b.w * rbx) - (a.vy + a.w * rax);
             let vn = vx * c.nx + vy * c.ny;
@@ -738,7 +684,7 @@ impl Rigid2World {
                 c.jn = next;
                 rb2_apply(&mut a, &mut b, ma, ia, mb, ib, rax, ray, rbx, rby, c.nx * dj, c.ny * dj);
             }
-            // along the surface
+            
             vx = (b.vx - b.w * rby) - (a.vx - a.w * ray);
             vy = (b.vy + b.w * rbx) - (a.vy + a.w * rax);
             let tx = 0.0f - c.ny;
@@ -758,7 +704,6 @@ impl Rigid2World {
         }
     }
 
-    // One pass over every pin: brings the two points together (their speed apart is cancelled, and a share of the distance between them).
     fn solve_pins(&mut self, dt: Float) {
         let beta = 0.2f / dt;
         var n = 0;
@@ -776,7 +721,6 @@ impl Rigid2World {
         }
     }
 
-    // Moves bodies that still overlap apart, a share of the overlap a step.
     fn separate(&mut self) {
         var m = 0;
         while m < self.contacts.length() {
@@ -800,7 +744,6 @@ impl Rigid2World {
     }
 }
 
-// An impulse `(px, py)` given to `b` and taken from `a` at the offsets (rax, ray) and (rbx, rby) from their centres, with the inverse masses and inertias to use.
 fn rb2_apply(a: &mut Rigid2, b: &mut Rigid2, ma: Float, ia: Float, mb: Float, ib: Float, rax: Float, ray: Float, rbx: Float, rby: Float, px: Float, py: Float) {
     a.vx = a.vx - px * ma;
     a.vy = a.vy - py * ma;

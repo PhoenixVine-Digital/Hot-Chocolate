@@ -1,28 +1,4 @@
-// Endless smooth terrain -- `use terrain;`. See stdlib/README.md. Depends on `vec`, `graphics` and `noise`.
-//
-// A `TerrainWorld` is an endless sky of floating islands that exists as a number at every point of space: positive inside the ground, negative in the air,
-// the surface where it crosses zero. That number comes from a function of (x, y, z) and the seed, so any part of the world can be made whenever it is
-// needed, in any order, and the same seed always gives the same world. Only the part around the player is kept: the world is cut into columns 16 units
-// by 16 units wide and 64 tall (`y` runs from 0 to 64), the columns within `radius` of the player are generated and turned into meshes, and as the player
-// moves, columns that fall behind are reused for the ones coming into range.
-//
-//     var world = terrain_world_new(1234, 6);            // seed, radius in columns (6 columns = 96 units)
-//     world.update(px, pz, 100000, 100000);              // the first time: make everything around (px, pz) now
-//     ...each frame, with the shader and the palette texture bound:
-//     world.update(px, pz, 3, 4);                        // make up to 3 columns and 4 meshes, nearest first
-//     world.draw();
-//
-// The mesher ("surface nets") puts one vertex in every cell the surface passes through and joins them with quads, so the ground is smooth and rounded.
-// Vertices use the lit + textured layout (`Mesh::from_indexed_lit`) with smooth normals from the density gradient. The texture coordinate is a PALETTE
-// lookup, not an unwrap: u is 0 for a surface facing straight down, 0.5 for a vertical wall and 1 for one facing straight up, v is the height (0 at the
-// bottom, 1 at the top), so one small image colours the ground by slope and altitude.
-//
-// Edits: `add_sphere` adds ground (or carves it, with a negative amount) around a point. Edited columns keep their changes when they are reused for
-// something else: the difference from the generated world is remembered, and applied again when the column comes back. `edited_columns`, `column_edits`
-// and `load_edit` let a program save the edits to a file and load them next time (see Marshmallow); `reset_edits` throws them all away.
-//
-// Layout of the sky (`terrain_island_params`): one large island in every 37 by 37 square, off-centre by a seeded amount and at a slowly drifting height,
-// with a small stepping-stone rock halfway to each neighbour to the east and south, so the next island is always a few jumps away.
+
 
 extern class __TerrainMath = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
@@ -30,21 +6,17 @@ extern class __TerrainMath = "java.lang.Math" {
     static fn pow(x: Double, y: Double) -> Double;
 }
 
-// ---- the generated world ----
-
-// The size of the squares in the island layout.
 pub fn terrain_cell_size() -> Float {
     return 37.0f;
 }
 
-// The island of layout square (cx, cz): its centre x, the height of its top edge, its centre z, its radius and how far its rocky point hangs below.
 pub fn terrain_island_params(seed: Int, cx: Int, cz: Int) -> Vec<Float> {
     let size = terrain_cell_size();
     var out = Vec<Float> { data: [], len: 0 };
     let jx = noise_hash(cx, cz, seed + 1) - 0.5f;
     let jz = noise_hash(cx, cz, seed + 2) - 0.5f;
     out.push(((cx as Float) + 0.5f + jx * 0.24f) * size);
-    // the level drifts slowly from island to island (so neighbours stay within a jump or two of each other) and wobbles a little on its own
+    
     out.push(28.0f + (noise2((cx as Float) * 0.4f + 31.7f, (cz as Float) * 0.4f + 17.3f, seed) - 0.5f) * 14.0f + (noise_hash(cx, cz, seed + 3) - 0.5f) * 3.0f);
     out.push(((cz as Float) + 0.5f + jz * 0.24f) * size);
     out.push(size * (0.36f + noise_hash(cx, cz, seed + 4) * 0.12f));
@@ -52,8 +24,6 @@ pub fn terrain_island_params(seed: Int, cx: Int, cz: Int) -> Vec<Float> {
     return out;
 }
 
-// Appends the shapes of layout square (cx, cz) to `shapes`: its island, then the rocks towards its east and south neighbours. Six numbers each: centre x,
-// level, centre z, radius, thickness, and a number that makes the shape's own noise differ from the others'.
 fn terrain_push_shapes(shapes: &mut Vec<Float>, seed: Int, cx: Int, cz: Int) {
     let here = terrain_island_params(seed, cx, cz);
     let id = ((cx * 7919 + cz * 104729) % 1000) as Float;
@@ -78,7 +48,6 @@ fn terrain_floor_div(v: Float, size: Float) -> Int {
     return __TerrainMath::floor((v / size) as Double) as Int;
 }
 
-// Every shape that can reach the box from (x0, z0) to (x1, z1).
 fn terrain_shapes_near(seed: Int, x0: Float, z0: Float, x1: Float, z1: Float) -> Vec<Float> {
     let size = terrain_cell_size();
     var shapes = Vec<Float> { data: [], len: 0 };
@@ -98,7 +67,6 @@ fn terrain_shapes_near(seed: Int, x0: Float, z0: Float, x1: Float, z1: Float) ->
     return shapes;
 }
 
-// The density at (x, y, z) from a list of shapes (see `terrain_push_shapes`): the best of them, so where two overlap they merge.
 fn terrain_eval(shapes: &Vec<Float>, x: Float, y: Float, z: Float, seed: Int) -> Float {
     var best = -1.0f;
     let count = shapes.length() / 6;
@@ -115,15 +83,15 @@ fn terrain_eval(shapes: &Vec<Float>, x: Float, y: Float, z: Float, seed: Int) ->
             let level = shapes.get(b + 1);
             let thick = shapes.get(b + 4);
             let sid = seed + (shapes.get(b + 5) as Int);
-            // a lumpy, nearly flat top that rises a little towards the middle
+            
             let bump = (fbm2(x * 0.11f, z * 0.11f, sid, 3) - 0.5f) * 3.2f;
             let top = level + thick * 0.12f * w + bump * w;
-            // a rocky point below, narrowing to the middle and roughened by noise that varies with height
+            
             let rough = 0.65f + 0.7f * fbm2(x * 0.17f + y * 0.05f, z * 0.17f - y * 0.05f, sid + 50, 2);
             let bottom = level - thick * (__TerrainMath::pow(w as Double, 0.6) as Float) * rough;
             var d = top - y;
             if y - bottom < d { d = y - bottom; }
-            // rounds the rim off, so the edge of the island curls over instead of ending in a cliff
+            
             let rim = (1.0f - r1) * rad * 0.45f;
             if rim < d { d = rim; }
             if d > best { best = d; }
@@ -133,7 +101,6 @@ fn terrain_eval(shapes: &Vec<Float>, x: Float, y: Float, z: Float, seed: Int) ->
     return best;
 }
 
-// A column's 16 x 64 x 16 numbers (index (j * 16 + k) * 16 + i, with the column's first point at world (ci * 16, 0, ck * 16)) as the seed makes them.
 fn terrain_base(ci: Int, ck: Int, seed: Int) -> [Float] {
     var values = [-1.0f; 16 * 64 * 16];
     let x0 = (ci * 16) as Float;
@@ -155,22 +122,18 @@ fn terrain_base(ci: Int, ck: Int, seed: Int) -> [Float] {
     return values;
 }
 
-// ---- the world ----
-
 pub struct Column {
     ci: Int,
     ck: Int,
     loaded: Bool,
     edited: Bool,
     values: [Float],
-    // per 16-unit-tall piece of the column (4 of them): needs a new mesh, has a mesh to draw
+    
     dirty: [Bool],
     has_mesh: [Bool],
     meshes: Vec<Mesh>,
 }
 
-// Where a ball touches the ground: `hit` says whether it does, (`nx`, `ny`, `nz`) is the direction pointing out of the ground and `depth` how far the ball
-// is inside it. Move the ball by `normal * depth` to stand it on the surface.
 pub struct TerrainContact {
     hit: Bool,
     nx: Float,
@@ -179,7 +142,6 @@ pub struct TerrainContact {
     depth: Float,
 }
 
-// Where a ray first meets the ground: `hit`, and the point (`x`, `y`, `z`) and the distance `t` along the ray.
 pub struct TerrainRay {
     hit: Bool,
     x: Float,
@@ -188,7 +150,6 @@ pub struct TerrainRay {
     t: Float,
 }
 
-// The changes made to one column: the index of each changed point (see `terrain_fill_base`) and its new density.
 pub struct ColumnEdits {
     index: Vec<Int>,
     value: Vec<Float>,
@@ -197,12 +158,12 @@ pub struct ColumnEdits {
 pub struct TerrainWorld {
     seed: Int,
     radius: Int,
-    // the columns are kept in a `w` by `w` window, a column at ((ci mod w) * w + (ck mod w)), so finding one is an array lookup
+    
     w: Int,
     cols: Vec<Column>,
-    // (dx, dz) pairs of every column offset within `radius + 1`, nearest first
+    
     order: Vec<Int>,
-    // the remembered edits of columns that are not loaded: column key, point index, density -- one entry per changed point
+    
     stored_key: Vec<Int>,
     stored_index: Vec<Int>,
     stored_value: Vec<Float>,
@@ -222,7 +183,7 @@ pub fn terrain_world_new(seed: Int, radius: Int) -> TerrainWorld {
         cols.push(Column { ci: 0, ck: 0, loaded: false, edited: false, values: [-1.0f; 16 * 64 * 16], dirty: [false; 4], has_mesh: [false; 4], meshes: meshes });
         n = n + 1;
     }
-    // every column offset within radius + 1, nearest first (a plain selection sort: there are a few hundred)
+    
     var all = Vec<Int> { data: [], len: 0 };
     var dz = 0 - radius - 1;
     while dz <= radius + 1 {
@@ -263,7 +224,6 @@ fn terrain_mod(a: Int, m: Int) -> Int {
     return ((a % m) + m) % m;
 }
 
-// A number identifying column (ci, ck), for the edit lists (columns up to about 16000 away from the origin).
 pub fn terrain_column_key(ci: Int, ck: Int) -> Int {
     return (ci + 16384) * 32768 + (ck + 16384);
 }
@@ -296,10 +256,6 @@ fn terrain_ints(v: &Vec<Int>) -> [Int] {
     return out;
 }
 
-// ---- the mesher ----
-
-// The scratch space of one chunk's mesher. `block` is the 18 x 18 x 18 densities around the chunk (the chunk's own 16 x 16 x 16 cells, and one more point
-// on every side, which the quads along the chunk's faces need); `cache` holds, for every cell, the index of its vertex (-1: not made yet).
 pub struct TerrainMesher {
     block: [Float],
     verts: Vec<Float>,
@@ -313,7 +269,7 @@ pub struct TerrainMesher {
 }
 
 impl TerrainMesher {
-    // The vertex of surface cell (bi, bj, bk) (block coordinates, 0 to 16): the average of the points where the surface crosses the cell's edges.
+    
     fn vertex(&mut self, bi: Int, bj: Int, bk: Int) -> Int {
         let slot = (bk * 17 + bj) * 17 + bi;
         let known = self.cache[slot];
@@ -346,7 +302,7 @@ impl TerrainMesher {
         let px = sx / n;
         let py = sy / n;
         let pz = sz / n;
-        // the normal points the way the density falls: out of the ground
+        
         let gx = ((self.d[1] + self.d[3] + self.d[5] + self.d[7]) - (self.d[0] + self.d[2] + self.d[4] + self.d[6])) * 0.25f;
         let gy = ((self.d[2] + self.d[3] + self.d[6] + self.d[7]) - (self.d[0] + self.d[1] + self.d[4] + self.d[5])) * 0.25f;
         let gz = ((self.d[4] + self.d[5] + self.d[6] + self.d[7]) - (self.d[0] + self.d[1] + self.d[2] + self.d[3])) * 0.25f;
@@ -374,8 +330,6 @@ impl TerrainMesher {
         self.idx.push(c); self.idx.push(d); self.idx.push(a);
     }
 
-    // Builds the surface of the block: for every edge between two points on opposite sides of the surface, a quad joining the vertices of the four cells
-    // around it. Only edges that start inside the chunk (block coordinates 1 to 16) are done here, so no edge is made twice by neighbouring chunks.
     fn build(&mut self) {
         var bk = 1;
         while bk <= 16 {
@@ -415,7 +369,7 @@ impl TerrainMesher {
 }
 
 impl TerrainWorld {
-    // The slot of column (ci, ck) if it is loaded, else -1.
+    
     fn find(&self, ci: Int, ck: Int) -> Int {
         let slot = terrain_mod(ci, self.w) * self.w + terrain_mod(ck, self.w);
         let c = self.cols.get(slot);
@@ -423,8 +377,6 @@ impl TerrainWorld {
         return 0 - 1;
     }
 
-    // The density at the point (i, j, k) (whole numbers: world x, y, z). Air above and below the world. A point in a column that is not loaded is worked out
-    // from the seed on the spot (slow, and without any edits): not for use far from the player.
     fn get(&self, i: Int, j: Int, k: Int) -> Float {
         if j < 0 || j >= 64 { return -1.0f; }
         let ci = terrain_floor_div16(i);
@@ -439,7 +391,6 @@ impl TerrainWorld {
         return terrain_eval(&shapes, x, j as Float, z, self.seed);
     }
 
-    // The density at a world position, blended between the eight points around it.
     fn sample(&self, x: Float, y: Float, z: Float) -> Float {
         let fx = __TerrainMath::floor(x as Double) as Float;
         let fy = __TerrainMath::floor(y as Double) as Float;
@@ -459,8 +410,6 @@ impl TerrainWorld {
         return c0 * (1.0f - tz) + c1 * tz;
     }
 
-    // Whether a ball of `radius` centred at (x, y, z) overlaps the ground, and the push that gets it out. The distance to the surface is estimated as the
-    // density divided by how steeply it changes, so the density should behave roughly like a distance (as the island generator's does).
     fn contact(&self, x: Float, y: Float, z: Float, radius: Float) -> TerrainContact {
         let d = self.sample(x, y, z);
         let h = 0.5f;
@@ -469,7 +418,7 @@ impl TerrainWorld {
         let gz = self.sample(x, y, z + h) - self.sample(x, y, z - h);
         let len = __TerrainMath::sqrt((gx * gx + gy * gy + gz * gz) as Double) as Float;
         if len < 0.00001f {
-            // no slope to go by: inside the ground, push straight up; in the air, no contact
+            
             if d > 0.0f { return TerrainContact { hit: true, nx: 0.0f, ny: 1.0f, nz: 0.0f, depth: radius + d }; }
             return TerrainContact { hit: false, nx: 0.0f, ny: 0.0f, nz: 0.0f, depth: 0.0f };
         }
@@ -480,9 +429,6 @@ impl TerrainWorld {
         return TerrainContact { hit: true, nx: 0.0f - gx / len, ny: 0.0f - gy / len, nz: 0.0f - gz / len, depth: radius + dist };
     }
 
-    // Stands a physics body on the ground (`use physics;` is brought in with `terrain`): a round body is tested as balls (a capsule as three), a box as one ball
-    // of its smallest half size. Each touching ball pushes the body out along the ground's normal and changes its velocity like `collide_static`. The columns
-    // around the body must be loaded (`update`). Returns true when the body touched the ground.
     fn collide_body(&self, body: &mut Body, bounce: Float, friction: Float) -> Bool {
         if body.inv_mass == 0.0f || body.asleep { return false; }
         let r = body.probe_radius();
@@ -499,15 +445,13 @@ impl TerrainWorld {
         return hit;
     }
 
-    // Marches a ray from (ox, oy, oz) along the direction (dx, dy, dz) (unit length) for up to `max_dist`, and reports the first point where it enters the
-    // ground, to within a fraction of a unit.
     fn raycast(&self, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, max_dist: Float) -> TerrainRay {
         let step = 0.4f;
         var t = 0.0f;
         var prev = 0.0f;
         while t <= max_dist {
             if self.sample(ox + dx * t, oy + dy * t, oz + dz * t) > 0.0f {
-                // between `prev` (in the air) and `t` (in the ground): halve the gap a few times
+                
                 var lo = prev;
                 var hi = t;
                 var n = 0;
@@ -524,8 +468,6 @@ impl TerrainWorld {
         return TerrainRay { hit: false, x: 0.0f, y: 0.0f, z: 0.0f, t: 0.0f };
     }
 
-    // The height of the ground surface in the column (x, z), found from the top down (the first place where the density turns positive), or -1000000 when
-    // the column is all air.
     fn surface_y(&self, x: Float, z: Float) -> Float {
         var j = 63;
         while j >= 0 {
@@ -541,10 +483,6 @@ impl TerrainWorld {
         return -1000000.0f;
     }
 
-    // ---- editing ----
-
-    // Marks the pieces of columns that a change to the points from (i0, j0, k0) to (i1, j1, k1) (inclusive) can alter: a point is a corner of the cells
-    // around it, so the pieces that contain the points one step further out are included.
     fn mark_dirty_box(&mut self, i0: Int, j0: Int, k0: Int, i1: Int, j1: Int, k1: Int) {
         let ci_lo = terrain_floor_div16(i0 - 1);
         let ci_hi = terrain_floor_div16(i1);
@@ -573,8 +511,6 @@ impl TerrainWorld {
         }
     }
 
-    // Adds `amount` (negative: carves) to the density within `radius` of (x, y, z), strongest at the centre, and marks the pieces it touched for new meshes.
-    // Points in columns that are not loaded are left alone.
     fn add_sphere(&mut self, x: Float, y: Float, z: Float, radius: Float, amount: Float) {
         let i0 = (__TerrainMath::floor((x - radius) as Double) as Int) - 1;
         let j0 = (__TerrainMath::floor((y - radius) as Double) as Int) - 1;
@@ -614,9 +550,6 @@ impl TerrainWorld {
         self.mark_dirty_box(i0, j0, k0, i1, j1, k1);
     }
 
-    // ---- saving edits ----
-
-    // The keys (`terrain_column_key`) of every column that has edits, loaded or not.
     fn edited_columns(&self) -> Vec<Int> {
         var keys = Vec<Int> { data: [], len: 0 };
         var s = 0;
@@ -634,7 +567,6 @@ impl TerrainWorld {
         return keys;
     }
 
-    // The edits of the column with this key, as the difference from what the seed generates (all of the points that differ).
     fn column_edits(&self, key: Int) -> ColumnEdits {
         var out = ColumnEdits { index: Vec<Int> { data: [], len: 0 }, value: Vec<Float> { data: [], len: 0 } };
         let ci = terrain_key_ci(key);
@@ -666,7 +598,6 @@ impl TerrainWorld {
         return out;
     }
 
-    // Remembers one saved edit (point `index` of the column with this key is `density`); applied when the column is loaded, or at once if it is.
     fn load_edit(&mut self, key: Int, index: Int, density: Float) {
         if index < 0 || index >= 16 * 64 * 16 { return; }
         self.stored_key.push(key);
@@ -687,7 +618,6 @@ impl TerrainWorld {
         }
     }
 
-    // After loading edits for columns that were already loaded, the pieces next to them need new meshes too (their edges look at the neighbours' points).
     fn mark_all_dirty(&mut self) {
         var s = 0;
         while s < self.cols.length() {
@@ -701,7 +631,6 @@ impl TerrainWorld {
         }
     }
 
-    // Forgets every edit: the world is as the seed makes it. Columns are generated again as `update` gets to them.
     fn reset_edits(&mut self) {
         self.stored_key.clear();
         self.stored_index.clear();
@@ -720,14 +649,11 @@ impl TerrainWorld {
         }
     }
 
-    // ---- streaming ----
-
-    // Makes column (ci, ck) in its slot: the seed's world, then the remembered edits for it. The column that was there is let go (its edits remembered).
     fn load_column(&mut self, ci: Int, ck: Int) {
         let slot = terrain_mod(ci, self.w) * self.w + terrain_mod(ck, self.w);
         var c = self.cols.get(slot);
         if c.loaded && c.edited {
-            // keep what was changed in the column that is being replaced
+            
             let old_key = terrain_column_key(c.ci, c.ck);
             let edits = self.column_edits(old_key);
             self.drop_stored(old_key);
@@ -762,7 +688,6 @@ impl TerrainWorld {
         self.cols.set(slot, c);
     }
 
-    // Removes the remembered edits of one column.
     fn drop_stored(&mut self, key: Int) {
         var keys = Vec<Int> { data: [], len: 0 };
         var idx = Vec<Int> { data: [], len: 0 };
@@ -781,7 +706,6 @@ impl TerrainWorld {
         self.stored_value = vals;
     }
 
-    // Builds the mesh of piece `cj` (0 to 3, bottom to top) of the column in `slot`.
     fn build_piece(&mut self, slot: Int, cj: Int) {
         var c = self.cols.get(slot);
         let wx = c.ci * 16 - 1;
@@ -806,7 +730,7 @@ impl TerrainWorld {
             verts: Vec<Float> { data: [], len: 0 },
             idx: Vec<Int> { data: [], len: 0 },
             cache: [-1; 17 * 17 * 17],
-            // corner c of a cell is at (c % 2, (c / 2) % 2, c / 4); the twelve edges as pairs of corners (x edges, y edges, z edges)
+            
             edges: [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7],
             d: [0.0f; 8],
             x0: wx as Float,
@@ -830,9 +754,6 @@ impl TerrainWorld {
         self.cols.set(slot, c);
     }
 
-    // Keeps the world around (px, pz) up to date: generates the columns within `radius + 1` that are not loaded yet, nearest first, up to `max_columns`
-    // of them (the ring beyond `radius` is there so the edge pieces have neighbours to look at), then builds meshes for the pieces within `radius` that
-    // need one, up to `max_meshes`. Returns how many columns and meshes it made. Call it every frame with small limits; the first time with big ones.
     fn update(&mut self, px: Float, pz: Float, max_columns: Int, max_meshes: Int) -> Int {
         let ci0 = terrain_floor_div(px, 16.0f);
         let ck0 = terrain_floor_div(pz, 16.0f);
@@ -885,8 +806,6 @@ impl TerrainWorld {
         return true;
     }
 
-    // Draws every piece that has a mesh (the caller has bound the shader and palette, and set the model matrix to the identity: vertices are in world
-    // coordinates).
     fn draw(&self) {
         var s = 0;
         while s < self.cols.length() {
@@ -902,7 +821,6 @@ impl TerrainWorld {
         }
     }
 
-    // How many triangles are drawn (a quick measure of what the meshes cost).
     fn triangle_count(&self) -> Int {
         var n = 0;
         var s = 0;

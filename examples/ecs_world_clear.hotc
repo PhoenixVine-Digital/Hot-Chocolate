@@ -1,4 +1,4 @@
-// `world.clear()` removes every entity, so a program can load a new scene (a second level) into the same world. Resources keep their values.
+
 use ecs;
 
 component Pos { x: Int }
@@ -22,11 +22,11 @@ fn main() {
     world.set_resource(Tick { n: 1 });
     world.spawn(Pos { x: 0 }, Tag { label: 1 });
     world.spawn(Pos { x: 10 }, Tag { label: 2 });
-    world.run_all();                        // tag 1 at 1, tag 2 at 11
+    world.run_all();                        
     world.clear();
-    world.run_all();                        // nothing: the world is empty
-    print("cleared");                       // cleared
+    world.run_all();                        
+    print("cleared");                       
     world.spawn(Pos { x: 100 }, Tag { label: 3 });
-    world.run_all();                        // tag 3 at 101: a new scene in the same world
+    world.run_all();                        
     world.shutdown();
 }

@@ -1,23 +1,4 @@
-// Sprites -- the 2D side of the engine: textured, tinted, rotated rectangles drawn in batches. `use sprite;`
-//
-// A `SpriteBatch` collects every sprite you draw and sends them to the graphics card in as few draw calls as it can: one for each run of sprites that share
-// a texture (so sprites cut from one atlas texture all go in a single call, however many there are). Each sprite is sent as one small record (13 numbers:
-// where, how big, which piece of the texture, what colour, turned how far) and the graphics card works out its four corners itself, so a batch of tens of
-// thousands of sprites is cheap. Positions are in pixels, y down, from the top left of the window -- or, after `begin_camera`, in world units around a camera
-// you place and zoom.
-//
-//     var batch = SpriteBatch::new(20000);                 // room for 20000 sprites between sends
-//     let atlas = Texture::load("assets/sprites.png");
-//     ...
-//     batch.begin(1280, 720);
-//     batch.draw(&atlas, 100.0f, 80.0f, 64.0f, 64.0f);                                    // the whole texture
-//     batch.draw_region(&atlas, x, y, 32.0f, 32.0f, 0.0f, 0.0f, 0.25f, 0.25f, 1.0f, 1.0f, 1.0f, 1.0f);   // a piece of it, tinted
-//     batch.draw_rotated(&atlas, cx, cy, 48.0f, 48.0f, angle, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.6f, 0.9f, 1.0f);
-//     batch.rect(0.0f, 0.0f, 200.0f, 40.0f, 0.1f, 0.1f, 0.2f, 0.8f);                      // a plain coloured rectangle
-//     batch.end();
-//
-// Sprites are drawn in the order given (later ones on top), blended by their alpha; `set_additive(true)` switches to adding light (glows, sparks) until set
-// back. `draw_calls` and `sprites_drawn` say what the last `begin`..`end` cost.
+
 
 extern class GL11Spr = "org.lwjgl.opengl.GL11" {
     static fn glBlendFunc(sfactor: Int, dfactor: Int) -> Unit;
@@ -42,11 +23,11 @@ pub struct SpriteBatch {
     vao: Int,
     vbo: Int,
     buf: JFloatBufferGfx,
-    // the waiting sprites, 13 numbers each: centre x, y, width, height; texture rectangle u0, v0, u1, v1; colour r, g, b, a; angle
+    
     data: [Float],
     max: Int,
     count: Int,
-    // the texture of the sprites waiting
+    
     tex: Int,
     additive: Bool,
     screen_w: Float,
@@ -61,7 +42,6 @@ pub struct SpriteBatch {
     sprites_drawn: Int,
 }
 
-// A soft round dot, white, fading to nothing at its edge: `size` by `size` pixels. The usual texture for particles and glows.
 pub fn sprite_dot_texture(size: Int) -> Texture {
     let image = JImageSpr::new(size, size, 2);
     let half = (size as Float) * 0.5f;
@@ -83,20 +63,8 @@ pub fn sprite_dot_texture(size: Int) -> Texture {
     return Texture::from_image(image as JBufferedImageTex);
 }
 
-// ---- an atlas: many small pictures in one texture ----
-//
-// A `SpriteBatch` sends what it has to the graphics card every time the texture changes, with all the state that goes with it, so sprites that take turns between a few
-// textures (a bird made of a flame, a feather and a glow) cost a send for every sprite. Packed into one texture they are drawn in a single send:
-//
-//     var images = Vec<ImagePixels> { data: [], len: 0 };
-//     images.push(image_pixels_file("assets/flame.png"));            // or `image_pixels(some_image)` for pictures made in code
-//     images.push(image_pixels_file("assets/feather.png"));
-//     let atlas = atlas_build(&images, 1);                          // once; picture 0 is the flame, picture 1 the feather
-//     ...  batch.draw_atlas(&atlas, 0, x, y, 40.0f, 80.0f, angle, 1.0f, 1.0f, 1.0f, 1.0f);
-//
-// Each picture keeps `pad` transparent pixels round it so the smoothing at its edge does not take colour from its neighbour.
 pub struct AtlasRegion {
-    // where the picture is in the atlas, in pixels, and the same as a share of the atlas (0 to 1, v down)
+    
     x: Int,
     y: Int,
     w: Int,
@@ -112,7 +80,6 @@ pub struct Atlas {
     regions: Vec<AtlasRegion>,
 }
 
-// Packs the pictures into one texture, in rows, as small as a power of two allows. The pictures are numbered as they are in `images`.
 pub fn atlas_build(images: &Vec<ImagePixels>, pad: Int) -> Atlas {
     var total = 0;
     var widest = 0;
@@ -171,7 +138,7 @@ pub fn atlas_build(images: &Vec<ImagePixels>, pad: Int) -> Atlas {
 }
 
 impl SpriteBatch {
-    // A batch that holds up to `max_sprites` sprites before it has to send them (it sends them and carries on by itself when it fills).
+    
     static fn new(max_sprites: Int) -> SpriteBatch {
         let shader = Shader::compile("#version 330 core\nlayout (location = 0) in vec4 aRect;\nlayout (location = 1) in vec4 aUV;\nlayout (location = 2) in vec4 aColor;\nlayout (location = 3) in float aAngle;\nuniform vec2 uScreen;\nuniform vec3 uCam;\nuniform vec2 uOffset;\nout vec2 vUV;\nout vec4 vColor;\nconst vec2 CORNERS[6] = vec2[6](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));\nvoid main() \{\n    vec2 corner = CORNERS[gl_VertexID];\n    vec2 local = (corner - 0.5) * aRect.zw;\n    float c = cos(aAngle);\n    float s = sin(aAngle);\n    vec2 world = aRect.xy + vec2(c * local.x - s * local.y, s * local.x + c * local.y);\n    vec2 p = (world - uCam.xy) * uCam.z + uOffset;\n    gl_Position = vec4(p.x / uScreen.x * 2.0 - 1.0, 1.0 - p.y / uScreen.y * 2.0, 0.0, 1.0);\n    vUV = mix(aUV.xy, aUV.zw, corner);\n    vColor = aColor;\n\}\n", "#version 330 core\nin vec2 vUV;\nin vec4 vColor;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nvoid main() \{\n    FragColor = texture(uTexture, vUV) * vColor;\n\}\n");
         shader.use_program();
@@ -180,7 +147,7 @@ impl SpriteBatch {
         GL30::glBindVertexArray(vao);
         let vbo = GL15::glGenBuffers();
         GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
-        // one record a sprite (52 bytes), stepped once per sprite, not per corner
+        
         GL20::glVertexAttribPointer(0, 4, GL11::GL_FLOAT, false, 52, 0 as Long);
         GL20::glEnableVertexAttribArray(0);
         GL33::glVertexAttribDivisor(0, 1);
@@ -201,7 +168,6 @@ impl SpriteBatch {
         };
     }
 
-    // Starts a frame of sprites in window pixels: (0, 0) is the top left, (width, height) the bottom right.
     fn begin(&mut self, width: Int, height: Int) {
         self.screen_w = width as Float;
         self.screen_h = height as Float;
@@ -215,7 +181,6 @@ impl SpriteBatch {
         self.sprites_drawn = 0;
     }
 
-    // Starts a frame of sprites seen by a camera: the world point (cam_x, cam_y) is in the middle of the window and one world unit is `zoom` pixels.
     fn begin_camera(&mut self, width: Int, height: Int, cam_x: Float, cam_y: Float, zoom: Float) {
         self.begin(width, height);
         self.cam_x = cam_x;
@@ -225,7 +190,6 @@ impl SpriteBatch {
         self.offset_y = (height as Float) * 0.5f;
     }
 
-    // Additive blending (colours add up to white: glows, sparks, fire) until set back to false.
     fn set_additive(&mut self, additive: Bool) {
         if additive != self.additive {
             self.flush();
@@ -233,7 +197,6 @@ impl SpriteBatch {
         }
     }
 
-    // Sends the waiting sprites to the graphics card. `end` does this; you only need it yourself before changing GL state between sprites.
     fn flush(&mut self) {
         if self.count == 0 { return; }
         let buf = self.buf;
@@ -257,7 +220,6 @@ impl SpriteBatch {
         self.count = 0;
     }
 
-    // Finishes the frame of sprites and puts the GL state back the way 3D drawing wants it (depth test on, blending off).
     fn end(&mut self) {
         self.flush();
         GL11::glDisable(3042);
@@ -265,8 +227,6 @@ impl SpriteBatch {
         GL11::glEnable(GL11::GL_DEPTH_TEST);
     }
 
-    // One sprite, by the texture's number: its middle at (cx, cy), `w` by `h`, turned by `angle` radians, showing the texture rectangle (u0, v0) to (u1, v1)
-    // in a colour. Every other drawing call comes down to this one.
     fn sprite(&mut self, tex: Int, cx: Float, cy: Float, w: Float, h: Float, angle: Float, u0: Float, v0: Float, u1: Float, v1: Float, r: Float, g: Float, b: Float, a: Float) {
         if tex != self.tex || self.count >= self.max {
             self.flush();
@@ -280,38 +240,31 @@ impl SpriteBatch {
         self.count = self.count + 1;
     }
 
-    // The whole texture, its top left corner at (x, y), `w` by `h`.
     fn draw(&mut self, tex: &Texture, x: Float, y: Float, w: Float, h: Float) {
         self.sprite(tex.id, x + w * 0.5f, y + h * 0.5f, w, h, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    // The whole texture multiplied by a colour (and its opacity by `a`).
     fn draw_tinted(&mut self, tex: &Texture, x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float) {
         self.sprite(tex.id, x + w * 0.5f, y + h * 0.5f, w, h, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, r, g, b, a);
     }
 
-    // The piece of the texture from (u0, v0) to (u1, v1) (0 to 1 across it, v down), tinted: a sprite out of an atlas, a frame of an animation.
     fn draw_region(&mut self, tex: &Texture, x: Float, y: Float, w: Float, h: Float, u0: Float, v0: Float, u1: Float, v1: Float, r: Float, g: Float, b: Float, a: Float) {
         self.sprite(tex.id, x + w * 0.5f, y + h * 0.5f, w, h, 0.0f, u0, v0, u1, v1, r, g, b, a);
     }
 
-    // Picture `index` of an atlas (see `atlas_build`), its middle at (cx, cy), `w` by `h`, turned by `angle` radians, tinted: drawn in the same send as every other picture of the atlas.
     fn draw_atlas(&mut self, atlas: &Atlas, index: Int, cx: Float, cy: Float, w: Float, h: Float, angle: Float, r: Float, g: Float, b: Float, a: Float) {
         let reg = atlas.regions.get(index);
         self.sprite(atlas.tex.id, cx, cy, w, h, angle, reg.u0, reg.v0, reg.u1, reg.v1, r, g, b, a);
     }
 
-    // A piece of the texture turned by `angle` radians (clockwise on screen) about its own middle, which is at (cx, cy).
     fn draw_rotated(&mut self, tex: &Texture, cx: Float, cy: Float, w: Float, h: Float, angle: Float, u0: Float, v0: Float, u1: Float, v1: Float, r: Float, g: Float, b: Float, a: Float) {
         self.sprite(tex.id, cx, cy, w, h, angle, u0, v0, u1, v1, r, g, b, a);
     }
 
-    // A plain rectangle of one colour.
     fn rect(&mut self, x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float) {
         self.sprite(self.white.id, x + w * 0.5f, y + h * 0.5f, w, h, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, r, g, b, a);
     }
 
-    // A line from (x0, y0) to (x1, y1), `thickness` wide.
     fn line(&mut self, x0: Float, y0: Float, x1: Float, y1: Float, thickness: Float, r: Float, g: Float, b: Float, a: Float) {
         let dx = x1 - x0;
         let dy = y1 - y0;

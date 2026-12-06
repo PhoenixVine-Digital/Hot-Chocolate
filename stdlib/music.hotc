@@ -1,26 +1,4 @@
-// music: notes, scales, chords, a musical clock and a pattern player that schedules notes on the audio clock -- `use music;` (needs `audio`, `synth`, `strings`).
-//
-// Notes are MIDI numbers: 60 is middle C ("C4"), 69 is A at 440 Hz. `music_note_name(61)` is "C#4" and `music_note_from_name("Bb3")` is 58.
-//
-// Scales and chords: `music_scale_note(root, SCALE_MINOR, degree)` is the note `degree` steps up the scale from `root` (it goes on past the octave and below the root),
-// `music_quantize(note, root, SCALE_PENTATONIC)` moves any note to the nearest one of the scale, `music_chord(root, CHORD_MAJOR7)` lists a chord's notes.
-//
-// The clock: a `MusicClock` knows the tempo and where beat 0 is on the mixer's audio clock (a frame count), so `clock.frame_of(beat)` says on which audio frame a beat
-// falls (with swing if you ask for it) and `clock.next_grid(position, 0.25f)` is the next sixteenth-note line after `position` -- what makes a sound the player
-// triggers land on the beat instead of whenever the frame happened to be.
-//
-// The player: a `MusicPattern` is a list of notes (a beat, a note, a length in beats, a velocity, which voice plays it) that repeats after `length` beats. A `SoundBank` holds
-// the voices (`Patch`es from `synth`) and renders each note the first time it is needed (then keeps it), and a `MusicPlayer` plays a pattern through the mixer: call
-// `player.schedule(&mut mixer, &mut bank, 0.25f)` every frame of the program and it hands the mixer every note that falls within the next quarter second, each on its
-// exact audio frame.
-//
-//     var bank = SoundBank::new(mixer.rate);
-//     let bell = bank.add_voice(patch_bell());
-//     var tune = music_pattern_new(4.0f);
-//     tune.add(0.0f, 72, 0.5f, 0.9f, bell);
-//     tune.add(1.0f, 76, 0.5f, 0.8f, bell);
-//     var player = MusicPlayer::new(tune, MusicClock::new(120.0f, mixer.rate, mixer.position() + mixer.frames(0.2f)));
-//     ...each frame: player.schedule(&mut mixer, &mut bank, 0.25f);
+
 
 use vec;
 use strings;
@@ -32,8 +10,6 @@ extern class JMathMus = "java.lang.Math" {
     static fn floor(x: Double) -> Double;
     static fn ceil(x: Double) -> Double;
 }
-
-// ---- note names ----
 
 fn music_name_of_pitch_class(pc: Int) -> String {
     if pc == 0 { return "C"; }
@@ -50,7 +26,6 @@ fn music_name_of_pitch_class(pc: Int) -> String {
     return "B";
 }
 
-// A MIDI note as a name with its octave: 60 is "C4", 61 is "C#4", 69 is "A4", 21 is "A0".
 pub fn music_note_name(note: Int) -> String {
     var pc = note % 12;
     if pc < 0 { pc = pc + 12; }
@@ -58,7 +33,6 @@ pub fn music_note_name(note: Int) -> String {
     return "{music_name_of_pitch_class(pc)}{octave}";
 }
 
-// The MIDI number of a note name ("C4", "c#4", "Bb3", "A-1": a letter, an optional # or b, an octave), or -1 when it is not one.
 pub fn music_note_from_name(name: String) -> Int {
     if name.length() < 2 { return 0 - 1; }
     let letter = name.substring(0, 1);
@@ -79,8 +53,6 @@ pub fn music_note_from_name(name: String) -> Int {
     if !octave.is_some() { return 0 - 1; }
     return (octave.unwrap() + 1) * 12 + pc;
 }
-
-// ---- scales and chords ----
 
 pub static SCALE_MAJOR: Int = 0;
 pub static SCALE_MINOR: Int = 1;
@@ -114,7 +86,6 @@ fn music_list(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, count: Int
     return out;
 }
 
-// The steps of a scale above its root, in semitones (0 to 11): major is 0 2 4 5 7 9 11.
 pub fn music_scale_intervals(kind: Int) -> Vec<Int> {
     if kind == 1 { return music_list(0, 2, 3, 5, 7, 8, 10, 7); }
     if kind == 2 { return music_list(0, 2, 4, 7, 9, 0, 0, 5); }
@@ -132,7 +103,6 @@ pub fn music_scale_intervals(kind: Int) -> Vec<Int> {
     return music_list(0, 2, 4, 5, 7, 9, 11, 7);
 }
 
-// The note `degree` steps up the scale from `root` (degree 0 is the root; it carries on into higher octaves, and negative degrees go below the root).
 pub fn music_scale_note(root: Int, kind: Int, degree: Int) -> Int {
     let steps = music_scale_intervals(kind);
     let n = steps.length();
@@ -145,7 +115,6 @@ pub fn music_scale_note(root: Int, kind: Int, degree: Int) -> Int {
     return root + octave * 12 + steps.get(index);
 }
 
-// Whether a note belongs to the scale (in any octave).
 pub fn music_in_scale(note: Int, root: Int, kind: Int) -> Bool {
     let steps = music_scale_intervals(kind);
     var pc = (note - root) % 12;
@@ -158,7 +127,6 @@ pub fn music_in_scale(note: Int, root: Int, kind: Int) -> Bool {
     return false;
 }
 
-// The note of the scale nearest `note` (the lower one when two are as near).
 pub fn music_quantize(note: Int, root: Int, kind: Int) -> Int {
     var d = 0;
     while d <= 6 {
@@ -179,7 +147,6 @@ pub static CHORD_MAJOR7: Int = 6;
 pub static CHORD_MINOR7: Int = 7;
 pub static CHORD_DOMINANT7: Int = 8;
 
-// The notes of a chord on `root`, lowest first.
 pub fn music_chord(root: Int, kind: Int) -> Vec<Int> {
     var steps = music_list(0, 4, 7, 0, 0, 0, 0, 3);
     if kind == 1 { steps = music_list(0, 3, 7, 0, 0, 0, 0, 3); }
@@ -199,7 +166,6 @@ pub fn music_chord(root: Int, kind: Int) -> Vec<Int> {
     return out;
 }
 
-// An even spread of `pulses` hits over `steps` steps (an "Euclidean rhythm": 3 over 8 is the tresillo, x..x..x.). Step i is true when it has a hit.
 pub fn music_euclid(pulses: Int, steps: Int) -> Vec<Bool> {
     var out = Vec<Bool> { data: [], len: 0 };
     var i = 0;
@@ -210,29 +176,17 @@ pub fn music_euclid(pulses: Int, steps: Int) -> Vec<Bool> {
     return out;
 }
 
-// ---- the clock ----
-
-// A beat that happens on exact frames of the audio clock whatever the frame rate: a game's factory ticking once a beat, for one. Each frame it is asked what is due
-// (`due`): every beat whose audio frame falls before `position + horizon` (the horizon is how far ahead sound may be scheduled, about a tenth of a second). The frames of
-// the beats are `first + n * frames` no matter how the frames of the program fall, so 30 or 144 frames a second give the same beats, and a hitch just makes the next call
-// return several at once (in order), each with its own exact frame to give the mixer.
-//
-//     var beats = BeatTicker::new(mixer.position() + mixer.frames(0.3f), mixer.frames(60.0f / bpm));
-//     ...each frame:  beats.frames = mixer.frames(60.0f / bpm);
-//                     let due = beats.due(mixer.position(), horizon);
-//                     (for each frame `at` in `due`: tick the factory so its sounds start on audio frame `at`)
 pub struct BeatTicker {
     next: Long,
     frames: Long,
 }
 
 impl BeatTicker {
-    // The first beat is on audio frame `first`; beats are `frames` apart.
+    
     static fn new(first: Long, frames: Long) -> BeatTicker {
         return BeatTicker { next: first, frames: frames };
     }
 
-    // The audio frames of the beats now due (those before `position + horizon`), in order; moves on to the next beat after them.
     fn due(&mut self, position: Long, horizon: Long) -> Vec<Long> {
         var out = Vec<Long> { data: [], len: 0 };
         var guard = 0;
@@ -241,18 +195,15 @@ impl BeatTicker {
             self.next = self.next + self.frames;
             guard = guard + 1;
         }
-        // (a pause of many beats, say a window dragged for minutes: do not play them all, start again from now)
+        
         if guard >= 64 { self.next = position + horizon + self.frames; }
         return out;
     }
 
-    // Puts the next beat `after` audio frames from `position` (when the music had been paused, or the player moved the start).
     fn restart(&mut self, position: Long, after: Long) {
         self.next = position + after;
     }
 
-    // How far through the beat the audio clock is at `position`, 0 up to 1: for a flash or a sliding picture. Beats are due slightly ahead of the clock, so the beat
-    // that just played is the one two before `next`.
     fn phase(&self, position: Long) -> Float {
         var p = ((position - (self.next - self.frames - self.frames)) as Float) / (self.frames as Float);
         if p < 0.0f { p = 0.0f; }
@@ -261,8 +212,6 @@ impl BeatTicker {
     }
 }
 
-// The tempo and where beat 0 is. `start` is an audio frame (the mixer's `position()` clock). `swing` (0 to 1) holds back every second eighth note: 0 is straight, 1 is a
-// full triplet feel (the off-beat falls two thirds of the way through the beat).
 pub struct MusicClock {
     bpm: Float,
     rate: Int,
@@ -275,17 +224,14 @@ impl MusicClock {
         return MusicClock { bpm: bpm, rate: rate, start: start, swing: 0.0f };
     }
 
-    // How many audio frames a beat is.
     fn frames_per_beat(&self) -> Float {
         return (self.rate as Float) * 60.0f / self.bpm;
     }
 
-    // Seconds in `beats` beats.
     fn seconds(&self, beats: Float) -> Float {
         return beats * 60.0f / self.bpm;
     }
 
-    // Where `beat` falls in the beat, after swing: the fraction of the beat (0 to 1) moved to where the swing puts it.
     fn swung(&self, frac: Float) -> Float {
         if self.swing <= 0.0f { return frac; }
         let off = 0.5f + self.swing / 6.0f;
@@ -293,22 +239,19 @@ impl MusicClock {
         return off + (frac - 0.5f) * (1.0f - off) / 0.5f;
     }
 
-    // The audio frame beat `beat` (0 is the start) falls on.
     fn frame_of(&self, beat: Float) -> Long {
         let whole = JMathMus::floor(beat as Double) as Float;
         let at = whole + self.swung(beat - whole);
         return self.start + ((at * self.frames_per_beat()) as Long);
     }
 
-    // The beat (with a fraction) the audio frame `position` is in, not counting swing (so it is exact for a straight clock).
     fn beat_at(&self, position: Long) -> Float {
         return ((position - self.start) as Float) / self.frames_per_beat();
     }
 
-    // The first frame at or after `position` that is on the grid of `grid` beats (0.25f for sixteenth notes, 1.0f for beats, 4.0f for bars of four).
     fn next_grid(&self, position: Long, grid: Float) -> Long {
         let b = self.beat_at(position) / grid;
-        // start a hair early, so rounding in the beat never skips the line a frame is exactly on, then move on until the line is not before the frame
+        
         var line = JMathMus::ceil((b - 0.0005f) as Double) as Float;
         var at = self.frame_of(line * grid);
         while at < position {
@@ -318,15 +261,12 @@ impl MusicClock {
         return at;
     }
 
-    // Changes the tempo from the frame `position` on without moving that moment in the song: the beat that is playing then stays where it is.
     fn set_bpm(&mut self, position: Long, bpm: Float) {
         let b = self.beat_at(position);
         self.bpm = bpm;
         self.start = position - ((b * self.frames_per_beat()) as Long);
     }
 }
-
-// ---- patterns ----
 
 pub struct MusicNote {
     beat: Float,
@@ -336,7 +276,6 @@ pub struct MusicNote {
     voice: Int,
 }
 
-// Notes that repeat every `length` beats. Kept in the order of their beats.
 pub struct MusicPattern {
     notes: Vec<MusicNote>,
     length: Float,
@@ -347,7 +286,7 @@ pub fn music_pattern_new(length: Float) -> MusicPattern {
 }
 
 impl MusicPattern {
-    // Adds a note: at `beat` (0 up to the pattern's length), MIDI `note`, `length` beats long, `velocity` 0 to 1, played by voice number `voice` of the sound bank.
+    
     fn add(&mut self, beat: Float, note: Int, length: Float, velocity: Float, voice: Int) {
         var at = self.notes.length();
         while at > 0 && self.notes.get(at - 1).beat > beat { at = at - 1; }
@@ -362,7 +301,6 @@ impl MusicPattern {
         return self.notes.length();
     }
 
-    // Moves every note by `semitones`.
     fn transpose(&mut self, semitones: Int) {
         var i = 0;
         while i < self.notes.length() {
@@ -373,7 +311,6 @@ impl MusicPattern {
         }
     }
 
-    // Puts a hit of `note` on every step of an Euclidean rhythm (`music_euclid`) of `pulses` over `steps` steps, each step `step_beats` long.
     fn add_euclid(&mut self, pulses: Int, steps: Int, step_beats: Float, note: Int, length: Float, velocity: Float, voice: Int) {
         let hits = music_euclid(pulses, steps);
         var i = 0;
@@ -384,9 +321,6 @@ impl MusicPattern {
     }
 }
 
-// ---- the sound bank ----
-
-// One note to render on a worker thread (see `SoundBank::render_later`).
 @sendable pub struct SynthJob {
     patch: Patch,
     note: Int,
@@ -399,19 +333,16 @@ fn synth_job_run(job: SynthJob) -> PhoenixObject {
     return synth_render(&job.patch, job.note, job.hold, job.velocity, job.rate) as PhoenixObject;
 }
 
-// Voices (`Patch`es) and the notes rendered from them: a note is rendered the first time it is asked for (its length to a twentieth of a second, its velocity to an
-// eighth) and added to the mixer once; asking again gives the same sample number.
 pub struct SoundBank {
     rate: Int,
     voices: Vec<Patch>,
     keys: Vec<Int>,
     ids: Vec<Int>,
-    // notes being rendered on worker threads (`render_later`): their keys and tasks
+    
     pending_keys: Vec<Int>,
     pending_tasks: Vec<PhoenixTask>,
 }
 
-// The key a rendered note is remembered by: its voice and note, its length to a twentieth of a second and its velocity to an eighth.
 fn music_note_key(voice: Int, note: Int, hold: Float, velocity: Float) -> Int {
     var hold_q = (hold * 20.0f + 0.5f) as Int;
     if hold_q < 1 { hold_q = 1; }
@@ -436,17 +367,15 @@ impl SoundBank {
             pending_keys: Vec<Int> { data: [], len: 0 }, pending_tasks: Vec<PhoenixTask> { data: [], len: 0 } };
     }
 
-    // Adds a voice and returns its number.
     fn add_voice(&mut self, patch: Patch) -> Int {
         self.voices.push(patch);
         return self.voices.length() - 1;
     }
 
-    // Forgets the notes rendered so far (after a voice's patch was changed, so the next notes are made from the new one).
     fn clear_cache(&mut self) {
         self.keys = Vec<Int> { data: [], len: 0 };
         self.ids = Vec<Int> { data: [], len: 0 };
-        // notes still being rendered are not wanted any more
+        
         while self.pending_tasks.length() > 0 {
             let task = self.pending_tasks.get(0);
             self.pending_tasks.remove(0);
@@ -455,7 +384,6 @@ impl SoundBank {
         }
     }
 
-    // Forgets only the notes of one voice (after its patch was changed): the others are kept.
     fn clear_voice(&mut self, voice: Int) {
         let span = 16 * 512 * 128;
         var keys = Vec<Int> { data: [], len: 0 };
@@ -483,13 +411,10 @@ impl SoundBank {
         }
     }
 
-    // How many notes have been rendered so far.
     fn rendered(&self) -> Int {
         return self.keys.length();
     }
 
-    // Starts rendering this note on one of the workers of `pool` (a `PhoenixPool`) and goes on at once; `collect` makes them all ready. For a game that needs dozens of
-    // notes when it starts: ask for them all, do other work, then `collect`. Asking for a note already rendered or on its way does nothing.
     fn render_later(&mut self, pool: &PhoenixPool, voice: Int, note: Int, hold: Float, velocity: Float) {
         if voice < 0 || voice >= self.voices.length() { return; }
         let key = music_note_key(voice, note, hold, velocity);
@@ -509,7 +434,6 @@ impl SoundBank {
         self.pending_tasks.push(task);
     }
 
-    // Waits for every note asked for with `render_later` and adds them to the mixer; after this `sample_for` returns them at once.
     fn collect(&mut self, mixer: &mut Mixer) {
         while self.pending_tasks.length() > 0 {
             let task = self.pending_tasks.get(0);
@@ -523,7 +447,6 @@ impl SoundBank {
         }
     }
 
-    // The mixer's sample number for this note of this voice: rendered and added now if it has not been before.
     fn sample_for(&mut self, mixer: &mut Mixer, voice: Int, note: Int, hold: Float, velocity: Float) -> Int {
         if voice < 0 || voice >= self.voices.length() { return 0 - 1; }
         let key = music_note_key(voice, note, hold, velocity);
@@ -541,10 +464,6 @@ impl SoundBank {
     }
 }
 
-// ---- the player ----
-
-// Plays a pattern through the mixer, on the clock. `repeat` is how many times the pattern plays (0: for ever); `bus` the mixer bus; `volume` and `pan` as for
-// `Mixer::play_on`.
 pub struct MusicPlayer {
     pattern: MusicPattern,
     clock: MusicClock,
@@ -552,11 +471,11 @@ pub struct MusicPlayer {
     bus: Int,
     volume: Float,
     pan: Float,
-    // where it has got to: which round of the pattern and which note of it comes next
+    
     cursor_round: Int,
     cursor_note: Int,
     playing: Bool,
-    // how many notes it has handed to the mixer
+    
     played: Int,
 }
 
@@ -565,7 +484,6 @@ impl MusicPlayer {
         return MusicPlayer { pattern: pattern, clock: clock, repeat: 0, bus: 0, volume: 1.0f, pan: 0.0f, cursor_round: 0, cursor_note: 0, playing: true, played: 0 };
     }
 
-    // Starts again from the beginning of the pattern at audio frame `at`.
     fn restart(&mut self, at: Long) {
         self.clock.start = at;
         self.cursor_round = 0;
@@ -577,8 +495,6 @@ impl MusicPlayer {
         self.playing = false;
     }
 
-    // Hands the mixer every note that starts within the next `ahead` seconds of the audio clock and has not been handed over yet. Call it every frame of the program
-    // (`ahead` of a quarter second is plenty). Returns how many notes it scheduled.
     fn schedule(&mut self, mixer: &mut Mixer, bank: &mut SoundBank, ahead: Float) -> Int {
         if !self.playing || self.pattern.notes.length() == 0 || self.pattern.length <= 0.0f { return 0; }
         let limit = mixer.position() + mixer.frames(ahead);
@@ -610,9 +526,6 @@ impl MusicPlayer {
     }
 }
 
-// Plays `players` through `mixer` for `seconds` seconds into the WAV file `path`, as fast as the computer can mix it (a minute of song takes a second or two), and
-// returns whether it worked. `mixer` should be `Mixer::offline(rate)` (nothing is heard, and its clock starts at 0, so make each player's clock start there too);
-// the players are fed block by block, so the song can be as long as you like however many notes it has.
 pub fn music_export_wav(mixer: &mut Mixer, bank: &mut SoundBank, players: &mut Vec<MusicPlayer>, seconds: Float, path: String) -> Bool {
     if !mixer.start_recording(path) { return false; }
     let total = mixer.rendered + ((seconds * (mixer.rate as Float)) as Long);

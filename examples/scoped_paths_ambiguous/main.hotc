@@ -1,4 +1,4 @@
-// Expected: a compile error -- both wildcard imports bring in `describe`.
+
 import audio.*;
 import video.*;
 

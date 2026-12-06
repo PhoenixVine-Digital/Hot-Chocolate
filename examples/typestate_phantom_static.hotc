@@ -1,4 +1,4 @@
-// Statics of a per-instantiation impl: `Tex::<Loading>::open` and `Tex::<Ready>::open` are different functions with the same name; `Tex::<Loading>::blank()` does not exist.
+
 struct Loading { }
 struct Ready { }
 struct Tex<S> { path: String }
@@ -19,5 +19,5 @@ fn main() {
     let b = Tex::<Ready>::open("b");
     let c = Tex::<Ready>::blank();
     print(a.path + b.path + c.path);
-    // let d = Tex::<Loading>::blank();
+    
 }

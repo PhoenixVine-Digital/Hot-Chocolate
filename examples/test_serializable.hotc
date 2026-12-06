@@ -1,23 +1,5 @@
-// **Updated 2026-09-29**: `@serializable` is now real in `selfhost/` (a parameterized port of the
-// retired Kotlin compiler's own never-shipped directive -- see `ARCHITECTURE.md`'s own section on
-// it, and `Parser.hotc`'s own `serializable_fns`). The target type name is a real string argument
-// now (`@serializable("FriendlyByteBuf")`, not bare `@serializable`), and the compiler always
-// targets ONE fixed method-naming convention (`writeInt`/`readInt`, `writeBool`/`readBool`,
-// `writeString`/`readString`, ...) rather than the real Minecraft names (`writeBoolean`, `writeUtf
-// (v, maxLen)`) this file used to declare directly -- so this binding is now a small ADAPTER
-// exposing that fixed convention, not a literal `FriendlyByteBuf` binding (a real one would need
-// `writeVarInt`/`writeUtf`/etc., see `hotc-mc`'s own real Forge binding for that).
-//
-// Real, disclosed baseline-failure status, CHANGED but not fixed: this now compiles and
-// self-hosting-checks cleanly (the actual point -- see `examples/serializable_demo.hotc` for a
-// real, standalone-runnable round-trip proof using a plain HC struct instead of a real Minecraft
-// class), but running the compiled `.class` standalone (no real Forge classpath) still fails --
-// `NoClassDefFoundError: net/minecraft/network/FriendlyByteBuf` -- because the synthesized
-// `encode`/`decode` methods reference that real binary name in their own descriptors, and JVM
-// bytecode verification checks a class's every method at load time, not just the ones `main()`
-// happens to call. Same "known, disclosed, not a regression" status this file already had before
-// (previously failing at parse time with "unknown compiler directive"), just for a different,
-// more advanced reason now that the real feature exists.
+
+
 extern class FriendlyByteBuf = "net.minecraft.network.FriendlyByteBuf" {
     fn writeInt(self, value: Int) -> FriendlyByteBuf;
     fn writeBool(self, value: Bool) -> FriendlyByteBuf;

@@ -1,4 +1,4 @@
-// Expected (with `--side client`): a compile error -- `damage_player` is server code, which a client build leaves out, but the client's `main` calls it.
+
 @server
 fn damage_player(amount: Int) {
     print("damage {amount}");

@@ -1,7 +1,5 @@
-// Regression: `state`, `event`, `handle`, `unit`, `component`, `system`, `resource`, `typestate`,
-// `macro` and `open` are SOFT keywords -- only keywords where they introduce a declaration, ordinary
-// identifiers everywhere else (Lexer.hotc `is_soft_keyword`). Found porting PhoenixEssentials, where
-// `state: Int`, `event: JObjectEvent` and a `handle`/`open` method are everyday Minecraft vocabulary.
+
+
 fn combine(state: Int, event: Int, handle: Int, open: Int, unit: Int, system: Int) -> Int {
     let resource = state + event;
     let component = handle + open;

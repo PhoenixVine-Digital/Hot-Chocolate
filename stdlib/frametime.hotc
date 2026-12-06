@@ -1,26 +1,4 @@
-// Frame timing -- `use frametime;`. See stdlib/README.md. Depends on `vec`.
-//
-// `FrameStats` keeps the last N frames and answers the questions a bare average fps hides: how long frames take on average, at the
-// worst 1% and at the single worst, how much of a frame is your own work as opposed to waiting for the display, how many frames were
-// hitches, and how long each named part of the frame (input, ecs, draw, ...) takes.
-//
-//     var stats = FrameStats::new(240);
-//     while !window.should_close() {
-//         stats.begin_frame();
-//         stats.begin("input");   ...   stats.end("input");
-//         stats.begin("ecs");     world.run_all();   stats.end("ecs");
-//         window.present();
-//         stats.end_frame();
-//         if stats.frames_since_report() >= 120 { print(stats.report()); stats.mark_reported(); }
-//     }
-//
-// Two times per frame are tracked. The PERIOD is the time from one `begin_frame` to the next: what the player sees as the frame rate, and
-// with vsync it includes waiting for the display. The WORK is the time from `begin_frame` to `end_frame`: your own code plus the swap. A
-// period far above the work means the program is waiting, not computing.
-//
-// A HITCH is a frame whose period is more than twice the average of the window and at least 20 ms (so a steady 5 ms frame going to 11 ms is
-// not counted). Section times are smoothed: each is an exponential moving average over frames, so one slow frame nudges it instead of
-// swamping it. All times are milliseconds.
+
 
 extern class __FtClock = "java.lang.System" {
     static fn nanoTime() -> Long;
@@ -46,7 +24,7 @@ pub struct FrameStats {
 }
 
 impl FrameStats {
-    // Keeps the last `window_frames` frames (at least 2).
+    
     static fn new(window_frames: Int) -> FrameStats {
         var cap = window_frames;
         if cap < 2 { cap = 2; }
@@ -70,7 +48,6 @@ impl FrameStats {
         };
     }
 
-    // Call once at the top of every frame.
     fn begin_frame(&mut self) {
         let now = __FtClock::nanoTime();
         if self.last_begin_ns != 0L {
@@ -86,7 +63,6 @@ impl FrameStats {
         }
     }
 
-    // Call once at the end of every frame, after presenting.
     fn end_frame(&mut self) {
         let now = __FtClock::nanoTime();
         let work = ((now - self.work_begin_ns) as Float) / 1000000.0f;
@@ -134,7 +110,6 @@ impl FrameStats {
         return self.names.length() - 1;
     }
 
-    // Starts timing the section `name` (made on first use). A section can be begun and ended several times in a frame; the times add up.
     fn begin(&mut self, name: String) {
         let i = self.section_index(name);
         self.started_ns.set(i, __FtClock::nanoTime());
@@ -146,9 +121,6 @@ impl FrameStats {
         self.frame_ms.set(i, self.frame_ms.get(i) + ms);
     }
 
-    // --- reading ---
-
-    // Average frame period over the window, in ms (0 before two frames have started).
     fn avg_ms(&self) -> Float {
         if self.periods.length() == 0 { return 0.0f; }
         var sum = 0.0f;
@@ -188,7 +160,6 @@ impl FrameStats {
         return worst;
     }
 
-    // The frame period that `fraction` of the window's frames are at or under (0.99 is the slowest-1% boundary).
     fn percentile_ms(&self, fraction: Float) -> Float {
         let n = self.periods.length();
         if n == 0 { return 0.0f; }
@@ -200,7 +171,6 @@ impl FrameStats {
         return sorted.get(at);
     }
 
-    // Average time from `begin_frame` to `end_frame`, in ms: your own work, without the wait for the display.
     fn work_ms(&self) -> Float {
         if self.works.length() == 0 { return 0.0f; }
         var sum = 0.0f;
@@ -216,15 +186,12 @@ impl FrameStats {
         return self.hitches;
     }
 
-    // The period (ms) of a hitch that happened since the last call, or 0 when there was none: call it each frame to log hitches as they
-    // happen, next to whatever else (garbage collections, loading) you want to line them up with.
     fn take_hitch(&mut self) -> Float {
         let ms = self.pending_hitch_ms;
         self.pending_hitch_ms = 0.0f;
         return ms;
     }
 
-    // Smoothed time of the section `name` in ms (0 for a section never timed).
     fn section_ms(&self, name: String) -> Float {
         var i = 0;
         while i < self.names.length() {
@@ -242,7 +209,6 @@ impl FrameStats {
         self.since_report = 0;
     }
 
-    // One line: `16.7 ms (59.9 fps)  1% 21.0  worst 31.2  work 4.1  hitches 2 | input 0.1  ecs 3.1  draw 0.9`
     fn report(&self) -> String {
         var out = ft_fmt1(self.avg_ms()) + " ms (" + ft_fmt1(self.fps()) + " fps)  1% " + ft_fmt1(self.percentile_ms(0.99f)) + "  worst " + ft_fmt1(self.max_ms());
         out = out + "  work " + ft_fmt1(self.work_ms()) + "  hitches {self.hitches}";
@@ -256,7 +222,6 @@ impl FrameStats {
     }
 }
 
-// `x` with one decimal place (`16.7`); not for huge values.
 pub fn ft_fmt1(x: Float) -> String {
     var v = x;
     var sign = "";

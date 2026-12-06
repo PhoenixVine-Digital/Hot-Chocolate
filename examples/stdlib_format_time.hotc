@@ -1,55 +1,55 @@
-// `use format;` and `use time;`. Prints the same lines the comments show.
+
 use format;
 use time;
 
 fn main() {
-    print(fmt_fixed(3.14159, 2));                  // 3.14
-    print(fmt_fixed(2.5, 0));                      // 3
-    print(fmt_fixed(-0.001, 2));                   // 0.00
-    print(fmt_fixed(-1.005, 1));                   // -1.0
-    print(fmt_fixed(1234.5, 3));                   // 1234.500
-    print(fmt_zero_pad(7, 3));                     // 007
-    print(fmt_zero_pad(-7, 4));                    // -007
-    print(fmt_thousands(1234567L));                // 1,234,567
-    print(fmt_thousands(-999L));                   // -999
-    print(fmt_thousands(1000L));                   // 1,000
-    print(fmt_percent(0.256, 1));                  // 25.6%
-    print(fmt_bytes(512L));                        // 512 B
-    print(fmt_bytes(1536L));                       // 1.5 KB
-    print(fmt_bytes(3145728L));                    // 3.0 MB
-    print(fmt_compact(950L));                      // 950
-    print(fmt_compact(1200L));                     // 1.2K
-    print(fmt_compact(3000000L));                  // 3M
-    print(fmt_compact(5600000000L));               // 5.6B
-    print(fmt_ordinal(1));                         // 1st
-    print(fmt_ordinal(2));                         // 2nd
-    print(fmt_ordinal(3));                         // 3rd
-    print(fmt_ordinal(11));                        // 11th
-    print(fmt_ordinal(22));                        // 22nd
-    print(fmt_hex(255L));                          // ff
-    print(fmt_binary(5L));                         // 101
+    print(fmt_fixed(3.14159, 2));                  
+    print(fmt_fixed(2.5, 0));                      
+    print(fmt_fixed(-0.001, 2));                   
+    print(fmt_fixed(-1.005, 1));                   
+    print(fmt_fixed(1234.5, 3));                   
+    print(fmt_zero_pad(7, 3));                     
+    print(fmt_zero_pad(-7, 4));                    
+    print(fmt_thousands(1234567L));                
+    print(fmt_thousands(-999L));                   
+    print(fmt_thousands(1000L));                   
+    print(fmt_percent(0.256, 1));                  
+    print(fmt_bytes(512L));                        
+    print(fmt_bytes(1536L));                       
+    print(fmt_bytes(3145728L));                    
+    print(fmt_compact(950L));                      
+    print(fmt_compact(1200L));                     
+    print(fmt_compact(3000000L));                  
+    print(fmt_compact(5600000000L));               
+    print(fmt_ordinal(1));                         
+    print(fmt_ordinal(2));                         
+    print(fmt_ordinal(3));                         
+    print(fmt_ordinal(11));                        
+    print(fmt_ordinal(22));                        
+    print(fmt_hex(255L));                          
+    print(fmt_binary(5L));                         
 
-    print(time_format_duration(350L));             // 350ms
-    print(time_format_duration(7000L));            // 7s
-    print(time_format_duration(125000L));          // 2m 05s
-    print(time_format_duration(3723000L));         // 1h 02m 03s
-    print(time_format_duration(273600000L));       // 3d 04h 00m 00s
-    print(time_format_duration(-90000L));          // -1m 30s
+    print(time_format_duration(350L));             
+    print(time_format_duration(7000L));            
+    print(time_format_duration(125000L));          
+    print(time_format_duration(3723000L));         
+    print(time_format_duration(273600000L));       
+    print(time_format_duration(-90000L));          
 
-    let t = 1791968703007L;                        // 2026-10-14 09:05:03.007 UTC
-    print(time_iso_utc(t));                        // 2026-10-14T09:05:03Z
-    print(time_format_utc(t, "yyyy/MM/dd HH:mm:ss.SSS"));   // 2026/10/14 09:05:03.007
-    print("{time_year(t)} {time_month(t)} {time_day(t)} {time_hour(t)} {time_minute(t)} {time_second(t)} {time_weekday(t)}");   // 2026 10 14 9 5 3 3
-    print(time_iso_utc(0L));                       // 1970-01-01T00:00:00Z
-    print(time_iso_utc(-1L));                      // 1969-12-31T23:59:59Z
-    print(time_weekday(-1L));                      // 3
-    print(time_iso_utc(1709164800000L));           // 2024-02-29T00:00:00Z
-    print(time_from_civil(2000, 1, 1));            // 946684800000
-    print(time_from_civil(2024, 2, 29));           // 1709164800000
-    print(time_from_civil(1969, 12, 31));          // -86400000
+    let t = 1791968703007L;                        
+    print(time_iso_utc(t));                        
+    print(time_format_utc(t, "yyyy/MM/dd HH:mm:ss.SSS"));   
+    print("{time_year(t)} {time_month(t)} {time_day(t)} {time_hour(t)} {time_minute(t)} {time_second(t)} {time_weekday(t)}");   
+    print(time_iso_utc(0L));                       
+    print(time_iso_utc(-1L));                      
+    print(time_weekday(-1L));                      
+    print(time_iso_utc(1709164800000L));           
+    print(time_from_civil(2000, 1, 1));            
+    print(time_from_civil(2024, 2, 29));           
+    print(time_from_civil(1969, 12, 31));          
 
     let w = stopwatch_start();
     time_sleep_ms(20L);
-    print(w.elapsed_ms() >= 15L);                  // true
-    print(time_now_ms() > 1700000000000L);         // true
+    print(w.elapsed_ms() >= 15L);                  
+    print(time_now_ms() > 1700000000000L);         
 }

@@ -1,4 +1,4 @@
-// Expected: a compile error -- `Nope` is not declared anywhere (it used to compile and fail at run time with a NoClassDefFoundError).
+
 struct A { x: Int }
 
 fn make(n: Int) -> Nope {

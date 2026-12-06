@@ -1,27 +1,5 @@
-// A real, generic two-value bundle -- the now-removed `IDEAS.md`'s note (buried inside `COMPREHENSIONS_
-// IDEAS.md`'s "Explicitly deferred" list: "this language has no tuple type at all today"). Opt-in
-// via `use tuple;`. Needed ZERO new compiler machinery: `Tuple2<A, B>` is an ordinary two-type-
-// param generic struct, exactly the same shape `stdlib/collections.hotc`'s own `Entry2<K, V>`
-// already proved out this session -- no new parser/checker/codegen work at all.
-//
-// ```
-// use tuple;
-//
-// fn main() {
-//     let p = tuple2(3, "three");
-//     print(p.item0);   // 3
-//     print(p.item1);   // "three"
-//
-//     // Directly unblocks a real comprehension result this language previously couldn't
-//     // express at all (`COMPREHENSIONS_IDEAS.md`'s own deferred "tuple results" item) --
-//     // `result_expr` was always allowed to be ANY expression, including an ordinary call, so
-//     // this needed nothing new on the comprehension side either:
-//     let pairs: Vec<Tuple2<Int, Int>> = [tuple2(x, x * x) for x in [1, 2, 3]];
-// }
-// ```
-//
-// Real, disclosed scope cut: no `(a, b)` LITERAL syntax (a real parser/AST addition, not attempted) -- `tuple2(a, b)`,
-// `tuple3(a, b, c)` and `tuple4(a, b, c, d)` are the constructors. The fields are `item0`, `item1`, ...
+
+
 pub struct Tuple2<A, B> {
     item0: A,
     item1: B,

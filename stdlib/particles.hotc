@@ -1,29 +1,14 @@
-// Particles -- sparks, smoke, dust, magic: many small short-lived sprites that move by themselves. `use particles;`
-//
-// A `Particles` holds up to a fixed number of particles in one flat array (no objects, nothing for the garbage collector) and draws them all in one draw
-// call. Each particle has a position and velocity, a lifetime, and a size and colour that go from a start value to an end value over its life. The system
-// pulls them with `gravity` and slows them with `drag`.
-//
-//     var sparks = Particles::new(4000);
-//     sparks.gravity_y = -9.0f;
-//     let dot = sprite_dot_texture(32);
-//     ...
-//     sparks.burst(40, x, y, z, 2.0f, 6.0f, 0.4f, 1.2f, 0.25f, 0.0f, 1.0f, 0.8f, 0.3f, 1.0f, 1.0f, 0.2f, 0.1f, 0.0f);   // 40 sparks, orange fading to dark red
-//     sparks.update(dt);
-//     sparks.draw_3d(&view, &projection, &dot, true);          // in the 3D world, always facing the camera, additive
-//     // or, in 2D:  sparks.draw_2d(&mut batch, &dot);         // between batch.begin and batch.end (x right, y down: give 2D gravity a positive y)
-//
-// 3D particles test against the depth buffer but do not write to it, so draw them after the solid world.
+
 
 pub struct Particles {
-    // 18 numbers a particle: position (3), velocity (3), age, lifetime, size at birth, size at death, colour at birth (4), colour at death (4)
+    
     data: [Float],
     max: Int,
     count: Int,
     gravity_x: Float,
     gravity_y: Float,
     gravity_z: Float,
-    // the share of its speed a particle loses each second (0 none)
+    
     drag: Float,
     seed: Int,
     shader: Shader,
@@ -42,7 +27,7 @@ impl Particles {
         GL30::glBindVertexArray(vao);
         let vbo = GL15::glGenBuffers();
         GL15::glBindBuffer(GL15::GL_ARRAY_BUFFER, vbo);
-        // 9 floats a vertex: position, texture coordinate, colour
+        
         GL20::glVertexAttribPointer(0, 3, GL11::GL_FLOAT, false, 36, 0 as Long);
         GL20::glEnableVertexAttribArray(0);
         GL20::glVertexAttribPointer(1, 2, GL11::GL_FLOAT, false, 36, 12 as Long);
@@ -56,13 +41,11 @@ impl Particles {
         };
     }
 
-    // A number from 0 up to (not including) 1: the system's own little random generator.
     fn random(&mut self) -> Float {
         self.seed = self.seed * 1103515245 + 12345;
         return (((self.seed >> 8) & 65535) as Float) / 65536.0f;
     }
 
-    // Adds one particle (dropped silently when the system is full).
     fn emit(&mut self, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, life: Float, size0: Float, size1: Float, r0: Float, g0: Float, b0: Float, a0: Float, r1: Float, g1: Float, b1: Float, a1: Float) {
         if self.count >= self.max { return; }
         let o = self.count * 18;
@@ -75,11 +58,10 @@ impl Particles {
         self.count = self.count + 1;
     }
 
-    // `n` particles flying out of (x, y, z) in every direction, at speeds from `speed_min` to `speed_max`, living `life_min` to `life_max` seconds.
     fn burst(&mut self, n: Int, x: Float, y: Float, z: Float, speed_min: Float, speed_max: Float, life_min: Float, life_max: Float, size0: Float, size1: Float, r0: Float, g0: Float, b0: Float, a0: Float, r1: Float, g1: Float, b1: Float, a1: Float) {
         var i = 0;
         while i < n {
-            // an even direction on the sphere: a height and an angle round it
+            
             let h = self.random() * 2.0f - 1.0f;
             let angle = self.random() * 6.2831853f;
             let ring = Math::sqrt((1.0f - h * h) as Double) as Float;
@@ -90,8 +72,6 @@ impl Particles {
         }
     }
 
-    // `n` particles thrown from (x, y, z) along (dx, dy, dz), each turned off that line by up to `spread` (0 a jet, 1 nearly a half sphere): a fountain, a
-    // thruster, sparks off a grinder. In 2D leave z and dz at 0.
     fn spray(&mut self, n: Int, x: Float, y: Float, z: Float, dx: Float, dy: Float, dz: Float, spread: Float, speed_min: Float, speed_max: Float, life_min: Float, life_max: Float, size0: Float, size1: Float, r0: Float, g0: Float, b0: Float, a0: Float, r1: Float, g1: Float, b1: Float, a1: Float) {
         var i = 0;
         while i < n {
@@ -108,7 +88,6 @@ impl Particles {
         }
     }
 
-    // Moves every particle on by `dt` seconds and forgets the ones whose life is over.
     fn update(&mut self, dt: Float) {
         var keep = 1.0f - self.drag * dt;
         if keep < 0.0f { keep = 0.0f; }
@@ -120,7 +99,7 @@ impl Particles {
             let o = i * 18;
             let age = self.data[o + 6] + dt;
             if age >= self.data[o + 7] {
-                // dead: the last particle takes its place
+                
                 self.count = self.count - 1;
                 let last = self.count * 18;
                 if last != o {
@@ -148,11 +127,9 @@ impl Particles {
         self.count = 0;
     }
 
-    // Draws the particles in the 3D world as squares that always face the camera, in one draw call. `view` and `projection` are the camera's matrices;
-    // `additive` adds their light up (fire, sparks) instead of covering what is behind (smoke, dust).
     fn draw_3d(&mut self, view: &Mat4, projection: &Mat4, tex: &Texture, additive: Bool) {
         if self.count == 0 { return; }
-        // the camera's right and up directions in the world are the first two rows of its view matrix
+        
         let rx = view.m00; let ry = view.m01; let rz = view.m02;
         let ux = view.m10; let uy = view.m11; let uz = view.m12;
         var i = 0;
@@ -168,7 +145,7 @@ impl Particles {
             let x = self.data[p]; let y = self.data[p + 1]; let z = self.data[p + 2];
             let ax = rx * half; let ay = ry * half; let az = rz * half;
             let bx = ux * half; let bz = uz * half; let bw = uy * half;
-            // corners: left bottom, right bottom, right top, left top
+            
             let x0 = x - ax - bx; let y0 = y - ay - bw; let z0 = z - az - bz;
             let x1 = x + ax - bx; let y1 = y + ay - bw; let z1 = z + az - bz;
             let x2 = x + ax + bx; let y2 = y + ay + bw; let z2 = z + az + bz;
@@ -201,7 +178,6 @@ impl Particles {
         GL11::glDisable(3042);
     }
 
-    // The same with picture `index` of an atlas as the particle (so they are sent with the other sprites of the atlas, not on their own).
     fn draw_2d_atlas(&self, batch: &mut SpriteBatch, atlas: &Atlas, index: Int) {
         var i = 0;
         while i < self.count {
@@ -215,7 +191,6 @@ impl Particles {
         }
     }
 
-    // Draws the particles as sprites into `batch` (call between its `begin` and `end`), using their x and y.
     fn draw_2d(&self, batch: &mut SpriteBatch, tex: &Texture) {
         var i = 0;
         while i < self.count {
@@ -230,22 +205,6 @@ impl Particles {
     }
 }
 
-// ---- emitters ----
-//
-// An `Emitter` is a particle system with its own settings that keeps making particles by itself: a fountain, a torch, dust in a room, a burst on a pickup. Its
-// settings are all numbers with names (the list is `emitter_keys()`, their starting values `emitter_default(name)`), so they fit in a scene file as the settings of
-// an entry and any program can read them the same way:
-//
-//     { "prefab": "emitter", "x": 2.0, "y": 1.0, "z": 0.0, "rate": 40.0, "dir_y": 1.0, "spread": 0.3, "r0": 0.4, "g0": 0.8, "b0": 1.0 }
-//
-//     var torch = Emitter::new(1500);                         // room for 1500 particles at once
-//     var k = 0;                                              // settings from an entry of a scene (`scene_num(&entry, key, default)`)
-//     while k < emitter_keys().length() { torch.set(emitter_keys().get(k), scene_num(&entry, emitter_keys().get(k), emitter_default(emitter_keys().get(k)))); k = k + 1; }
-//     ...each frame:  torch.step(dt, x, y, z);                // makes and moves the particles
-//     ...after the solid world is drawn:  torch.draw(&view, &projection, &dot);          // `dot` is `sprite_dot_texture(32)`
-//
-// The settings may be changed while it runs (the new ones are used from the next step); `restart()` forgets the particles and starts again.
-// The names of the settings of an emitter, in the order of `Emitter`.
 pub fn emitter_keys() -> Vec<String> {
     var names = Vec<String> { data: [], len: 0 };
     names.push("rate");
@@ -276,7 +235,6 @@ pub fn emitter_keys() -> Vec<String> {
     return names;
 }
 
-// What a setting is until it is set (0 for a name that is not one).
 pub fn emitter_default(name: String) -> Float {
     if name == "rate" { return 30.0f; }
     if name == "burst" { return 0.0f; }
@@ -333,7 +291,7 @@ pub struct Emitter {
     drag: Float,
     radius: Float,
     additive: Float,
-    // the part of a particle not yet made, the time since it started, and the time to the next burst
+    
     carry: Float,
     age: Float,
     next_burst: Float,
@@ -373,7 +331,6 @@ impl Emitter {
         };
     }
 
-    // Sets the setting called `name`; false (and nothing changed) when there is no such setting.
     fn set(&mut self, name: String, value: Float) -> Bool {
         if name == "rate" { self.rate = value; return true; }
         if name == "burst" { self.burst = value; return true; }
@@ -432,7 +389,6 @@ impl Emitter {
         return 0.0f;
     }
 
-    // Forgets every particle and starts again (the burst at the start comes again).
     fn restart(&mut self) {
         self.sys.clear();
         self.carry = 0.0f;
@@ -453,11 +409,10 @@ impl Emitter {
         }
     }
 
-    // Makes the particles that are due in `dt` seconds at (x, y, z) and moves all of them on.
     fn step(&mut self, dt: Float, x: Float, y: Float, z: Float) {
         self.sys.gravity_y = self.gravity;
         self.sys.drag = self.drag;
-        // the bursts: one when it starts, and again every `burst_every` seconds when that is set
+        
         if self.burst >= 1.0f {
             if !self.started {
                 self.make(self.burst as Int, x, y, z);
@@ -471,7 +426,7 @@ impl Emitter {
             }
         }
         self.started = true;
-        // the steady stream: the fractions that do not make a whole particle this step are kept for the next
+        
         self.carry = self.carry + self.rate * dt;
         let whole = self.carry as Int;
         if whole > 0 {
@@ -486,7 +441,6 @@ impl Emitter {
         return self.sys.count;
     }
 
-    // Draws the particles (after the solid world; see `Particles::draw_3d`).
     fn draw(&mut self, view: &Mat4, projection: &Mat4, tex: &Texture) {
         self.sys.draw_3d(view, projection, tex, self.additive > 0.5f);
     }

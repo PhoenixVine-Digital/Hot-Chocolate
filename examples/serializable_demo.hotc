@@ -1,10 +1,5 @@
-// `@serializable("TargetType")` -- see IDEAS.md/HOTC_MC_IDEAS.md's own "Typed NBT serialization"
-// entry and `ARCHITECTURE.md`'s own `@serializable` section for the full design: a real,
-// parameterized port of the retired Kotlin compiler's own directive (never shipped in `selfhost/`
-// until now). `TestBuf` here is a plain HC struct (no Java classpath needed at all) providing the
-// fixed `write<Type>`/`read<Type>` convention the compiler always targets -- proving the
-// synthesized `encode`/`decode` fns call the right methods, in the right order, with the right
-// values, completely decoupled from any real Minecraft/Java buffer type.
+
+
 struct TestBuf {
     ints: [Int],
     bools: [Bool],
@@ -72,9 +67,7 @@ extern class JBoolSer = "java.lang.Boolean" {
 fn main() {
     let original = PlayerStats { level: 42, score: 9950, is_active: true, name: "Rin" };
     var buf = TestBuf::new();
-    // Reset each read-position field's own write-position counterpart back to 0 before reading --
-    // `int_pos`/`bool_pos`/`str_pos` track BOTH write and read in this simple test buffer, so
-    // encode() advances them to "after the last write" and decode() needs to restart from 0.
+
     encode(&original, &mut buf);
     buf.int_pos = 0;
     buf.bool_pos = 0;

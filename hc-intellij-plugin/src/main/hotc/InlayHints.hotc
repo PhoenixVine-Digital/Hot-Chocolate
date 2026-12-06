@@ -1,12 +1,5 @@
 module hc.intellij.front;
 
-// --- Argument-name hints at call sites (`greet(/* name: */ "world")`): where they go and what they say ---
-//
-// `HCInlayHintsProvider.kt` keeps the editor side (the collector, the hint widgets). The declared signatures come from a scan of the file text for `fn name(params)` (not from real
-// symbol resolution: a disclosed limitation -- it fires for any `fn` of that name in the file); the places come from the call's `ARG_LIST`, each direct child of which that is not
-// punctuation, whitespace or a comment is one argument. Names start with `ih_` (one flat namespace, see `PsiTree.hotc`).
-
-// the name of a parameter entry `[&][mut ]name: Type` (or bare `self`, `&self`, `&mut self`), "" when it has none
 fn ih_param_name(raw: String) -> String {
     var s = raw.trim();
     if s == "self" || s == "&self" || s == "&mut self" { return "self"; }
@@ -20,8 +13,6 @@ fn ih_param_name(raw: String) -> String {
     return name;
 }
 
-// The parameter names in `params`, a raw parameter list, split on top-level commas only (depth tracked over `<>`, `[]` and `()`, so `Vec<Registry<T>>` is not split in the middle
-// of the type), without `self`.
 fn ih_param_names(params: &String) -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
     var depth = 0;
@@ -45,7 +36,6 @@ fn ih_param_names(params: &String) -> Vec<String> {
     return out;
 }
 
-// the end of `\s*(?:<\s*\w+\s*>)?\s*\(` after a function name: the index just past the `(`, -1 when it does not follow
 fn ih_after_name(text: &String, from: Int) -> Int {
     var i = fx_skip_ws(text, from);
     if i < text.length() && text.substring(i, i + 1) == "<" {
@@ -61,8 +51,6 @@ fn ih_after_name(text: &String, from: Int) -> Int {
     return -1;
 }
 
-// The declared signatures in a file's text, one after the other as: the function's name, how many parameters it has, then those parameter names. Only functions with at least one
-// parameter (not counting `self`) are listed; a later declaration of the same name replaces an earlier one (the reader takes the last).
 pub fn ih_signatures(text: String) -> TiArrayList {
     let out = TiArrayList::new();
     var from = 0;
@@ -94,7 +82,6 @@ pub fn ih_signatures(text: String) -> TiArrayList {
     return out;
 }
 
-// the name called by a `CALL_EXPR` whose callee is a plain name, "" for anything else
 pub fn ih_callee(call: TiElem) -> String {
     if !ti_is(&call, Et::CALL_EXPR) { return ""; }
     let first = ti_first_child(&call);
@@ -102,7 +89,6 @@ pub fn ih_callee(call: TiElem) -> String {
     return first.get(0).getText();
 }
 
-// The offsets of the first `max` arguments of the call, as strings: where each hint goes.
 pub fn ih_arg_offsets(call: TiElem, max: Int) -> TiArrayList {
     let out = TiArrayList::new();
     let first = ti_first_child(&call);

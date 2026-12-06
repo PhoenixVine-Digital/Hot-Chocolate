@@ -1,4 +1,4 @@
-// `use queues;` checked with `use testing;`. A good run prints one line: "queues: N passed, 0 failed".
+
 use queues;
 use testing;
 use vec;
@@ -24,7 +24,7 @@ fn main() {
     e.push_front(7);
     e.push_front(8);
     t.check("push_front on a fresh one", e.front() == 8 && e.back() == 7 && e.length() == 2);
-    // a long run keeps the order and does not grow for ever
+    
     var q = deque_new::<Int>();
     var ok = true;
     var next = 0;
@@ -62,7 +62,7 @@ fn main() {
     t.eq_str("pop 4", h.pop(), "work");
     t.eq_str("pop 5", h.pop(), "sleep");
     t.check("empty again", h.is_empty());
-    // a lot of numbers come out in order
+    
     var hn = heap_new::<Int>();
     i = 0;
     while i < 500 { hn.push(i, ((i * 37) % 101) as Float); i = i + 1; }

@@ -1,8 +1,5 @@
-// Derived units and conversions, built on `unit Name(Base);`:
-//   unit C = A / B;   -> A / B is a C, C * B is an A, B * C is an A, A / C is a B
-//   unit C = A * B;   -> A * B and B * A are a C, C / A is a B, C / B is an A
-//   unit Feet(Float) = Meters * 3.28084f;   -> meters.to_feet(), feet.to_meters()
-// Mixing units that do not combine (`Meters + Seconds`) is still a compile error.
+
+
 unit Meters(Float);
 unit Seconds(Float);
 unit MetersPerSecond = Meters / Seconds;
@@ -12,24 +9,24 @@ unit Feet(Float) = Meters * 3.28084f;
 fn main() {
     let d = meters(10.0f);
     let t = seconds(2.0f);
-    let v = d / t;                 // MetersPerSecond
-    print(v.value);                // 5.0
-    let d2 = v * t;                // Meters
-    print(d2.value);               // 10.0
-    let d3 = t * v;                // Meters (the other order)
-    print(d3.value);               // 10.0
-    let t2 = d / v;                // Seconds
-    print(t2.value);               // 2.0
-    let a = d * meters(3.0f);      // Area
-    print(a.value);                // 30.0
-    let side = a / d;              // Meters
-    print(side.value);             // 3.0
-    let scaled = d * 2.0f;         // the plain scalar still works
-    print(scaled.value);           // 20.0
+    let v = d / t;                 
+    print(v.value);                
+    let d2 = v * t;                
+    print(d2.value);               
+    let d3 = t * v;                
+    print(d3.value);               
+    let t2 = d / v;                
+    print(t2.value);               
+    let a = d * meters(3.0f);      
+    print(a.value);                
+    let side = a / d;              
+    print(side.value);             
+    let scaled = d * 2.0f;         
+    print(scaled.value);           
     let ft = meters(100.0f).to_feet();
-    print(ft.value);               // 328.08398 (Float rounding)
+    print(ft.value);               
     let back = feet(328.084f).to_meters();
-    print(back.value);             // 100.00001 (Float rounding)
-    // let bad = d + t;            // compile error: '+' on 'Meters' expects Meters, got Seconds
+    print(back.value);             
+    
     print("done");
 }

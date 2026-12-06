@@ -1,5 +1,5 @@
-// `rigid2d` (circles and turning boxes in a plane, contacts, friction, joints, sleeping) checked with `use testing;`.
-// A good run prints one line: "rigid2d: N passed, 0 failed".
+
+
 use rigid2d;
 use testing;
 use vec;
@@ -41,7 +41,7 @@ fn main() {
 
     t.section("resting");
     var w = Rigid2World::new(-18.0f);
-    w.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));                        // top at y = -0.5
+    w.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));                        
     let disc = w.add(Rigid2::circle(0.0f, 3.0f, 0.5f, 1.0f));
     let crate = w.add(Rigid2::rect(4.0f, 3.0f, 0.5f, 0.5f, 1.0f));
     var steps = 0;

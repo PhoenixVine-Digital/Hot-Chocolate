@@ -1,4 +1,4 @@
-// Expected: a compile error -- an `@rpc` result can only be Int, Long, Float, Double, Bool or String.
+
 struct Pos { x: Int }
 
 @rpc

@@ -1,27 +1,5 @@
 module hc.selfhost.lexer;
 
-// First self-hosting milestone: a real port of `Lexer.kt`/`Token.kt` to HC itself, driven by the
-// self-hosting readiness assessment (see IDEAS.md). Deliberately the FIRST piece ported, not the
-// parser/checker: it's the most self-contained (String in, `Vec<Token>` out, no cross-pass shared
-// mutation, no generics-heavy AST), so it validates the string-handling/collection story on its
-// own before anything harder depends on it.
-//
-// Two real, concrete gaps this file works around rather than waits for (both logged in IDEAS.md):
-// - No `Byte` type -- irrelevant here (pure text, no bytecode), noted only for context.
-// - No `Char` type or char literals at all. Every "current character" is a real Unicode
-//   *codepoint* (`Int`, via `String.codePointAt(Int) -> Int` -- a real, non-`char`-returning
-//   overload, sidestepping the documented `charAt`-returns-`char` gap entirely) compared against
-//   named `Int` constants below, not against `'x'`-style literals HC doesn't have. This is
-//   arguably the more "systems" choice anyway (a real Unicode codepoint, not a UTF-16 code unit)
-//   but it's a real, load-bearing workaround, not a style preference -- logged as its own
-//   candidate IDEAS.md entry if this gets uncomfortable at parser-scale.
-//
-// String interpolation (`"a{x}b"`) recursively re-lexes each `{...}` span with a fresh `Lexer`
-// instance (`string_tokens`, below) -- exactly the "construct a fresh instance of itself
-// recursively" approach this file's own header used to say hadn't been attempted yet. Ported once
-// `Parser.hotc`/`Checker.hotc`/`Codegen.hotc` all had a real `Expr::StringInterp` shape to hand the
-// resulting token stream to.
-
 extern class JObject = "java.lang.Object" {}
 extern class JString = "java.lang.String" {
     fn length(&self) -> Int;
@@ -38,15 +16,11 @@ extern class JCharacter = "java.lang.Character" {
 extern class JLong = "java.lang.Long" {
     static fn parseLong(s: String, radix: Int) -> Long;
 }
-// HC has no `panic`/`abort` builtin -- real JVM exceptions (`throw`/`try`/`catch`, going through
-// ASM's actual exception table) are the only error-signaling mechanism, matching how the real
-// Kotlin `LexError` this file is porting is itself just a `RuntimeException` subclass.
+
 extern class LexError = "java.lang.RuntimeException" {
     fn new(msg: String) -> Self;
 }
 
-// Named codepoints, standing in for the char literals HC doesn't have -- every one of these is a
-// real ASCII value, spelled out instead of magic numbers scattered through the lexer body below.
 pub static CP_NEWLINE: Int = 10;
 pub static CP_SPACE: Int = 32;
 pub static CP_QUOTE: Int = 34;
@@ -94,78 +68,39 @@ pub static CP_CARET: Int = 94;
 
 pub enum TokType {
     INT, LONG, FLOAT, DOUBLE, STRING, IDENT,
-    // `'a'` -- a real `Char` literal. `Token.text` is the resolved code point's own DECIMAL
-    // STRING (`"97"`, not `"a"`) -- `char_literal`'s own header explains why resolving the
-    // escape/code-point once, at lex time, is safe here (unlike `Float`/`Double`/`Long`, which
-    // defer their own real parse to `Codegen.hotc` -- see `Ast.hc`'s own `Expr.CharLit` header).
+
     CHAR,
     ISTRING_BEGIN, ISTRING_PART, ISTRING_END,
     FN, STRUCT, LET, VAR, IF, ELSE, WHILE, FOR, IN, RETURN, TRUE, FALSE, IMPL, MUT, ARENA,
     INTERFACE, DYN, ENUM, MATCH, BY, SEALED, EXTERN, CLASS, MODULE, PUB, PRIV, OPEN, EXTEND, STATIC, AS,
     TRY, CATCH, THROW, EXTENDS, OVERRIDE, NULL, IS, USE,
-    // `try { ... } catch (...) { ... } finally { ... }` -- a real, bytecode-level `finally`
-    // clause (runs on normal completion, on `return`/`break`/`continue` passing through, AND on
-    // an exception escaping every `catch`) -- see `Ast.hc`'s own `Stmt::Try.finally_block`
-    // header. Checked for a self-hosting collision (grepped all 6 selfhost/*.hotc files for a
-    // bare `finally` identifier) before reserving it, same discipline `on`/`macro`/`defer`/
-    // `using`'s own headers describe -- only ever appears inside comments today.
+
     FINALLY,
     BREAK, CONTINUE, DEV,
-    // `parallel for x in arr { expr; }` -- see `Parser.hotc`'s own header for the full design.
+    
     PARALLEL,
-    // `sequence { npc.say("hi"); wait(2.0); ... }` -- see `Parser.hotc`'s own `sequence_stmts`
-    // header for the full design (game-logic coroutines, real virtual-thread-backed suspension).
+
     SEQUENCE,
-    // See `Ast.hc`'s own `ComponentDecl`/`SystemDecl` header -- `ECS_IDEAS.md`'s own design doc
-    // for the full feature these two keywords introduce.
+
     COMPONENT, SYSTEM,
-    // `resource Name { fields }` -- a world-wide singleton value, distinct from `component` --
-    // see `Ast.hc`'s own `Program.resources` header.
+
     RESOURCE,
-    // `unit Name(Base);` -- see `Parser.hotc`'s own `unit_decl` header for the full design
-    // (units-as-types: a distinct newtype struct over a numeric primitive, with real, checker-
-    // enforced `+`/`-`/`*`/`/`/`==` operator overloads generated automatically -- `Ticks + Degrees`
-    // is a genuine, checker-caught type error, not just a naming convention).
+
     UNIT,
-    // `typestate Name { state S1 { fields } ... impl S1 { methods } ... }` -- see `Parser.hotc`'s
-    // own `typestate_decl` header for the full design (a resource whose valid OPERATIONS differ
-    // by its own current state, e.g. `TextureLoading` vs `TextureReady`, enforced by ordinary
-    // struct/method typing -- "used a resource before it's ready" becomes a real "no such method"
-    // compile error).
+
     TYPESTATE, STATE,
-    // `event Name(field: Type, ...);` / `handle Name(bind, ...) { body }` -- see `Parser.hotc`'s
-    // own `event_decl`/`on_decl` headers for the full design (compile-time-wired events/signals,
-    // zero runtime subscription machinery). Named `handle`, not the more obvious `on` (matching
-    // the brainstormed syntax) -- `on` collides HARD with this compiler's OWN source (`Checker.
-    // hotc`'s own `check_field_access_on_type`/`check_field_assign_on_type` use bare `on`/`on0`
-    // as a real, pervasive local/param name throughout their own field-access-type-resolution
-    // logic, found the hard way: reserving `on` broke this compiler's own self-compile).
+
     EVENT, HANDLE,
-    // `const fn name(...) -> Ret { body }` / `const NAME: Type = expr;` -- the now-removed `IDEAS.md`'s
-    // "Bounded compile-time evaluation (`const fn`)" entry. `Driver.hotc`'s own `eval_const_expr`/
-    // `fold_consts` are the only readers.
+
     CONST,
-    // `macro name(p1, p2, ...) { expr }`, invoked `name!(arg1, arg2)` -- the now-removed `IDEAS.md`'s
-    // "Macros" entry. `Parser.hotc`'s own `macro_decl`/`expand_macro` are the only readers;
-    // checked for a self-hosting collision (grepped all 6 selfhost/*.hotc files for a bare
-    // `macro` identifier) before reserving it, same discipline `on`'s own header describes.
+
     MACRO,
-    // `defer EXPR;` / `using NAME = EXPR;` -- the now-removed `IDEAS.md`'s "`defer`/`using` for resource
-    // cleanup" entry. `Driver.hotc`'s own `check_defer_placement`/`desugar_defers` are the only
-    // readers; checked for a self-hosting collision (grepped all 6 selfhost/*.hotc files for a
-    // bare `defer`/`using` identifier) before reserving them, same discipline `on`/`macro`'s own
-    // headers describe -- both only ever appear inside comments today.
+
     DEFER, USING,
     LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET, COMMA, COLON, COLONCOLON, ARROW, FATARROW, SEMI, DOT, DOTDOT, DOTDOTEQ,
     PLUS, MINUS, STAR, SLASH, PERCENT,
     EQ, EQEQ, BANGEQ, LT, LTEQ, GT, GTEQ, BANG, AMP, AMPAMP, PIPE, PIPEPIPE, PIPEGT, QUESTION, AT,
-    // `^` (real bitwise XOR) and `<<` (real left shift) -- see `Parser.hotc`'s own `shift`/
-    // `bitwise_xor` header for why `>>`/`>>>` (right shift, unsigned right shift) deliberately do
-    // NOT get their own merged token here: `>` alone still has to close ONE level of a nested
-    // generic type annotation (`Vec<Vec<Int>>`), and merging two/three adjacent `GT`s into a single
-    // token at the LEXER level would make that ambiguous with no way to un-merge it later. `<<` has
-    // no such conflict (`Vec<<Something>>` is never valid syntax), so it merges here exactly like
-    // `&&`/`||` already do.
+
     CARET, LTLT,
     DOC_COMMENT,
     EOF,
@@ -242,10 +177,7 @@ pub struct Lexer {
     pos: Int,
     line: Int,
     keywords: Registry<TokType>,
-    // Source offsets (UTF-16 code-unit indexes into `src`) of every token `tokenize` produced, parallel to the
-    // returned `Vec<Token>`: `starts[i]..ends[i]` is token `i`'s extent. Filled only by `tokenize` (a string with
-    // `{...}` interpolation yields several tokens from one scan -- they all share the string literal's extent).
-    // This is what lets the IDE/`analyze` entry point turn a parse error at "token N" into a real source range.
+
     starts: Vec<Int>,
     ends: Vec<Int>,
 }
@@ -296,7 +228,7 @@ impl Lexer {
             } else if JCharacter::isWhitespace(c) {
                 self.pos = self.pos + 1;
             } else if c == CP_SLASH && self.peek_next() == CP_SLASH && self.peek_at(2) == CP_SLASH && self.peek_at(3) != CP_SLASH {
-                return; // `///` -- a real doc comment, tokenized in next_token, not trivia
+                return; 
             } else if c == CP_SLASH && self.peek_next() == CP_SLASH {
                 while !self.is_at_end() && self.peek() != CP_NEWLINE {
                     self.pos = self.pos + 1;
@@ -308,7 +240,7 @@ impl Lexer {
     }
 
     fn doc_comment(&mut self, start_line: Int) -> Token {
-        self.pos = self.pos + 2; // the two remaining '/' of '///'
+        self.pos = self.pos + 2; 
         if self.peek() == CP_SPACE { self.pos = self.pos + 1; }
         let start = self.pos;
         while !self.is_at_end() && self.peek() != CP_NEWLINE {
@@ -353,7 +285,7 @@ impl Lexer {
         }
         if c == CP_PIPE {
             if self.match_cp(CP_PIPE) { return Token { kind: PIPEPIPE, text: "||", line: start_line }; }
-            // `|>` -- pipeline: `xs |> f(a)` is `f(xs, a)`
+            
             if self.match_cp(CP_GT) { return Token { kind: PIPEGT, text: "|>", line: start_line }; }
             return Token { kind: PIPE, text: "|", line: start_line };
         }
@@ -371,10 +303,7 @@ impl Lexer {
             if self.match_cp(CP_EQ) { return Token { kind: LTEQ, text: "<=", line: start_line }; }
             return Token { kind: LT, text: "<", line: start_line };
         }
-        // `>` deliberately never merges with a following `>` here -- see `TokType`'s own `LTLT`
-        // header for why (nested generic type annotations, `Vec<Vec<Int>>`, need each `>` to stay
-        // its own token). `Parser.hotc`'s own `shift` assembles `>>`/`>>>` from consecutive `GT`
-        // tokens by lookahead instead, only in real expression-operand position.
+
         if c == CP_GT {
             if self.match_cp(CP_EQ) { return Token { kind: GTEQ, text: ">=", line: start_line }; }
             return Token { kind: GT, text: ">", line: start_line };
@@ -383,7 +312,6 @@ impl Lexer {
         throw LexError::new("Unexpected character (codepoint " + JString::valueOf(c) + ") at line " + JString::valueOf(start_line));
     }
 
-    // Whether an exponent comes next: `e` or `E`, then digits, with a `+` or `-` allowed between. (`1else` and `2e` alone are not exponents: the digits have to be there.)
     fn exponent_follows(&self) -> Bool {
         let c = self.peek();
         if c != CP_LOWER_E && c != CP_UPPER_E { return false; }
@@ -394,18 +322,17 @@ impl Lexer {
     }
 
     fn consume_exponent(&mut self) {
-        self.pos = self.pos + 1; // the 'e'
+        self.pos = self.pos + 1; 
         if self.peek() == CP_PLUS || self.peek() == CP_MINUS { self.pos = self.pos + 1; }
         while !self.is_at_end() && JCharacter::isDigit(self.peek()) {
             self.pos = self.pos + 1;
         }
     }
 
-    // `123` -> Int. `123L` -> Long. `1.5` -> Double. `1.5f`/`1.5F` -> Float. `0xABC` -> Int. An exponent makes a Double (or a Float with the suffix): `1e9`, `2.5E-3`, `1.0e+12`, `1e3f`.
     fn number(&mut self, c: Int, start_line: Int) -> Token {
         let start = self.pos - 1;
         if c == CP_ZERO && (self.peek() == CP_LOWER_X || self.peek() == CP_UPPER_X) {
-            self.pos = self.pos + 1; // consume 'x'
+            self.pos = self.pos + 1; 
             let hex_start = self.pos;
             while !self.is_at_end() && self.is_hex_digit(self.peek()) {
                 self.pos = self.pos + 1;
@@ -419,12 +346,12 @@ impl Lexer {
         }
         if !self.is_at_end() && (self.peek() == CP_LOWER_L || self.peek() == CP_UPPER_L) {
             let text = self.src.substring(start, self.pos);
-            self.pos = self.pos + 1; // consume 'l'/'L'
+            self.pos = self.pos + 1; 
             return Token { kind: LONG, text: text, line: start_line };
         }
         var real = false;
         if !self.is_at_end() && self.peek() == CP_DOT && JCharacter::isDigit(self.peek_next()) {
-            self.pos = self.pos + 1; // consume '.'
+            self.pos = self.pos + 1; 
             while !self.is_at_end() && JCharacter::isDigit(self.peek()) {
                 self.pos = self.pos + 1;
             }
@@ -437,7 +364,7 @@ impl Lexer {
         if real {
             if !self.is_at_end() && (self.peek() == CP_LOWER_F || self.peek() == CP_UPPER_F) {
                 let text = self.src.substring(start, self.pos);
-                self.pos = self.pos + 1; // consume the suffix
+                self.pos = self.pos + 1; 
                 return Token { kind: FLOAT, text: text, line: start_line };
             }
             return Token { kind: DOUBLE, text: self.src.substring(start, self.pos), line: start_line };
@@ -468,24 +395,11 @@ impl Lexer {
         return Token { kind: IDENT, text: text, line: start_line };
     }
 
-    // **Soft keywords (2026-10-07).** `state`, `event`, `handle`, `unit`, `component`, `system`,
-    // `resource`, `typestate`, `macro` and `open` are only keywords where they INTRODUCE a declaration;
-    // anywhere else they are ordinary identifiers. Hard-reserving them made perfectly natural names
-    // (`state`, `event`, `handle`, `open` -- all real Minecraft/Java vocabulary) unusable as parameter
-    // names, locals and fields (found repeatedly porting PhoenixEssentials: `state: Int`,
-    // `event: JObjectEvent`, a `handle`/`open` method on a Java class). Decided by a one-word lookahead,
-    // so no parser change is needed: a declaration keyword is always followed by the declared NAME
-    // (`state Machine {`, `event Hit(...)`, `unit Ticks(Int)`), whereas a variable named `state` is
-    // followed by an operator, `.`, `:`, `,`, `)`, `;` ... -- never directly by another word, with the
-    // exceptions `is`/`as`/`in`/`if`/`else` (`state is Foo`, `x as state`, `for s in state`), which are
-    // excluded below. `open` is only a keyword in `pub open module|interface|struct|enum`.
     fn is_soft_keyword(&self, text: String) -> Bool {
         return text == "state" || text == "event" || text == "handle" || text == "unit" || text == "component"
             || text == "system" || text == "resource" || text == "typestate" || text == "macro" || text == "open";
     }
 
-    // The identifier-ish word starting at the next non-whitespace character after `self.pos` ("" if the
-    // next significant character isn't a letter/digit/underscore).
     fn next_word(&self) -> String {
         var i = self.pos;
         while i < self.src.length() {
@@ -518,12 +432,6 @@ impl Lexer {
         return true;
     }
 
-    // Scans a `{...}` interpolation span, tracking brace depth (a nested `{` inside the embedded
-    // expression, e.g. a struct literal, mustn't stop at IT) and nested STRING literals (so a `}`
-    // or `"` inside one of THOSE doesn't confuse the scan either) -- mirrors the real compiler's
-    // own `findMatchingBrace` exactly. Returns the position of the matching `}` (not consumed);
-    // `pos` is left sitting AFTER everything it scanned either way, matching every other lexer
-    // method's own "advance as you go" convention.
     fn find_matching_brace(&mut self, start_line: Int) -> Int {
         var depth = 1;
         while !self.is_at_end() {
@@ -548,9 +456,7 @@ impl Lexer {
                 }
                 self.pos = self.pos + 1;
             } else if p == CP_SINGLE_QUOTE {
-                // A `Char` literal (`'{'`, `'}'`) inside a nested `${...}` expression -- same
-                // "skip over it so its own `{`/`}` doesn't confuse THIS scan's depth counting"
-                // reasoning the `CP_QUOTE` string-skip right above already has.
+
                 self.pos = self.pos + 1;
                 while !self.is_at_end() && self.peek() != CP_SINGLE_QUOTE {
                     if self.peek() == CP_BACKSLASH { self.pos = self.pos + 1; }
@@ -570,19 +476,8 @@ impl Lexer {
         throw LexError::new("Unterminated '\{' interpolation at line " + JString::valueOf(start_line));
     }
 
-    // A plain string (`"abc"`) still returns a single `STRING` token, unchanged. One containing
-    // `{...}` returns `ISTRING_BEGIN`, `ISTRING_PART`(literal), <the embedded expr's own real
-    // tokens, re-lexed from scratch via a fresh `Lexer` on just that substring>, `ISTRING_PART`,
-    // ..., `ISTRING_END` -- `Parser.hotc`'s own `istring_expr` consumes exactly this shape.
     fn string_tokens(&mut self, start_line: Int) -> Vec<Token> {
-        // NOT seeded via `vec_of("")` -- a real bug found running this exact code: `vec_of(x)`
-        // creates a ONE-element `Vec` holding `x` (needed elsewhere in this codebase to infer a
-        // generic `Vec<T>`'s own `T` from a real first element, see `empty_str_vec_lex`'s own
-        // header), so seeding with `vec_of("")` here left a bogus leading `""` entry BEFORE any
-        // real segment ever got pushed -- every subsequent `parts.get(i)` read one index too far
-        // left (the very first real literal at index 0 was always this throwaway empty string,
-        // the real content silently pushed to index 1 and never read back for the plain,
-        // non-interpolated case at all).
+
         var parts = empty_str_vec_lex();
         var expr_srcs = empty_str_vec_lex();
         var cur = "";
@@ -590,18 +485,18 @@ impl Lexer {
             if self.peek() == CP_LBRACE {
                 parts.push(cur);
                 cur = "";
-                self.pos = self.pos + 1; // consume '{'
+                self.pos = self.pos + 1; 
                 let expr_start = self.pos;
                 let expr_end = self.find_matching_brace(start_line);
                 expr_srcs.push(self.src.substring(expr_start, expr_end));
-                self.pos = expr_end + 1; // consume '}'
+                self.pos = expr_end + 1; 
             } else {
                 var ch_cp = self.advance();
                 if ch_cp == CP_BACKSLASH && !self.is_at_end() {
                     let esc = self.advance();
                     if esc == CP_LOWER_N { ch_cp = CP_NEWLINE; }
                     else if esc == CP_LOWER_T { ch_cp = 9; }
-                    else if esc == CP_LOWER_R { ch_cp = 13; } // carriage return
+                    else if esc == CP_LOWER_R { ch_cp = 13; } 
                     else if esc == CP_QUOTE { ch_cp = CP_QUOTE; }
                     else if esc == CP_BACKSLASH { ch_cp = CP_BACKSLASH; }
                     else if esc == CP_LBRACE { ch_cp = CP_LBRACE; }
@@ -614,7 +509,7 @@ impl Lexer {
         if self.is_at_end() {
             throw LexError::new("Unterminated string at line " + JString::valueOf(start_line));
         }
-        self.advance(); // closing quote
+        self.advance(); 
         parts.push(cur);
         if expr_srcs.length() == 0 {
             return vec_of(Token { kind: STRING, text: parts.get(0), line: start_line });
@@ -624,7 +519,7 @@ impl Lexer {
         var i = 0;
         while i < expr_srcs.length() {
             var sub = lexer_new(expr_srcs.get(i));
-            let sub_toks = sub.tokenize(); // includes its own trailing EOF -- dropped below
+            let sub_toks = sub.tokenize(); 
             var j = 0;
             while j < sub_toks.length() - 1 {
                 out.push(sub_toks.get(j));
@@ -637,14 +532,6 @@ impl Lexer {
         return out;
     }
 
-    // `'a'` / `'\n'` / `'\''` -- a real `Char` literal, exactly one code point between single
-    // quotes. Resolves the escape/code-point HERE, at lex time (same escape set `string_tokens`
-    // already supports, minus interpolation -- a `Char` can never hold more than one code point,
-    // so `${...}` inside one would be meaningless), rather than deferring to `Codegen.hotc` the
-    // way `Float`/`Double`/`Long` literals do -- there's no precision to lose resolving a SINGLE
-    // code point early, unlike parsing a many-digit numeral. `Token.text` carries the resolved
-    // code point as a plain decimal string (`"97"` for `'a'`), reusing `Parser.hotc`'s own
-    // `parse_int` to read it back, same convention `number()`'s own `INT` tokens already use.
     fn char_literal(&mut self, start_line: Int) -> Token {
         if self.is_at_end() {
             throw LexError::new("Unterminated char literal at line " + JString::valueOf(start_line));
@@ -653,18 +540,18 @@ impl Lexer {
         if cp == CP_BACKSLASH && !self.is_at_end() {
             let esc = self.advance();
             if esc == CP_LOWER_N { cp = CP_NEWLINE; }
-            else if esc == CP_LOWER_T { cp = 9; } // tab
-            else if esc == CP_LOWER_R { cp = 13; } // carriage return
+            else if esc == CP_LOWER_T { cp = 9; } 
+            else if esc == CP_LOWER_R { cp = 13; } 
             else if esc == CP_SINGLE_QUOTE { cp = CP_SINGLE_QUOTE; }
             else if esc == CP_QUOTE { cp = CP_QUOTE; }
             else if esc == CP_BACKSLASH { cp = CP_BACKSLASH; }
-            else if esc == CP_ZERO { cp = 0; } // NUL
+            else if esc == CP_ZERO { cp = 0; } 
             else { cp = esc; }
         }
         if self.is_at_end() || self.peek() != CP_SINGLE_QUOTE {
             throw LexError::new("Char literal must hold exactly one code point at line " + JString::valueOf(start_line));
         }
-        self.advance(); // closing quote
+        self.advance(); 
         return Token { kind: CHAR, text: JString::valueOf(cp), line: start_line };
     }
 
@@ -695,13 +582,7 @@ impl Lexer {
             self.ends.push(first_end);
             first_k = first_k + 1;
         }
-        // Not `return out;` inside the loop body -- the checker's move-checking is conservative
-        // about loops by design ("a variable moved anywhere inside a while body counts as moved
-        // afterward," regardless of which branch), so returning `out` from inside an `if` here
-        // would poison every *later* line of the *same* loop body (the `else`-shaped `out.push`
-        // below) as "possibly already moved," even though that line is only ever reached on the
-        // branch that DIDN'T return it. A `done` flag with a single `return out;` after the loop
-        // sidesteps this cleanly -- `out` is never moved inside the loop at all.
+
         var done = false;
         while !done {
             self.skip_trivia();
@@ -737,11 +618,6 @@ pub fn empty_str_vec_lex() -> Vec<String> {
     return Vec { data: v.data, len: 0 };
 }
 
-// `String.valueOf(int)` gives the DECIMAL representation of a codepoint, not the one-character
-// string it names -- need the real `Character.toChars`-equivalent bridge instead. `new
-// String(int[], int, int)` (the real "build a String from codepoints" constructor) is the
-// correct one; wrapping a single codepoint in a fresh one-element array each call is not free,
-// but this is only ever called per-character while unescaping a string literal, not per-token.
 extern class JStringCtor = "java.lang.String" {
     fn new(codepoints: [Int], offset: Int, count: Int) -> Self;
 }
@@ -749,7 +625,3 @@ pub fn codepoint_to_string(cp: Int) -> String {
     return JStringCtor::new([cp], 0, 1) as String;
 }
 
-// The old standalone lexer smoke test that used to live here (tokenizing a snippet and printing
-// each token) moved into TestDriver.hc's own `main()` -- this file compiles as a library now,
-// exercised together with Parser.hc in one real multi-file, directory-mode compile (only one
-// `fn main()` is allowed per compile) rather than in isolation.

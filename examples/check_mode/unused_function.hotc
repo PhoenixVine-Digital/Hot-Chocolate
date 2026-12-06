@@ -1,4 +1,4 @@
-// `check` mode: a private top-level function nothing mentions is a warning ("unused function 'leftover'").
+
 fn leftover() -> Int {
     return 1;
 }
@@ -7,7 +7,6 @@ fn used() -> Int {
     return 2;
 }
 
-// pub functions, `main`, and `_`-prefixed names are never reported
 pub fn exported() -> Int {
     return 3;
 }

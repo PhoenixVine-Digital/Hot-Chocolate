@@ -1,10 +1,4 @@
-// Comma-separated values -- `use csv;`. See stdlib/README.md. Depends on `vec` and `builder`.
-//
-//     let rows = csv_parse("name,age\nAnn,31\n\"Smith, Bob\",40", ",");      // a list of rows, each a list of cells
-//     print(rows.get(2).get(0));                                              // Smith, Bob   (a cell in quotes may hold commas, line breaks and "" for a quote mark)
-//     let text = csv_write(&rows, ",");                                       // back to text; cells that need quotes get them
-//
-// Any separator letter works (`'\t'` for tab-separated, `';'` as many countries use). Both \n and \r\n line ends are read; a line break at the very end does not make a blank row.
+
 
 extern class __CsvChar = "java.lang.Character" {
     static fn toString(code: Int) -> String;
@@ -14,7 +8,6 @@ fn csv_quote() -> String {
     return __CsvChar::toString(34);
 }
 
-// Reads the text into rows of cells.
 pub fn csv_parse(text: String, separator: String) -> Vec<Vec<String>> {
     var rows = Vec<Vec<String>> { data: [], len: 0 };
     var row = Vec<String> { data: [], len: 0 };
@@ -22,7 +15,7 @@ pub fn csv_parse(text: String, separator: String) -> Vec<Vec<String>> {
     let sep = separator;
     let q = csv_quote();
     var in_quotes = false;
-    var any = false;      // something has been read of the current row
+    var any = false;      
     var i = 0;
     while i < text.length() {
         let c = text.substring(i, i + 1);
@@ -66,7 +59,6 @@ pub fn csv_parse(text: String, separator: String) -> Vec<Vec<String>> {
     return rows;
 }
 
-// One cell as it is written: in quotes (with quote marks doubled) when it holds the separator, a quote mark or a line break.
 pub fn csv_escape(cell: String, separator: String) -> String {
     let sep = separator;
     let q = csv_quote();
@@ -91,7 +83,6 @@ pub fn csv_escape(cell: String, separator: String) -> String {
     return out.to_string();
 }
 
-// Rows of cells as text, one row to a line (each line, the last too, ends with a line break).
 pub fn csv_write(rows: &Vec<Vec<String>>, separator: String) -> String {
     let sep = separator;
     var out = StringBuilder::new();

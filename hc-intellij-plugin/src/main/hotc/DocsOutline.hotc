@@ -1,16 +1,5 @@
 module hc.intellij.front;
 
-// --- Hover documentation and the file outline: what they say ---
-//
-// `HCDocumentationProvider.kt` and `HCStructureViewFactory.kt` keep the editor side (the provider and the tree classes); the text a hover shows and the outline's members and labels
-// are worked out here. Names start with `dp_`/`sv_` (one flat namespace, see `PsiTree.hotc`).
-//
-// ---- Hover documentation ----
-//
-// Real symbol resolution is not used. For a name, the file text is scanned for the first `fn name`, `struct name` or `enum name` that is a whole-word match, and the `///` lines
-// directly above it (no blank line between) are its documentation. A disclosed limitation: with two same-named declarations in one file it can show the wrong one -- acceptable for
-// a hover, not for anything that must be correct.
-
 fn dp_keywords() -> [String] {
     return [
         "fn",
@@ -95,7 +84,6 @@ fn dp_keyword_texts() -> [String] {
     ];
 }
 
-// the documentation of a keyword (`<b>kw</b><br/>text`), "" for a word that is not one that has any
 pub fn dp_keyword_doc(word: String) -> String {
     let keys = dp_keywords();
     let texts = dp_keyword_texts();
@@ -107,7 +95,6 @@ pub fn dp_keyword_doc(word: String) -> String {
     return "";
 }
 
-// The `///` lines directly above the declaration that starts at `decl_start`, joined with `<br/>` ("&nbsp;" for an empty one); "" when there are none.
 fn dp_doc_comment_before(text: &String, decl_start: Int) -> String {
     var line_start = text.lastIndexOf("\n", decl_start - 1) + 1;
     var out = "";
@@ -134,7 +121,6 @@ fn dp_doc_comment_before(text: &String, decl_start: Int) -> String {
     return out;
 }
 
-// The hover for a declared name: `<b>fn name</b>` with its doc comment under it, "" when no declaration of that name is found in the text.
 pub fn dp_declaration_doc(name: String, file_text: String) -> String {
     if name.trim().length() == 0 { return ""; }
     let first = name.codePointAt(0);
@@ -146,7 +132,7 @@ pub fn dp_declaration_doc(name: String, file_text: String) -> String {
         let needle = kw + " " + name;
         var idx = file_text.indexOf(needle, 0);
         while idx >= 0 {
-            // a whole-word match, not the start of a longer name (`fn foo2` for `foo`) or the tail of another word
+            
             let after = idx + needle.length();
             var boundary_ok = after >= file_text.length();
             if !boundary_ok {
@@ -168,18 +154,12 @@ pub fn dp_declaration_doc(name: String, file_text: String) -> String {
     return "";
 }
 
-// ---- File outline ----
-//
-// A two-level (sometimes three: `impl` block, its methods) list of the members worth going to: the top-level declarations, a struct's fields, an enum's variants, an interface's
-// method signatures and an `impl` block's methods. Statements and expressions inside a function body are not part of it.
-
 fn sv_is_member(el: &TiElem) -> Bool {
     return ti_is(el, Et::FN_DECL) || ti_is(el, Et::STRUCT_DECL) || ti_is(el, Et::ENUM_DECL) || ti_is(el, Et::INTERFACE_DECL)
         || ti_is(el, Et::EXTERN_CLASS_DECL) || ti_is(el, Et::IMPL_DECL) || ti_is(el, Et::STATIC_DECL)
         || ti_is(el, Et::FIELD_DECL) || ti_is(el, Et::ENUM_VARIANT) || ti_is(el, Et::INTERFACE_METHOD_SIG);
 }
 
-// the type the member's own `TYPE_REF` says, "" when it has none
 fn sv_type_text(el: &TiElem) -> String {
     let ty = ti_first_of(el, Et::TYPE_REF);
     if ty.length() > 0 { return ty.get(0).getText(); }
@@ -192,7 +172,6 @@ fn sv_name(el: &TiElem) -> String {
     return name;
 }
 
-// the children of an outline element, in source order
 pub fn sv_children(el: TiElem, is_file: Bool) -> TiArrayList {
     let out = TiArrayList::new();
     let kids = ti_kids(&el);
@@ -230,7 +209,6 @@ fn sv_impl_label(impl_decl: &TiElem) -> String {
     return "impl " + iface + " for " + target;
 }
 
-// the text an outline element is shown as (a file is shown by its name, which the caller gives)
 pub fn sv_label(el: TiElem, is_file: Bool, file_name: String) -> String {
     if is_file { return file_name; }
     if ti_is(&el, Et::FN_DECL) || ti_is(&el, Et::INTERFACE_METHOD_SIG) { return "fn " + sv_name(&el) + "()"; }

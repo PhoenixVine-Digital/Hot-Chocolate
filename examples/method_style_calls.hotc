@@ -1,5 +1,5 @@
-// A method call on a type that has no such method falls back to the function `<type>_<method>`:
-// `xs.map(f)` is `vec_map(xs, f)`, `doc.get("a")` is `json_get(doc, "a")`. Prints the lines the comments show.
+
+
 use vecops;
 use json;
 
@@ -12,18 +12,18 @@ fn main() {
     xs.push(2);
     xs.push(3);
     let doubled = xs.map(|x| x * 2);
-    print(doubled.length());                                    // 3
-    print(doubled.get(2));                                      // 6
+    print(doubled.length());                                    
+    print(doubled.get(2));                                      
     let big = doubled.filter(|x| x > 2);
-    print(big.length());                                        // 2
-    print(xs.any(|x| x == 2));                                  // true
+    print(big.length());                                        
+    print(xs.any(|x| x == 2));                                  
     let words = vec_of("pear");
     words.push("fig");
     words.push("apple");
     let sorted = words.sort_by(|a, b| a.length() - b.length());
-    print(sorted.get(0));                                       // fig
+    print(sorted.get(0));                                       
     match json_parse("\{\"n\": 5\}") {
-        Ok { value } => { print(json_as_int(&value.get_or_null("n"), 0)); }   // 5
+        Ok { value } => { print(json_as_int(&value.get_or_null("n"), 0)); }   
         Err { error } => { print(error); }
     }
 }

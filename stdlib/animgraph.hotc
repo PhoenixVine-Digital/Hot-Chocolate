@@ -1,29 +1,4 @@
-// Animation extras for skinned models -- `use animgraph;`. See stdlib/README.md. Depends on `model`, `math` and `vec`.
-//
-// `model` plays clips (`Animator`), fades between them, layers them over parts of the body and bends legs with IK. This adds what a character controller
-// tends to need on top:
-//
-//   * building bones and clips in code (`anim_add_node`, `anim_add_clip`, `anim_track`, `anim_key`), for tests and procedural creatures;
-//   * `AnimEvents`: named moments in a clip (a footstep, a sword swing's hit frame) reported as time passes;
-//   * root motion: how far a clip moves its root bone (`anim_root_motion`), and `anim_strip_root` to keep that movement out of the drawn pose;
-//   * `BlendSpace`: clips laid along one number (speed: idle, walk, run), blended with their steps kept in time;
-//   * `anim_additive`: a clip's change from its first frame added on top of another pose (lean, breathe, hit flinch);
-//   * `anim_look_at`: turns a bone (a head) toward a point, limited to a largest angle;
-//   * `AnimMachine`: states, parameters and transitions that pick the clip for you.
-//
-//     var machine = AnimMachine::new();
-//     let idle = machine.add_state("idle", model.animation("idle"), true);
-//     let walk = machine.add_state("walk", model.animation("walk"), true);
-//     let jump = machine.add_state("jump", model.animation("jump"), false);
-//     let t1 = machine.add_transition(idle, walk, 0.2f);   machine.when_greater(t1, "speed", 0.5f);
-//     let t2 = machine.add_transition(walk, idle, 0.2f);   machine.when_less(t2, "speed", 0.5f);
-//     let t3 = machine.add_transition(0 - 1, jump, 0.1f);  machine.when_trigger(t3, "jump");          // -1: from any state
-//     let t4 = machine.add_transition(jump, idle, 0.2f);   machine.when_finished(t4);
-//     ...each frame:
-//     machine.set("speed", current_speed);
-//     if pressed_jump { machine.trigger("jump"); }
-//     machine.update(dt, &model);
-//     eng.draw_model_pose(&model, &machine.pose(&model), x, y, z, height, yaw, 1.0f, 1.0f, 1.0f);
+
 
 extern class __AgMath = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
@@ -35,22 +10,16 @@ fn ag_floor(x: Float) -> Float {
     return __AgMath::floor(x as Double) as Float;
 }
 
-// ---- bones and clips made in code ----
-
-// Adds a bone (a node) hanging from `parent` (-1 for a root) at (x, y, z) from it, not turned, full size. Returns its number.
 pub fn anim_add_node(model: &mut Model, name: String, parent: Int, x: Float, y: Float, z: Float) -> Int {
     model.nodes.push(ModelNode { name: name, parent: parent, has_matrix: false, matrix: Mat4::identity(), tx: x, ty: y, tz: z, rx: 0.0f, ry: 0.0f, rz: 0.0f, rw: 1.0f, sx: 1.0f, sy: 1.0f, sz: 1.0f });
     return model.nodes.length() - 1;
 }
 
-// Adds an empty clip lasting `duration` seconds. Returns its number.
 pub fn anim_add_clip(model: &mut Model, name: String, duration: Float) -> Int {
     model.anims.push(ModelAnim { name: name, duration: duration, stride: 0.0f, ch_node: Vec<Int> { data: [], len: 0 }, ch_path: Vec<Int> { data: [], len: 0 }, ch_interp: Vec<Int> { data: [], len: 0 }, ch_t_off: Vec<Int> { data: [], len: 0 }, ch_t_len: Vec<Int> { data: [], len: 0 }, ch_v_off: Vec<Int> { data: [], len: 0 }, times: Vec<Float> { data: [], len: 0 }, vals: Vec<Float> { data: [], len: 0 } });
     return model.anims.length() - 1;
 }
 
-// Starts a track in clip `clip` that moves part `path` (0 position, 1 rotation as a quaternion, 2 scale) of bone `node`, blending in a straight line between
-// keys. Add its keys with `anim_key`, in order of time, before starting the next track.
 pub fn anim_track(model: &mut Model, clip: Int, node: Int, path: Int) {
     var a = model.anims.get(clip);
     a.ch_node.push(node);
@@ -61,7 +30,6 @@ pub fn anim_track(model: &mut Model, clip: Int, node: Int, path: Int) {
     a.ch_v_off.push(a.vals.length());
 }
 
-// Adds a key to the track started last: at `time` the part is (a, b, c) for a position or a scale, or the quaternion (a, b, c, d) for a rotation.
 pub fn anim_key(model: &mut Model, clip: Int, time: Float, a: Float, b: Float, c: Float, d: Float) {
     var anim = model.anims.get(clip);
     let last = anim.ch_node.length() - 1;
@@ -74,21 +42,11 @@ pub fn anim_key(model: &mut Model, clip: Int, time: Float, a: Float, b: Float, c
     anim.ch_t_len.set(last, anim.ch_t_len.get(last) + 1);
 }
 
-// How far, in the model's own units, a walk or run clip travels in one loop (lets `Animator::match_speed` keep the feet planted).
 pub fn anim_set_stride(model: &mut Model, clip: Int, stride: Float) {
     var a = model.anims.get(clip);
     a.stride = stride;
 }
 
-// ---- events ----
-
-// Named moments in clips. Ask each frame which ones the playing clip passed since the last frame.
-//
-//     var events = AnimEvents::new();
-//     events.add(walk, 0.25f, "step");
-//     events.add(walk, 0.75f, "step");
-//     let passed = events.between(&model, walk, last_time, mover.time);      // `last_time` is `mover.time` of the frame before
-//     // `passed` holds "step" for each footstep in between (a loop that wraps round counts both sides)
 pub struct AnimEvents {
     clips: Vec<Int>,
     times: Vec<Float>,
@@ -100,15 +58,12 @@ impl AnimEvents {
         return AnimEvents { clips: Vec<Int> { data: [], len: 0 }, times: Vec<Float> { data: [], len: 0 }, names: Vec<String> { data: [], len: 0 } };
     }
 
-    // `name` happens `time` seconds into clip `clip`.
     fn add(&mut self, clip: Int, time: Float, name: String) {
         self.clips.push(clip);
         self.times.push(time);
         self.names.push(name);
     }
 
-    // The names of the events of `clip` passed when time went from `from` (not counted) to `to` (counted), in order. Times are the running ones an `Animator` keeps
-    // (they go on past the length of the clip, which loops); a `to` below `from` gives nothing.
     fn between(&self, model: &Model, clip: Int, from: Float, to: Float) -> Vec<String> {
         var out = Vec<String> { data: [], len: 0 };
         let d = model.animation_length(clip);
@@ -117,7 +72,7 @@ impl AnimEvents {
         let last = ag_floor(to / d) as Int;
         while round <= last {
             let base = (round as Float) * d;
-            // events within this loop, in time order
+            
             var picked = Vec<Int> { data: [], len: 0 };
             var i = 0;
             while i < self.clips.length() {
@@ -127,7 +82,7 @@ impl AnimEvents {
                 }
                 i = i + 1;
             }
-            // (a few events at most, so a simple insertion order by time)
+            
             var a = 0;
             while a < picked.length() {
                 var b = a + 1;
@@ -148,18 +103,12 @@ impl AnimEvents {
     }
 }
 
-// ---- root motion ----
-
-// Where bone `node` is (its position from its parent, as the clip has it) `seconds` into the clip, which repeats.
 pub fn anim_root_at(model: &Model, clip: Int, seconds: Float, node: Int) -> Vec3 {
     let trs = model.trs_at(clip, seconds);
     let o = node * 10;
     return Vec3 { x: trs.get(o), y: trs.get(o + 1), z: trs.get(o + 2) };
 }
 
-// How far bone `node` (usually the root or the hips) is carried by the clip from running time `from` to `to` (seconds as an `Animator` keeps them: they go on
-// past the clip's length, which loops). Add this, turned to face the way the character faces, to its place in the world, and draw the pose with
-// `anim_strip_root` so it does not move twice.
 pub fn anim_root_motion(model: &Model, clip: Int, from: Float, to: Float, node: Int) -> Vec3 {
     let d = model.animation_length(clip);
     if d <= 0.0f { return Vec3 { x: 0.0f, y: 0.0f, z: 0.0f }; }
@@ -168,7 +117,7 @@ pub fn anim_root_motion(model: &Model, clip: Int, from: Float, to: Float, node: 
     let loops = ag_floor(to / d) - ag_floor(from / d);
     var out = b.sub(&a);
     if loops != 0.0f {
-        // each full loop carries it from the first frame to just before the last
+        
         let start = anim_root_at(model, clip, 0.0f, node);
         let end = anim_root_at(model, clip, d - 0.0001f, node);
         out = out.add(&end.sub(&start).scale(loops));
@@ -176,8 +125,6 @@ pub fn anim_root_motion(model: &Model, clip: Int, from: Float, to: Float, node: 
     return out;
 }
 
-// Pins bone `node`'s position in `trs` (`trs_at` / `Animator::trs` numbers) to where the model rests, on the axes given (1 pins, 0 leaves alone): usually x and z
-// (and y when the clip's own bobbing is not wanted), so a character moved by `anim_root_motion` does not also slide inside the picture.
 pub fn anim_strip_root(trs: &mut Vec<Float>, model: &Model, node: Int, pin_x: Float, pin_y: Float, pin_z: Float) {
     let nd = model.nodes.get(node);
     let o = node * 10;
@@ -186,15 +133,6 @@ pub fn anim_strip_root(trs: &mut Vec<Float>, model: &Model, node: Int, pin_x: Fl
     trs.set(o + 2, trs.get(o + 2) * (1.0f - pin_z) + nd.tz * pin_z);
 }
 
-// ---- blend space ----
-
-// Clips laid out along one number, such as speed (0 idle, 2 walk, 5 run): asked for a value, it mixes the two clips either side of it, and keeps their steps in
-// time by moving through the clips by `phase` (0 to 1 of a loop) rather than by seconds.
-//
-//     var space = BlendSpace::new();
-//     space.add(idle, 0.0f);  space.add(walk, 2.0f);  space.add(run, 5.0f);
-//     phase = space.advance(&model, speed, phase, dt);
-//     let pose = model.pose_from(&space.trs(&model, speed, phase));
 pub struct BlendSpace {
     clips: Vec<Int>,
     points: Vec<Float>,
@@ -205,7 +143,6 @@ impl BlendSpace {
         return BlendSpace { clips: Vec<Int> { data: [], len: 0 }, points: Vec<Float> { data: [], len: 0 } };
     }
 
-    // Puts clip `clip` at `point` along the line (in any order).
     fn add(&mut self, clip: Int, point: Float) {
         var at = self.points.length();
         var i = 0;
@@ -236,7 +173,6 @@ impl BlendSpace {
         self.points = points;
     }
 
-    // The two clips either side of `value` and how far between them it is: returns [lower index, upper index, weight 0 to 1] (the ends hold).
     fn locate(&self, value: Float) -> [Float] {
         let n = self.clips.length();
         if n == 0 { return [0.0f, 0.0f, 0.0f]; }
@@ -250,7 +186,6 @@ impl BlendSpace {
         return [i as Float, (i + 1) as Float, w];
     }
 
-    // How long one loop lasts at `value` (the clips' lengths mixed the same way as their poses).
     fn duration(&self, model: &Model, value: Float) -> Float {
         if self.clips.length() == 0 { return 0.0f; }
         let l = self.locate(value);
@@ -259,7 +194,6 @@ impl BlendSpace {
         return a * (1.0f - l[2]) + b * l[2];
     }
 
-    // `phase` moved on by `dt` seconds at `value`, kept between 0 and 1.
     fn advance(&self, model: &Model, value: Float, phase: Float, dt: Float) -> Float {
         let d = self.duration(model, value);
         if d <= 0.0f { return phase; }
@@ -267,7 +201,6 @@ impl BlendSpace {
         return p - ag_floor(p);
     }
 
-    // The node places (like `trs_at`) for `value` and `phase`.
     fn trs(&self, model: &Model, value: Float, phase: Float) -> Vec<Float> {
         if self.clips.length() == 0 { return model.trs_at(0 - 1, 0.0f); }
         let l = self.locate(value);
@@ -280,10 +213,6 @@ impl BlendSpace {
     }
 }
 
-// ---- additive animation ----
-
-// Adds what clip `clip` does at `seconds` (its change from its own first frame) to the node places `base`, `weight` of the way (0 nothing, 1 all of it): a lean,
-// a breath, a flinch laid over a walk. Positions add, turns are added on top of the base's, sizes multiply.
 pub fn anim_additive(base: &Vec<Float>, model: &Model, clip: Int, seconds: Float, weight: Float) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
     let now = model.trs_at(clip, seconds);
@@ -322,11 +251,6 @@ fn ag_abs(x: Float) -> Float {
     return x;
 }
 
-// ---- looking at things ----
-
-// Turns bone `node` of `pose` toward the point (tx, ty, tz) in the model's space (use `model.placement_inverse` to bring a world point there), `weight` of
-// the way (0 not at all), but never by more than `max_angle` radians from where the animation has it: a head following a player without twisting off. (fx, fy, fz)
-// is the bone's own forward direction (a head usually looks along +z: 0, 0, 1). The bones under it follow, and skinned parts are updated.
 pub fn anim_look_at(model: &Model, pose: &mut Pose, node: Int, tx: Float, ty: Float, tz: Float, fx: Float, fy: Float, fz: Float, weight: Float, max_angle: Float) {
     let m = pose.world.get(node);
     let p = Vec3 { x: m.m03, y: m.m13, z: m.m23 };
@@ -355,8 +279,6 @@ pub fn anim_look_at(model: &Model, pose: &mut Pose, node: Int, tx: Float, ty: Fl
     pose.skin_mats = model.pack_skins(&pose.world);
 }
 
-// ---- the state machine ----
-
 fn ag_find(names: &Vec<String>, name: String) -> Int {
     var i = 0;
     while i < names.length() {
@@ -366,9 +288,6 @@ fn ag_find(names: &Vec<String>, name: String) -> Int {
     return 0 - 1;
 }
 
-// States (each plays a clip), parameters (numbers you set from your game: speed, a grounded flag) and transitions that change state when a condition holds.
-// Transitions are checked in the order they were added, from the current state (or from any, with a `from` of -1); the first that holds is taken, fading over
-// its `fade`. A state that does not loop holds its last frame when the clip ends.
 pub struct AnimMachine {
     names: Vec<String>,
     clips: Vec<Int>,
@@ -377,11 +296,11 @@ pub struct AnimMachine {
     t_from: Vec<Int>,
     t_to: Vec<Int>,
     t_fade: Vec<Float>,
-    // 0 always, 1 a parameter above a value, 2 below it, 3 a trigger was set, 4 a parameter is true (above 0.5)
+    
     t_kind: Vec<Int>,
     t_param: Vec<String>,
     t_value: Vec<Float>,
-    // true: and the state's clip has finished (one loop of a looping one)
+    
     t_end: Vec<Bool>,
     pnames: Vec<String>,
     pvals: Vec<Float>,
@@ -400,7 +319,6 @@ impl AnimMachine {
         };
     }
 
-    // Adds a state playing clip `clip` (a number from `model.animation(name)`). The first state added is where the machine starts. Returns its number.
     fn add_state(&mut self, name: String, clip: Int, looped: Bool) -> Int {
         self.names.push(name);
         self.clips.push(clip);
@@ -409,18 +327,14 @@ impl AnimMachine {
         return self.names.length() - 1;
     }
 
-    // How fast the state's clip runs (1 as made).
     fn set_speed(&mut self, state: Int, speed: Float) {
         self.speeds.set(state, speed);
     }
 
-    // The number of the state with this name, or -1.
     fn state_named(&self, name: String) -> Int {
         return ag_find(&self.names, name);
     }
 
-    // Adds a way from state `from` (-1 for any state) to state `to`, fading over `fade` seconds. With no condition added it is taken at once, so give it one.
-    // Returns its number.
     fn add_transition(&mut self, from: Int, to: Int, fade: Float) -> Int {
         self.t_from.push(from);
         self.t_to.push(to);
@@ -444,19 +358,16 @@ impl AnimMachine {
         self.t_value.set(transition, value);
     }
 
-    // When a flag set with `set_bool` is true.
     fn when_true(&mut self, transition: Int, param: String) {
         self.t_kind.set(transition, 4);
         self.t_param.set(transition, param);
     }
 
-    // When `trigger(name)` has been called (the trigger is used up by the transition that takes it).
     fn when_trigger(&mut self, transition: Int, name: String) {
         self.t_kind.set(transition, 3);
         self.t_param.set(transition, name);
     }
 
-    // Only once the state's clip has played through (a looping clip: one whole loop). Combines with any other condition.
     fn when_finished(&mut self, transition: Int) {
         self.t_end.set(transition, true);
     }
@@ -479,14 +390,12 @@ impl AnimMachine {
         self.set(name, 1.0f);
     }
 
-    // A parameter's value (0 when never set).
     fn get(&self, name: String) -> Float {
         let i = ag_find(&self.pnames, name);
         if i < 0 { return 0.0f; }
         return self.pvals.get(i);
     }
 
-    // The state it is in now (-1 before the first `update`), and its name.
     fn state(&self) -> Int {
         return self.current;
     }
@@ -496,7 +405,6 @@ impl AnimMachine {
         return self.names.get(self.current);
     }
 
-    // The clip and the running time in it (what `AnimEvents::between` and `anim_root_motion` want, with last frame's time).
     fn clip(&self) -> Int {
         return self.animator.current;
     }
@@ -505,7 +413,6 @@ impl AnimMachine {
         return self.animator.time;
     }
 
-    // Goes to a state at once, without a fade.
     fn start(&mut self, state: Int) {
         self.animator = Animator::new();
         self.animator.play(self.clips.get(state), 0.0f);
@@ -524,7 +431,6 @@ impl AnimMachine {
         self.current = state;
     }
 
-    // Whether the playing state's clip has played through.
     fn finished(&self, model: &Model) -> Bool {
         if self.current < 0 { return false; }
         let d = model.animation_length(self.clips.get(self.current));
@@ -532,7 +438,6 @@ impl AnimMachine {
         return self.animator.time >= d - 0.001f;
     }
 
-    // Moves time on by `dt` and takes a transition if one holds. Returns true when the state changed.
     fn update(&mut self, dt: Float, model: &Model) -> Bool {
         if self.current < 0 {
             if self.names.length() == 0 { return false; }
@@ -570,7 +475,6 @@ impl AnimMachine {
         return false;
     }
 
-    // The node places and the pose of `model` now.
     fn trs(&self, model: &Model) -> Vec<Float> {
         return self.animator.trs(model);
     }

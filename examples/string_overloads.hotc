@@ -1,4 +1,4 @@
-// String methods with a start position: indexOf/lastIndexOf/startsWith take an optional second argument, substring an optional end.
+
 fn main() {
     let s = "hello world, hello";
     print(s.indexOf("hello"));

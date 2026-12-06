@@ -1,23 +1,4 @@
-// Post effects -- things done to the whole picture after the scene is drawn: fog, ink outlines, colour grading, a vignette, film grain, big pixels.
-// `use postfx;`
-//
-// Draw the scene into a `RenderTarget` (a picture the size of the window, kept on the graphics card with its depth), then let a `PostFx` draw that picture to
-// the window through its effects. Everything is one full-screen pass, whatever is switched on.
-//
-//     var target = RenderTarget::new(1280, 720);
-//     var fx = PostFx::new();
-//     fx.fog_density = 0.02f;  fx.fog_r = 0.84f; fx.fog_g = 0.81f; fx.fog_b = 0.89f;     // distance fades into the sky colour
-//     fx.outline = 0.8f;                                                                  // ink lines where depth jumps
-//     fx.vignette = 0.5f;
-//     ...
-//     target.begin(0.84f, 0.81f, 0.89f);          // clear it and draw into it
-//     ... draw the 3D scene as usual ...
-//     target.end(1280, 720);                      // back to the window
-//     fx.near = 0.1f; fx.far = 400.0f;            // the camera's planes (the same numbers given to Mat4::perspective), for fog and outlines
-//     fx.draw(&target);
-//     ... then sprites, UI and text straight to the window, untouched by the effects ...
-//
-// A setting left at its starting value costs nothing visible: `PostFx::new()` passes the picture through unchanged.
+
 
 extern class GL30Fx = "org.lwjgl.opengl.GL30" {
     static fn glGenRenderbuffers() -> Int;
@@ -52,15 +33,13 @@ extern class GL13Fx = "org.lwjgl.opengl.GL13" {
     static fn glActiveTexture(texture: Int) -> Unit;
 }
 
-// A picture to draw into instead of the window: a colour texture and a depth texture of the same size.
 pub struct RenderTarget {
     fbo: Int,
     color: Int,
     depth: Int,
     width: Int,
     height: Int,
-    // anti-aliasing: when `samples` is above 1 the scene is drawn into a multisampled buffer (`ms_fbo`, with `ms_color` and `ms_depth`) and `end` resolves it
-    // into the colour and depth pictures above, which is what the effects then read
+
     samples: Int,
     ms_fbo: Int,
     ms_color: Int,
@@ -73,13 +52,12 @@ fn postfx_texture(width: Int, height: Int, internal: Int, format: Int, kind: Int
     GL11Fx::glTexImage2D(GL11::GL_TEXTURE_2D, 0, internal, width, height, 0, format, kind, 0L);
     GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MIN_FILTER, filter);
     GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_MAG_FILTER, filter);
-    // clamp to the edge, so effects that look at neighbouring pixels do not wrap round the picture
+    
     GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_WRAP_S, 33071);
     GL11::glTexParameteri(GL11::GL_TEXTURE_2D, GL11::GL_TEXTURE_WRAP_T, 33071);
     return id;
 }
 
-// A framebuffer that draws into the texture `tex`.
 fn postfx_fbo(tex: Int) -> Int {
     let fbo = GL30Fx::glGenFramebuffers();
     GL30Fx::glBindFramebuffer(36160, fbo);
@@ -96,8 +74,6 @@ impl RenderTarget {
         return RenderTarget::new_msaa(width, height, 0);
     }
 
-    // A render target that smooths the edges of what is drawn into it: `samples` per pixel (2, 4 or 8; 0 or 1 for none). Falls back to no smoothing, with a
-    // message, if the graphics card will not make one.
     static fn new_msaa(width: Int, height: Int, samples: Int) -> RenderTarget {
         let color = postfx_texture(width, height, 32856, 6408, 5121, 9729);
         let depth = postfx_texture(width, height, 33190, 6402, 5126, 9728);
@@ -137,7 +113,6 @@ impl RenderTarget {
         return target;
     }
 
-    // Gives the graphics card's memory back (call before dropping a target, as when the window changes size).
     fn free(&self) {
         GL30Fx::glDeleteFramebuffers(self.fbo);
         GL11Fx::glDeleteTextures(self.color);
@@ -149,7 +124,6 @@ impl RenderTarget {
         }
     }
 
-    // From now on drawing goes into this picture, cleared to (r, g, b) first.
     fn begin(&self, r: Float, g: Float, b: Float) {
         if self.samples > 1 { GL30Fx::glBindFramebuffer(36160, self.ms_fbo); } else { GL30Fx::glBindFramebuffer(36160, self.fbo); }
         GL11::glViewport(0, 0, self.width, self.height);
@@ -157,10 +131,9 @@ impl RenderTarget {
         GL11::glClear(GL11::GL_COLOR_BUFFER_BIT | GL11::GL_DEPTH_BUFFER_BIT);
     }
 
-    // Drawing goes to the window again (`window_width` by `window_height` pixels).
     fn end(&self, window_width: Int, window_height: Int) {
         if self.samples > 1 {
-            // resolve the multisampled picture (colour smoothed, depth from one sample) into the pictures the effects read
+            
             GL30Fx::glBindFramebuffer(36008, self.ms_fbo);
             GL30Fx::glBindFramebuffer(36009, self.fbo);
             GL30Fx::glBlitFramebuffer(0, 0, self.width, self.height, 0, 0, self.width, self.height, 16384, 9728);
@@ -170,14 +143,11 @@ impl RenderTarget {
         GL11::glViewport(0, 0, window_width, window_height);
     }
 
-    // The picture as a texture (to draw with a `SpriteBatch`, say: a mirror, a minimap, a screen in the world). It is upside down next to a loaded image:
-    // v runs up.
     fn texture(&self) -> Texture {
         return Texture { id: self.color, width: self.width, height: self.height };
     }
 }
 
-// The composite pass's GLSL, as functions so `PostFx::watch` can write it out as files to edit.
 fn postfx_composite_vertex() -> String {
     return "#version 330 core\nout vec2 vUV;\nvoid main() \{\n    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n    vUV = p;\n    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n\}\n";
 }
@@ -188,53 +158,51 @@ fn postfx_composite_fragment() -> String {
 
 pub struct PostFx {
     shader: Shader,
-    // the composite pass read from files (see `watch`)
+    
     watched: WatchedShader,
     watching: Bool,
     vao: Int,
-    // the camera's near and far planes, as given to `Mat4::perspective` (fog and outlines measure real distance with them)
+    
     near: Float,
     far: Float,
-    // fog: how fast things fade into the fog colour with distance (0 off; 0.02 is a light haze, 0.1 thick), starting `fog_start` units from the camera
+    
     fog_density: Float,
     fog_start: Float,
     fog_r: Float,
     fog_g: Float,
     fog_b: Float,
-    // ink outlines where the depth jumps (the edges of things against what is behind them): strength 0 (off) to 1, a colour, and a width in pixels
+    
     outline: Float,
     outline_width: Float,
     outline_r: Float,
     outline_g: Float,
     outline_b: Float,
-    // darkening towards the corners (0 off, 1 strong)
+    
     vignette: Float,
-    // 0 grey, 1 as drawn, more is more vivid
+    
     saturation: Float,
-    // 1 as drawn, more is punchier, less is flatter
+    
     contrast: Float,
-    // multiplies every colour: (1, 1, 1) leaves them alone, (1.05, 1, 0.92) warms the picture
+    
     tint_r: Float,
     tint_g: Float,
     tint_b: Float,
-    // film grain / paper tooth (0 off, 0.05 gentle), moving with `time`
+    
     grain: Float,
     time: Float,
-    // big square pixels this many screen pixels wide (1 off)
+    
     pixel_size: Float,
-    // ambient occlusion: creases and corners (where two surfaces meet, under things) are darkened. `ssao` is the strength (0 off, 1 normal, 2 strong) and `ssao_radius`
-    // how far from a point (in world units) things can shade it. Works from the depth picture alone, so everything in the scene gets it.
+
     ssao: Float,
     ssao_radius: Float,
-    // bloom: bright parts of the picture glow into their surroundings. `bloom` is the strength (0 off, 0.5 gentle), `bloom_threshold` how bright (0 to 1, the
-    // brightest colour channel) something has to be to glow, and `bloom_spread` how wide the glow is (1 normal, 2 wide)
+
     bloom: Float,
     bloom_threshold: Float,
     bloom_spread: Float,
-    // the camera's projection scale (`Mat4::perspective` entries 0,0 and 1,1: the engine sets them), which ambient occlusion needs to place pixels in space
+    
     proj_x: Float,
     proj_y: Float,
-    // the extra passes' own shaders and pictures, made when first needed
+    
     ready: Bool,
     ao_shader: Shader,
     ao_blur_shader: Shader,
@@ -274,10 +242,6 @@ impl PostFx {
         };
     }
 
-    // Compiles the extra passes' shaders (once) and makes their pictures to fit `target` (again when its size changes).
-    // Reads the composite pass (fog, outlines, grading, grain, ...) from `dir/postfx.vert` and `dir/postfx.frag` and builds it again whenever either is saved, so
-    // the look can be tuned with the game running. The files are written from the built-in shader when they are not there yet. A change that does not compile
-    // is reported in `watched.error` and the last good shader keeps drawing.
     fn watch(&mut self, dir: String) {
         let vp = dir + "/postfx.vert";
         let fp = dir + "/postfx.frag";
@@ -289,7 +253,6 @@ impl PostFx {
         if self.watching { self.take_watched(); }
     }
 
-    // Uses the watched program as the composite pass and tells it which texture is on which unit.
     fn take_watched(&mut self) {
         self.shader = Shader { program: self.watched.program() };
         self.shader.use_program();
@@ -324,7 +287,7 @@ impl PostFx {
             self.bloom_h = target.height / 4;
             if self.bloom_w < 1 { self.bloom_w = 1; }
             if self.bloom_h < 1 { self.bloom_h = 1; }
-            // ambient occlusion: one grey channel at the picture's size; bloom: half-float colour at a quarter of each side (the blur then reaches far for little work)
+            
             self.ao_tex = postfx_texture(self.buf_w, self.buf_h, 33321, 6403, 5121, 9729);
             self.ao2_tex = postfx_texture(self.buf_w, self.buf_h, 33321, 6403, 5121, 9729);
             self.bloom_tex = postfx_texture(self.bloom_w, self.bloom_h, 34842, 6408, 5126, 9729);
@@ -336,7 +299,6 @@ impl PostFx {
         }
     }
 
-    // Draws the full-screen triangle into `fbo` (`w` by `h` pixels) with `shader`.
     fn pass(&self, fbo: Int, w: Int, h: Int) {
         GL30Fx::glBindFramebuffer(36160, fbo);
         GL11::glViewport(0, 0, w, h);
@@ -349,7 +311,6 @@ impl PostFx {
         GL11::glBindTexture(GL11::GL_TEXTURE_2D, texture);
     }
 
-    // The ambient occlusion picture: made from the depth, then smoothed without blurring across edges.
     fn run_ao(&self, target: &RenderTarget) {
         self.ao_shader.use_program();
         self.ao_shader.set_int("uDepth", 0);
@@ -372,7 +333,6 @@ impl PostFx {
         self.pass(self.ao2_fbo, self.buf_w, self.buf_h);
     }
 
-    // The bloom picture: the bright parts at a quarter size, blurred along x then y.
     fn run_bloom(&self, target: &RenderTarget) {
         self.bright_shader.use_program();
         self.bright_shader.set_int("uColor", 0);
@@ -396,7 +356,6 @@ impl PostFx {
         }
     }
 
-    // Draws `target`'s picture over the whole window (or whatever is being drawn into) through the effects.
     fn draw(&mut self, target: &RenderTarget) {
         if self.watching && self.watched.poll() { self.take_watched(); }
         GL11::glDisable(GL11::GL_DEPTH_TEST);
@@ -406,7 +365,7 @@ impl PostFx {
             self.prepare(target);
             if want_ao { self.run_ao(target); }
             if want_bloom { self.run_bloom(target); }
-            // back to the window
+            
             GL30Fx::glBindFramebuffer(36160, 0);
             GL11::glViewport(0, 0, target.width, target.height);
         }
@@ -443,17 +402,6 @@ impl PostFx {
     }
 }
 
-// ---- the sun's shadow ----
-//
-// A `ShadowMap` is a picture of the scene seen from the sun, kept as depth only; a lit shader (`lit_shader()`, `lit_ao_shader()`) then darkens whatever is behind
-// something as seen from the sun. For programs that draw with their own loop (the `Engine` has the same built in: `enable_shadows`).
-//
-//     let shadow = ShadowMap::new(2048, 36.0f, 0.55f);            // once: a 2048 by 2048 picture covering 36 units to each side, shadows 55% dark
-//     ...each frame, before the scene is drawn (and before any scissor or viewport of the view is set):
-//     shadow.begin(&light_dir, focus_x, focus_y, focus_z);         // the sun's direction, the middle of what is covered (the player, the camera's target)
-//     ... draw everything that casts a shadow with `shadow.depth` as the shader (set `uMVP` as `shadow.light_vp` times the model, and `uModel`) ...
-//     shadow.end();                                               // back to the window; set the viewport again
-//     shadow.apply(&lit, true);                                   // for every lit shader the scene is drawn with (false: no shadow from it)
 pub struct ShadowMap {
     tex: Int,
     fbo: Int,
@@ -478,12 +426,10 @@ impl ShadowMap {
         return ShadowMap { tex: tex, fbo: fbo, size: size, range: range, strength: strength, light_vp: Mat4::identity(), depth: depth_shader };
     }
 
-    // Starts the shadow pass for light travelling along `light_dir`, covering `range` units round (x, y, z): until `end`, drawing goes into the depth picture
-    // (with `depth` in use; the model matrix is yours to set with `uMVP` and `uModel`).
     fn begin(&mut self, light_dir: &Vec3, x: Float, y: Float, z: Float) {
         let d = light_dir.normalize();
         let range = self.range;
-        // the focus moves in whole units, so shadows do not swim as it slides
+        
         let fx = ((x + 0.5f) as Int) as Float;
         let fy = ((y + 0.5f) as Int) as Float;
         let fz = ((z + 0.5f) as Int) as Float;
@@ -510,7 +456,6 @@ impl ShadowMap {
         GL30Fx::glBindFramebuffer(36160, 0);
     }
 
-    // Gives `shader` the shadow picture (`on`) or no shadow at all (not `on`).
     fn apply(&self, shader: &Shader, on: Bool) {
         shader.use_program();
         if on {
@@ -526,13 +471,6 @@ impl ShadowMap {
     }
 }
 
-// ---- a sky ----
-//
-// `Sky::draw` fills the picture with a sky as seen by the camera: a gradient from the horizon colour up to the top colour, a sun where the light comes from, a few
-// clouds that drift, and the ground colour below the horizon. Draw it first, before the scene (it needs no depth and leaves none).
-//
-//     let sky = Sky::new();
-//     sky.draw(&cam.right(), &cam.up_vec(), &cam.forward(), tan_half_fov * aspect, tan_half_fov, &toward_sun, &top, &horizon, &ground, seconds);
 pub struct Sky {
     shader: Shader,
     quad: Mesh,

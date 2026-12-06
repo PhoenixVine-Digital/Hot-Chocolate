@@ -1,5 +1,5 @@
-// `world.despawn(id)`, `world.alive(id)` and the `Entity` system parameter: a system can learn which entity it is running for and remove it (or add / remove a component) from inside.
-// Changes are queued: a despawn happens at the start of the next `world.run_all()`, so the systems of one call never see an entity vanish half way through.
+
+
 use ecs;
 
 component Health { hp: Int }
@@ -11,12 +11,11 @@ system Hit {
     }
 }
 
-// runs once per entity that has a Health; `e` says which one
 @after(Hit)
 system Reaper {
     fn run(e: Entity, h: &Health) {
         if h.hp <= 0 {
-            let world = World::new();   // the one world: it holds nothing, so any `World` reaches it
+            let world = World::new();   
             world.despawn(e.id);
         }
     }
@@ -27,13 +26,13 @@ fn main() {
     let a = world.spawn(Health { hp: 3 }, Tag { n: 1 });
     let b = world.spawn(Health { hp: 8 });
     let c = world.spawn(Health { hp: 12 }, Tag { n: 3 });
-    print(world.alive(a) && world.alive(b) && world.alive(c));    // true
+    print(world.alive(a) && world.alive(b) && world.alive(c));    
 
-    world.run_all();                       // hp: -2, 3, 7 -- `a` is queued for removal by the Reaper
-    print(world.alive(a));                 // true: still there until the next run_all
-    world.run_all();                       // `a` goes first; hp: b 3 -> -2, c 7 -> 2 (b is queued now)
-    print(!world.alive(a));                // true
-    print(world.alive(b) && world.alive(c));   // true
+    world.run_all();                       
+    print(world.alive(a));                 
+    world.run_all();                       
+    print(!world.alive(a));                
+    print(world.alive(b) && world.alive(c));   
 
     let ha: Option<Health> = world.get(a);
     match ha {
@@ -46,12 +45,12 @@ fn main() {
         None => { print("b is gone"); }
     }
 
-    world.run_all();                       // b goes; c 2 -> -3 (queued)
-    world.run_all();                       // c goes
-    world.despawn(c);                      // from ordinary code too; despawning twice, or an entity already gone, is harmless
+    world.run_all();                       
+    world.run_all();                       
+    world.despawn(c);                      
     world.despawn(c);
     world.run_all();
-    print(!world.alive(b) && !world.alive(c));    // true
-    print(world.alive(999) || world.alive(-1));   // false: an id that never existed
+    print(!world.alive(b) && !world.alive(c));    
+    print(world.alive(999) || world.alive(-1));   
     world.shutdown();
 }

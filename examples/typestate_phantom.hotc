@@ -1,6 +1,5 @@
-// Typestate with a phantom type parameter: `Texture<State>` never holds a `State` value, the parameter only decides which `impl` applies.
-// `impl Texture<Loading>` is for that one instantiation, so `draw` exists on `Texture<Ready>` only (calling it on a `Texture<Loading>` is
-// "no such method"), and `poll(own self)` consumes the loading texture and hands back the ready one.
+
+
 struct Loading { }
 struct Ready { }
 
@@ -28,7 +27,5 @@ fn main() {
     print(t.describe());
     let r = t.poll();
     print(r.draw());
-    // print(t.draw());       // no such method 'draw' on Texture$Loading
-    // print(r.describe());   // no such method 'describe' on Texture$Ready
-    // print(t.describe());   // use of moved value 't'
+
 }

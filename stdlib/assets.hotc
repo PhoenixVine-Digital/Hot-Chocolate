@@ -1,34 +1,14 @@
-// Assets -- models, textures and sounds loaded in the background. `use assets;`
-//
-// Loading a big model, a picture or a sound takes time (reading, decoding, building meshes), and a game that does it in the middle of its frame loop stops for that
-// long. `Assets` does the slow part on worker threads and only the quick part (making things on the graphics card, adding a sound to the mixer) on the game's thread,
-// a couple a frame:
-//
-//     var assets = Assets::new(3, mixer.rate);                       // three worker threads (0: read in the call, made at the next `update`); the mixer's rate
-//     let tree = assets.load_model("assets/models/tree.glb");        // a handle, at once; the model is read in the background
-//     let ping = assets.load_sound("assets/ping.wav");
-//     ...each frame, before drawing:
-//     assets.update(&mut mixer, 2);                                  // collects what the workers finished (at most 2 things made on the graphics card)
-//     if assets.is_ready(tree) { eng.draw_model(&assets.model(tree), x, y, z, 2.0f, 0.0f, 1.0f, 1.0f, 1.0f); }
-//     if assets.is_ready(ping) { mixer.play(assets.sound(ping), 0.8f, 0.0f); }
-//     ...when done:
-//     assets.shutdown();
-//
-// A handle that is not ready gives an empty model (draws nothing), the sound number -1 and a texture with id 0, so a game can ask for things early and use them
-// when they arrive. `wait_all` blocks until everything asked for has arrived (a loading screen between levels, tests). A file that is missing is reported and its
-// handle `failed`. The engine shell has one (`eng.assets`) that it keeps up to date every frame.
+
 
 extern class JFileAssets = "java.io.File" {
     fn new(path: String) -> Self;
     fn lastModified(&self) -> Long;
 }
 
-// Anything a worker throws: a file that is half written, or not a model at all.
 extern class JExceptionAssets = "java.lang.Exception" {
     fn getMessage(&self) -> String;
 }
 
-// A text file as a worker read it.
 @sendable pub struct AssetText {
     text: String,
     ok: Bool,
@@ -43,10 +23,10 @@ extern class JExceptionAssets = "java.lang.Exception" {
 pub struct Assets {
     pool: PhoenixPool,
     threads: Int,
-    // the jobs in flight: what each is, which handle it is for
+    
     tasks: Vec<PhoenixTask>,
     job_handle: Vec<Int>,
-    // for each handle: what it is (1 model, 2 texture, 3 sound, 4 text file), 0 still loading / 1 ready / 2 failed, and its place in the list of its kind
+    
     kind: Vec<Int>,
     state: Vec<Int>,
     slot: Vec<Int>,
@@ -55,14 +35,12 @@ pub struct Assets {
     textures: Vec<Texture>,
     sounds: Vec<Int>,
     texts: Vec<String>,
-    // the frame rate sounds are decoded to (the mixer's)
+    
     rate: Int,
-    // with no workers a job is done inside the request, and its result waits here for the next `update` to make
+    
     done_results: Vec<PhoenixObject>,
     done_handles: Vec<Int>,
-    // watching the files for changes (`set_watch`): for each handle the file's modification time as it was loaded, the new time seen on the last look (a change is
-    // only acted on when it is the same on two looks in a row: a file still being written is waited for), whether a new copy is being read, how many times it has been
-    // made, how many of those a game has been told about (`reloaded`) and whether a stereo sound was asked for
+
     watching: Bool,
     look_clock: Int,
     stamps: Vec<Long>,
@@ -77,7 +55,7 @@ fn assets_job(job: AssetJob) -> PhoenixObject {
     if job.kind == 1 { return model_parse(job.path) as PhoenixObject; }
     if job.kind == 2 { return image_pixels_file(job.path) as PhoenixObject; }
     if job.kind == 4 { return asset_text_read(job.path) as PhoenixObject; }
-    // a negative rate asks for both sides of a stereo file
+    
     if job.rate < 0 { return audio_decode_stereo(job.path, 0 - job.rate) as PhoenixObject; }
     return audio_decode(job.path, job.rate) as PhoenixObject;
 }
@@ -90,8 +68,7 @@ fn asset_text_read(path: String) -> AssetText {
 }
 
 impl Assets {
-    // `threads` workers (0 for none: a job is read inside the call that asks for it and made at the next `update`), and the mixer's frame rate (`mixer.rate`),
-    // which sounds are decoded to.
+
     static fn new(threads: Int, rate: Int) -> Assets {
         var n = threads;
         if n < 1 { n = 1; }
@@ -105,7 +82,6 @@ impl Assets {
         };
     }
 
-    // A new handle of a kind; its slot in the list of that kind is made with an empty value.
     fn new_handle(&mut self, kind: Int, path: String) -> Int {
         var at = 0;
         if kind == 1 { self.models.push(model_empty()); at = self.models.length() - 1; }
@@ -140,7 +116,7 @@ impl Assets {
         if stereo { job_rate = 0 - self.rate; self.stereo.set(h, true); }
         let job = AssetJob { kind: kind, path: path, rate: job_rate };
         if self.threads <= 0 {
-            // no workers: read it now, make it at the next `update`
+            
             let done = assets_job(job);
             self.done_results.push(done);
             self.done_handles.push(h);
@@ -152,33 +128,26 @@ impl Assets {
         return h;
     }
 
-    // Starts reading a model (`.glb`, `.gltf`, `.obj`, `.bbmodel`) in the background; the handle is ready when it has arrived.
     fn load_model(&mut self, path: String) -> Int {
         return self.request(1, path);
     }
 
-    // Starts decoding a picture file in the background.
     fn load_texture(&mut self, path: String) -> Int {
         return self.request(2, path);
     }
 
-    // Starts decoding a WAV file in the background keeping its two sides (music), at the mixer's rate.
     fn load_music(&mut self, path: String) -> Int {
         return self.request_as(3, path, true);
     }
 
-    // Starts reading a text file (JSON, a data table, a script) in the background. With `set_watch` it is read again when the file changes: `reloaded(h)` says so, `text(h)`
-    // gives the new text. For a game's data files, changed while it runs.
     fn load_text(&mut self, path: String) -> Int {
         return self.request(4, path);
     }
 
-    // Starts decoding a WAV file in the background (at the mixer's rate).
     fn load_sound(&mut self, path: String) -> Int {
         return self.request(3, path);
     }
 
-    // Does the part of a finished job that needs this thread: the graphics card for models and textures, the mixer for sounds.
     fn finish(&mut self, h: Int, result: PhoenixObject, mixer: &mut Mixer) {
         let kind = self.kind.get(h);
         let at = self.slot.get(h);
@@ -192,7 +161,7 @@ impl Assets {
         } else if kind == 4 {
             let t = result as AssetText;
             if !t.ok {
-                // (a file that cannot be read now: a first load fails, a reload keeps what there was)
+                
                 print("assets: could not read {self.paths.get(h)}: {t.text}");
                 self.reloading.set(h, false);
                 if self.versions.get(h) == 0 { self.state.set(h, 2); }
@@ -206,11 +175,10 @@ impl Assets {
         self.state.set(h, 1);
         self.reloading.set(h, false);
         self.versions.set(h, self.versions.get(h) + 1);
-        // the first making is not news
+        
         if self.versions.get(h) == 1 { self.seen.set(h, 1); }
     }
 
-    // Starts reading the file of handle `h` again, in the background; what the handle gives stays what it was until the new copy has been made.
     fn reload(&mut self, h: Int) {
         if h < 0 || h >= self.kind.length() || self.state.get(h) != 1 || self.reloading.get(h) { return; }
         var job_rate = self.rate;
@@ -228,13 +196,10 @@ impl Assets {
         }
     }
 
-    // Looks at the files of everything loaded (on or off): when a file has changed (and stopped changing) the handle is read again, and `reloaded` says so once the
-    // new copy is ready. For editing models, pictures and sounds while a game runs. (`ENGINE_WATCH=1` and the console's `watch on` turn it on in the engine.)
     fn set_watch(&mut self, on: Bool) {
         self.watching = on;
     }
 
-    // True once after the handle's file was read again (see `set_watch`): fetch the model, picture or sound number again.
     fn reloaded(&mut self, h: Int) -> Bool {
         if h < 0 || h >= self.versions.length() { return false; }
         if self.versions.get(h) > self.seen.get(h) {
@@ -244,7 +209,6 @@ impl Assets {
         return false;
     }
 
-    // One look at the files (called every few frames by `update`).
     fn look_for_changes(&mut self) {
         var h = 0;
         while h < self.kind.length() {
@@ -264,8 +228,6 @@ impl Assets {
         }
     }
 
-    // Collects the jobs the workers have finished and makes them: at most `max_finish` this call (each can take a few milliseconds on the graphics card, so a
-    // frame is not stalled by a rush). Returns how many were made.
     fn update(&mut self, mixer: &mut Mixer, max_finish: Int) -> Int {
         var made = 0;
         if self.watching {
@@ -291,7 +253,7 @@ impl Assets {
                     let result = task.join();
                     self.finish(h, result, mixer);
                 } catch (ex: JExceptionAssets) {
-                    // the file could not be read (or not as what it is called): a first load fails, a reload keeps what there was
+                    
                     print("assets: could not read {self.paths.get(h)}: {ex.getMessage()}");
                     self.reloading.set(h, false);
                     if self.versions.get(h) == 0 { self.state.set(h, 2); }
@@ -304,7 +266,6 @@ impl Assets {
         return made;
     }
 
-    // Waits until everything asked for has arrived, and makes it all.
     fn wait_all(&mut self, mixer: &mut Mixer) {
         while self.done_results.length() > 0 {
             let result = self.done_results.get(0);
@@ -323,7 +284,6 @@ impl Assets {
         }
     }
 
-    // How many jobs are still on their way.
     fn pending(&self) -> Int {
         return self.tasks.length() + self.done_results.length();
     }
@@ -332,36 +292,30 @@ impl Assets {
         return h >= 0 && h < self.state.length() && self.state.get(h) == 1;
     }
 
-    // Whether the file could not be loaded.
     fn failed(&self, h: Int) -> Bool {
         return h >= 0 && h < self.state.length() && self.state.get(h) == 2;
     }
 
-    // The model for a handle (an empty one, that draws nothing, until it is ready).
     fn model(&self, h: Int) -> Model {
         if h < 0 || h >= self.kind.length() || self.kind.get(h) != 1 { return model_empty(); }
         return self.models.get(self.slot.get(h));
     }
 
-    // The texture for a handle (id 0 until it is ready).
     fn texture(&self, h: Int) -> Texture {
         if h < 0 || h >= self.kind.length() || self.kind.get(h) != 2 { return Texture { id: 0, width: 0, height: 0 }; }
         return self.textures.get(self.slot.get(h));
     }
 
-    // The text of a text file handle ("" until it is ready).
     fn text(&self, h: Int) -> String {
         if h < 0 || h >= self.kind.length() || self.kind.get(h) != 4 { return ""; }
         return self.texts.get(self.slot.get(h));
     }
 
-    // The number to play a sound with on the mixer (-1 until it is ready).
     fn sound(&self, h: Int) -> Int {
         if h < 0 || h >= self.kind.length() || self.kind.get(h) != 3 { return 0 - 1; }
         return self.sounds.get(self.slot.get(h));
     }
 
-    // Stops the workers (after the jobs in flight finish).
     fn shutdown(&mut self) {
         self.pool.shutdown();
         self.threads = 0;

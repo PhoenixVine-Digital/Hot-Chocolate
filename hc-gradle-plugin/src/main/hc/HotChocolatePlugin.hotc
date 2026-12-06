@@ -7,13 +7,6 @@ use registry;
 use io;
 use strings;
 
-// The Hot Chocolate Gradle plugin, written in Hot Chocolate. `plugins { id("hc") }` adds the `hotChocolate { }` block to a project; the sources it lists are
-// compiled by the Hot Chocolate compiler (`SelfhostCLI`, run as a `JavaExec` task per source), and the classes land where the Java plugin picks them up.
-//
-// Gradle's API is bound with `extern` below, only as far as this plugin uses it. Gradle's `Action` and `Spec` are Java interfaces with one method, so a lambda stands in
-// wherever Kotlin wrote `{ t -> ... }`. A Java varargs method (`dependsOn(Object...)`) is an array parameter here.
-
-// ---- Java ----
 extern class GObject = "java.lang.Object" {}
 extern class GClass = "java.lang.Class" {
     static fn forName(name: String) -> GClass;
@@ -76,7 +69,6 @@ extern class GradleException = "org.gradle.api.GradleException" {
     fn new(message: String) -> Self;
 }
 
-// ---- Gradle ----
 extern interface GPlugin = "org.gradle.api.Plugin" {
     fn apply(&self, target: GObject);
 }
@@ -209,11 +201,6 @@ extern class GProject = "org.gradle.api.Project" interface {
     fn copy(&self, action: &dyn GAction) -> GWorkResult;
 }
 
-// ---- the `hotChocolate { }` block ----
-
-// What the block holds. Its fields are named differently from its Gradle properties (`getCompilerHome`/`setCompilerHome`...): a public field with the property's own
-// name would be the one a Kotlin build script picked. A property that is not set is null. `sourceDirs(...)` is a Java varargs method (the
-// SafeVarargs annotation marks it), so `sourceDirs(a, b, c)` works from a build script.
 pub struct HotChocolateExtension {
     homeDir: JFile?,
     versionText: String?,
@@ -234,17 +221,16 @@ impl HotChocolateExtension {
     fn setOutputDir(&mut self, dir: JFile) { self.outputPath = dir.getPath(); }
     fn getDriverPackage(&self) -> String? { return self.packageName; }
     fn setDriverPackage(&mut self, name: String) { self.packageName = name; }
-    // `side = "server"` / `"client"`: build one side of a networked game (`--side`): the other side's `@server` / `@client` code is left out.
+    
     fn getSide(&self) -> String? { return self.sideName; }
     fn setSide(&mut self, name: String) { self.sideName = name; }
     fn getLoaderEntry(&self) -> Bool { return self.loader; }
     fn setLoaderEntry(&mut self, on: Bool) { self.loader = on; }
 
-    // `source(file("hc/foo.hc"))`: one compile of one file; later sources compile after earlier ones.
     fn source(&mut self, path: GObject) { self.sources.push(path); }
-    // `sourceDir(file("src/main/hc"))`: one compile of every file under the folder.
+    
     fn sourceDir(&mut self, path: GObject) { self.dirs.push(path); }
-    // `sourceDirs(file("src/main/hc"), file("../hotc-mc"))`: several folders merged into one compile with one shared namespace.
+    
     @"java.lang.SafeVarargs"
     fn sourceDirs(&mut self, paths: [GObject]) {
         var g = Vec<GObject> { data: [], len: 0 };
@@ -254,9 +240,6 @@ impl HotChocolateExtension {
     }
 }
 
-// ---- helpers ----
-
-// A property that is not set is null; this is its text, or "" for none.
 fn text_or_empty(s: String?) -> String {
     if s != null { return s; }
     return "";
@@ -280,8 +263,6 @@ fn slashes(path: String) -> String {
     return str_replace(path, "\\", "/");
 }
 
-// `SelfhostCLI` finds the standard library as `stdlib/<topic>.hotc` next to its working folder, but the compiler's jar carries those files inside it: copy every `stdlib/*`
-// entry of the jars on the compiler's classpath out beside the compile's working folder (the output folder).
 fn extract_stdlib(classpath: &GFileCollection, dest: String) {
     let files = classpath.getFiles().toArray();
     var i = 0;
@@ -311,7 +292,6 @@ fn extract_stdlib(classpath: &GFileCollection, dest: String) {
     }
 }
 
-// The compiler is `SelfhostCLI`; with a driver package set it is told so first (a leading flag, before the path).
 fn compile_args(pkg: String, side: String, path: String) -> JArrayList {
     let args = JArrayList::new();
     if side.length() > 0 {
@@ -326,7 +306,6 @@ fn compile_args(pkg: String, side: String, path: String) -> JArrayList {
     return args;
 }
 
-// The compiler's classpath: the jars of a local install (`compilerHome`), or the published compiler resolved as a dependency with its own dependencies.
 fn compiler_classpath(project: &GProject, ext: &HotChocolateExtension) -> GFileCollection {
     let home = ext.homeDir;
     if home != null {
@@ -344,7 +323,6 @@ fn compiler_classpath(project: &GProject, ext: &HotChocolateExtension) -> GFileC
     return project.getConfigurations().detachedConfiguration([dependency]) as GFileCollection;
 }
 
-// Registers one compile task of the three kinds: 0 = one file, 1 = one folder, 2 = several folders merged.
 fn register_compile(project: &GProject, ext: &HotChocolateExtension, kind: Int, taskName: String, previous: String, compilerClasspath: &GFileCollection, runIt: Bool, paths: &Vec<JFile>, staging: String) {
     let registered = project.getTasks().register(taskName, GClass::forName("org.gradle.api.tasks.JavaExec"), |target| {
         let t = target as GJavaExec;
@@ -388,7 +366,6 @@ fn register_compile(project: &GProject, ext: &HotChocolateExtension, kind: Int, 
     });
 }
 
-// What `afterEvaluate` does once the build script has filled in the block.
 fn configure_project(project: &GProject, ext: &HotChocolateExtension) {
     if ext.sources.length() == 0 && ext.dirs.length() == 0 && ext.groups.length() == 0 { return; }
     let haveHome = ext.homeDir != null;
@@ -397,7 +374,7 @@ fn configure_project(project: &GProject, ext: &HotChocolateExtension) {
         throw GradleException::new("hotChocolate \{ \} needs either 'version = \"v0.1.5\"' (resolves the published compiler from JitPack -- see HotChocolate's ARCHITECTURE.md, 'Published on JitPack') or 'compilerHome = file(...)' (a local ./gradlew installDist checkout, for working on the compiler itself)");
     }
     let compilerClasspath = compiler_classpath(project, ext);
-    // Only with `compilerHome`: skip quietly when that checkout has not been built yet.
+    
     var runIt = true;
     let homeToCheck = ext.homeDir;
     if homeToCheck != null { runIt = homeToCheck.isDirectory(); }
@@ -442,7 +419,6 @@ fn configure_project(project: &GProject, ext: &HotChocolateExtension) {
     }
     let lastCompileTask = previous;
 
-    // With the Java plugin: compile Java after the Hot Chocolate compile, put the compiled classes on its compile classpath and in the resources.
     project.getPlugins().withId("java", |plugin| {
         let afterLast = project.getTasks().named("compileJava", |task| {
             let t = task as GTask;
@@ -450,7 +426,7 @@ fn configure_project(project: &GProject, ext: &HotChocolateExtension) {
         });
         let javaExt = project.getExtensions().getByType(GClass::forName("org.gradle.api.plugins.JavaPluginExtension")) as GJavaPluginExtension;
         let mainSourceSet = javaExt.getSourceSets().getByName("main") as GSourceSet;
-        // `--classpath` makes the compiler check a hand-written `extern` against the real class: the Java compile classpath as it is before the output folder is added to it.
+        
         let realCompileClasspath = mainSourceSet.getCompileClasspath();
         var n = 0;
         while n < taskNames.length() {
@@ -486,9 +462,6 @@ fn configure_project(project: &GProject, ext: &HotChocolateExtension) {
     });
 }
 
-// ---- Minecraft mods that use the Hot Chocolate language provider ----
-
-// The class files the compile wrote in the driver package, sorted.
 fn driver_classes(ext: &HotChocolateExtension) -> Vec<String> {
     var names = Vec<String> { data: [], len: 0 };
     let dir = JFile::new(ext.outputPath + "/" + str_replace(text_or_empty(ext.packageName), ".", "/"));
@@ -503,7 +476,6 @@ fn driver_classes(ext: &HotChocolateExtension) -> Vec<String> {
     return names;
 }
 
-// The value of `key = "..."` on its own line in the toml, or "" when there is none.
 fn toml_value(text: String, key: String) -> String {
     let lines = str_split(text, "\n");
     var i = 0;
@@ -539,7 +511,7 @@ fn register_loader_tasks(project: &GProject, ext: &HotChocolateExtension, compil
         let d = t.dependsOn([compileTask as GObject]);
         let l = t.doLast(|task| {
             let classes = driver_classes(ext);
-            // the first of the class names, in sorted order, that starts with hcCompile
+            
             var best = "";
             var j = 0;
             while j < classes.length() {
@@ -591,8 +563,6 @@ fn register_loader_tasks(project: &GProject, ext: &HotChocolateExtension, compil
         let d = t.dependsOn([check as GObject]);
     });
 }
-
-// ---- the plugin ----
 
 pub struct HotChocolatePlugin {}
 impl GPlugin for HotChocolatePlugin {

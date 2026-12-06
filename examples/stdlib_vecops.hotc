@@ -1,5 +1,5 @@
-// `use vecops;` -- filter/map/any/all/sort with lambdas on Vec<Int> and Vec<String>, and `vec_sort` for any type
-// implementing `Ord`. Prints the same lines the comments show.
+
+
 use vecops;
 
 struct Item {
@@ -21,48 +21,48 @@ fn main() {
     xs.push(12);
 
     let big = vec_filter_ints(&xs, |x| x > 10);
-    print(vec_join_ints(&big, ","));                                    // 12,40,12
+    print(vec_join_ints(&big, ","));                                    
     let k = 100;
     let shifted = vec_map_ints(&xs, |x| x + k);
-    print(vec_join_ints(&shifted, ","));                                // 105,112,103,140,112
-    print(vec_any_ints(&xs, |x| x == 3));                               // true
-    print(vec_all_ints(&xs, |x| x > 3));                                // false
-    print(vec_find_index_ints(&xs, |x| x == 40));                       // 3
-    print(vec_find_index_ints(&xs, |x| x == 99));                       // -1
-    print(vec_sum_ints(&xs));                                           // 72
+    print(vec_join_ints(&shifted, ","));                                
+    print(vec_any_ints(&xs, |x| x == 3));                               
+    print(vec_all_ints(&xs, |x| x > 3));                                
+    print(vec_find_index_ints(&xs, |x| x == 40));                       
+    print(vec_find_index_ints(&xs, |x| x == 99));                       
+    print(vec_sum_ints(&xs));                                           
     let asc = vec_sort_ints(xs);
-    print(vec_join_ints(&asc, ","));                                    // 3,5,12,12,40
+    print(vec_join_ints(&asc, ","));                                    
     var ys = vec_of(2);
     ys.push(9);
     ys.push(4);
     let desc = vec_sort_ints_by(ys, |a, b| b - a);
-    print(vec_join_ints(&desc, ","));                                   // 9,4,2
+    print(vec_join_ints(&desc, ","));                                   
 
     var words = vec_of("pear");
     words.push("fig");
     words.push("apple");
     words.push("kiwi");
     let long_words = vec_filter_strings(&words, |w| w.length() > 3);
-    print("{long_words.length()} {long_words.get(0)} {long_words.get(1)} {long_words.get(2)}");   // 3 pear apple kiwi
+    print("{long_words.length()} {long_words.get(0)} {long_words.get(1)} {long_words.get(2)}");   
     let shouting = vec_map_strings(&words, |w| w.toUpperCase());
-    print("{shouting.get(0)} {shouting.get(3)}");                        // PEAR KIWI
-    print(vec_any_strings(&words, |w| w == "fig"));                     // true
-    print(vec_all_strings(&words, |w| w.length() > 3));                 // false
-    print(vec_find_index_strings(&words, |w| w == "apple"));            // 2
+    print("{shouting.get(0)} {shouting.get(3)}");                        
+    print(vec_any_strings(&words, |w| w == "fig"));                     
+    print(vec_all_strings(&words, |w| w.length() > 3));                 
+    print(vec_find_index_strings(&words, |w| w == "apple"));            
     let by_length = vec_sort_strings_by(words, |a, b| a.length() - b.length());
-    print("{by_length.get(0)} {by_length.get(1)} {by_length.get(2)} {by_length.get(3)}");          // fig pear kiwi apple
+    print("{by_length.get(0)} {by_length.get(1)} {by_length.get(2)} {by_length.get(3)}");          
     var names = vec_of("pear");
     names.push("Zebra");
     names.push("apple");
     let ordered = vec_sort_strings(names);
-    print("{ordered.get(0)} {ordered.get(1)} {ordered.get(2)}");        // Zebra apple pear
+    print("{ordered.get(0)} {ordered.get(1)} {ordered.get(2)}");        
 
     var items = vec_of(Item { name: "sword", price: 50 });
     items.push(Item { name: "apple", price: 2 });
     items.push(Item { name: "shield", price: 30 });
     items.push(Item { name: "pear", price: 2 });
     let cheapest_first = vec_sort(items);
-    print("{cheapest_first.get(0).name} {cheapest_first.get(1).name} {cheapest_first.get(2).name} {cheapest_first.get(3).name}");   // apple pear shield sword
+    print("{cheapest_first.get(0).name} {cheapest_first.get(1).name} {cheapest_first.get(2).name} {cheapest_first.get(3).name}");   
 
     var many = vec_of(0);
     var i = 1;
@@ -77,5 +77,5 @@ fn main() {
         if sorted_many.get(j - 1) > sorted_many.get(j) { ok = false; }
         j = j + 1;
     }
-    print("{sorted_many.length()} {ok}");                                // 20000 true
+    print("{sorted_many.length()} {ok}");                                
 }

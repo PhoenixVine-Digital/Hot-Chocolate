@@ -1,5 +1,5 @@
-// `@rpc` and `@replicated` over a real connection (`use net;`) on the loopback address: a client asks, the server changes its state and publishes it, the client reads it.
-// Every line should print true.
+
+
 use net;
 use result;
 use option;
@@ -55,7 +55,7 @@ fn main() {
                         hub.update(0.2f);
                         tries = tries + 1;
                     }
-                    // the client: an `@rpc` call becomes a message, which it sends
+                    
                     rpc_set_remote(true);
                     damage(30, "ann");
                     var out = rpc_take();
@@ -64,22 +64,20 @@ fn main() {
                         conn.send(out.get(i));
                         i = i + 1;
                     }
-                    print(HP == 100);                                            // true: nothing ran on the client
+                    print(HP == 100);                                            
 
-                    // the server: receives it and the body runs here
                     rpc_set_remote(false);
-                    print(rpc_dispatch(wait_hub(&mut hub, 0)));                  // true
-                    print(HP == 70);                                             // true
+                    print(rpc_dispatch(wait_hub(&mut hub, 0)));                  
+                    print(HP == 70);                                             
 
-                    // the server publishes the state, only when it changed
                     var replica = replica_new();
                     let world = World { hp: HP, last: "ann" };
                     let text = encode_World(&world);
                     if replica.changed("world", text) { hub.broadcast(text); }
                     let again = encode_World(&World { hp: HP, last: "ann" });
-                    print(!replica.changed("world", again));                     // true: nothing new to send
+                    print(!replica.changed("world", again));                     
                     let seen = decode_World(wait_conn(&mut conn, &mut hub));
-                    print(seen.hp == 70 && seen.last == "ann");                  // true: the client has the server's state
+                    print(seen.hp == 70 && seen.last == "ann");                  
                 }
             }
         }

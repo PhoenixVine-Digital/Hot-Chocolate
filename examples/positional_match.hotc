@@ -1,5 +1,5 @@
-// Real positional enum-pattern sugar -- `Goblin(hp)` binds by DECLARATION-ORDER position,
-// shorter than the equivalent `Goblin { hp: hp }`.
+
+
 enum Enemy {
     Goblin { hp: Int },
     Dragon { hp: Int, fire: Bool },

@@ -1,6 +1,5 @@
-// `hotstate` (reload the game's code and carry its live state over: a new class loader per rebuild, the old objects copied into the new classes by field name) checked with `use testing;`.
-// It compiles the two versions of a tiny game in `hotstate/v1` and `hotstate/v2` itself (needs to be run from this `examples` folder), then plays the "rebuild" by copying v2's classes
-// over the live folder. A good run prints the migration report and then "hotstate: N passed, 0 failed".
+
+
 use vec;
 use testing;
 use fs;
@@ -16,7 +15,6 @@ extern class ExSystem = "java.lang.System" {
     static fn getProperty(key: String) -> String;
 }
 
-// The running program's class path without the working folder (the compiler would pick up the classes this very run has just written there).
 fn compiler_class_path() -> String {
     let parts = ExSystem::getProperty("java.class.path").split(";");
     var out = "";
@@ -44,7 +42,6 @@ extern class ExBuilder = "java.lang.ProcessBuilder" {
     fn start(&self) -> ExProcess;
 }
 
-// Compiles `hotstate/<version>/game.hotc` into `hotstate_build/<version>` (the compiler writes every class it makes into its working folder).
 fn build_game(version: String) -> Bool {
     fs_create_dirs("hotstate_build/" + version);
     let java = ExSystem::getProperty("java.home") + "/bin/java";

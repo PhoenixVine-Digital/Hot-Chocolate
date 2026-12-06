@@ -1,5 +1,5 @@
-// `x |> f(a)` is `f(x, a)`: the pipeline operator turns nested calls into a left-to-right chain. Prints the same lines the
-// comments show.
+
+
 use vecops;
 use strings;
 
@@ -13,26 +13,25 @@ fn double(x: Int) -> Int { return x * 2; }
 fn show(x: Int) -> String { return "<" + JIntP::toString(x) + ">"; }
 
 fn main() {
-    print(5 |> double());                          // 10
-    print(5 |> add(3));                            // 8
-    print(5 |> double |> add(1));                  // 11   (a bare name is a call with one argument)
-    print(1 |> add(2) |> double() |> show());      // <6>
+    print(5 |> double());                          
+    print(5 |> add(3));                            
+    print(5 |> double |> add(1));                  
+    print(1 |> add(2) |> double() |> show());      
 
     var items = vec_of(Item { name: "sword", price: 50 });
     items.push(Item { name: "apple", price: 2 });
     items.push(Item { name: "shield", price: 30 });
     items.push(Item { name: "pear", price: 4 });
 
-    // each stage is an ordinary function whose FIRST parameter receives the value on the left
     let report = items
         |> vec_filter(|it| it.price < 40)
         |> vec_sort_by(|a, b| a.price - b.price)
         |> vec_map(|it| it.name)
         |> str_join(", ");
-    print(report);                                 // apple, pear, shield
+    print(report);                                 
 
     let nested = str_join(&vec_map(&vec_filter(&items, |it| it.price < 10), |it| it.name), "+");
-    print(nested);                                 // apple+pear
+    print(nested);                                 
 }
 
 extern class JIntP = "java.lang.Integer" {

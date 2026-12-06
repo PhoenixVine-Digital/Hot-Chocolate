@@ -1,11 +1,5 @@
-// A window that keeps a game's state alive while the game's code is edited -- `use hotstate;` with the engine.
-//
-//   1. From `examples/hotstate/sample`, make the folder and start the compiler watching:      mkdir build   then, in `build`:   hc --watch ../game.hotc
-//   2. In another terminal, from `examples/hotstate/sample`:                                  hc run host.hotc
-//   3. Click in the window to add orbs, then edit game.hotc (a new field on `Orb`, a different gravity, another colour) and save. The orbs keep falling.
-//
-// The game's classes are in their own folder (`build`), not on this program's class path: the engine and the window are the host's (shared with the game), the
-// game's own structs are reloaded and the state copied across. A save that does not compile is reported by the compiler and the last good code keeps running.
+
+
 use engine;
 use vec;
 use hotstate;

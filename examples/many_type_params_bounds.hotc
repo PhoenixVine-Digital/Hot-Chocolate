@@ -1,4 +1,4 @@
-// Bounds on type parameters beyond the second: `C: Named` is checked against the third argument. Prints what the comments show.
+
 use tuple;
 use vec;
 
@@ -22,10 +22,10 @@ fn label_of<A, B, C: Named>(a: A, b: B, c: &C) -> String {
 
 fn main() {
     let dog = Dog { n: "rex" };
-    print(label_of(1, "x", &dog));                          // rex
+    print(label_of(1, "x", &dog));                          
 
     let t = tuple3(1, "two", 3.5);
-    print("{t.item0} {t.item1} {t.item2}");                 // 1 two 3.5
+    print("{t.item0} {t.item1} {t.item2}");                 
     let q = tuple4(1, 2, 3, 4);
-    print(q.item0 + q.item3);                               // 5
+    print(q.item0 + q.item3);                               
 }

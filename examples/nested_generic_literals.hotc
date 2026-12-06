@@ -1,4 +1,4 @@
-// A struct literal with two type arguments where one is itself generic: `Tuple2<String, Vec<String>> { ... }`.
+
 use vec;
 use tuple;
 
@@ -12,7 +12,7 @@ fn split_pair<T>(a: T, b: T) -> Tuple2<Vec<T>, Vec<T>> {
 
 fn main() {
     let p = split_pair(3, 4);
-    print(p.item0.get(0) + p.item1.get(0));                                         // 7
+    print(p.item0.get(0) + p.item1.get(0));                                         
     let tagged = Tuple2<String, Vec<String>> { item0: "fruit", item1: vec_of("fig") };
-    print("{tagged.item0} {tagged.item1.get(0)}");                                  // fruit fig
+    print("{tagged.item0} {tagged.item1.get(0)}");                                  
 }

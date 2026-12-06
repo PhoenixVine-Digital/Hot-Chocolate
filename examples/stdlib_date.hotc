@@ -1,5 +1,5 @@
-// `Date` (calendar days: weekdays, adding days and months, differences, ISO weeks, reading and writing `yyyy-MM-dd`) checked with `use testing;`.
-// A good run prints one line: "date: N passed, 0 failed".
+
+
 use time;
 use testing;
 

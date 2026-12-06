@@ -1,17 +1,5 @@
 module hc.intellij.front;
 
-// --- Go-to-declaration (Ctrl+B / Ctrl+Click): what a name refers to, in Hot Chocolate ---
-//
-// Resolves a name in the editor's syntax tree to whatever declaration it names, dispatching on the shape of the composite node the name is a direct child of. It used to be
-// ~400 lines of Kotlin in `HCReferences.kt`; the reference classes the IDE needs (`HCReferenceContributor`, `HCReference`) and the folder/Gradle scope discovery stay there, and
-// ask this file by reflection (`HcRefs.kt`): one question, `ident_targets(host, file)`: for each name in `host` that resolves, the name and the name it resolves to.
-//
-// Deliberately conservative: an ambiguous or unresolvable name resolves to nothing (Ctrl+B does nothing) rather than to a guess: a wrong jump misleads, a missing one only
-// fails to help. Where a name has no type to look it up by, it resolves only when exactly one declaration in scope has that name.
-//
-// Every name here starts with `rf_`/`Rf` (see `PsiTree.hotc`, whose helpers this uses). A result that may be missing is a `Vec<TiElem>` of zero or one elements.
-
-// one resolved name: where it is written, and the name it resolves to
 struct RfPair { ident: TiElem, target: TiElem }
 
 fn rf_pair(ident: &TiElem, target: &TiElem) -> RfPair { return RfPair { ident: ident as TiElem, target: target as TiElem }; }
@@ -26,7 +14,6 @@ fn rf_one(ident: &TiElem, target: &Vec<TiElem>) -> Vec<RfPair> {
 
 fn rf_no_elems() -> Vec<TiElem> { return Vec<TiElem> { data: [], len: 0 }; }
 
-// the children of `host` that are a given token
 fn rf_kids_of(el: &TiElem, type: TiType) -> Vec<TiElem> {
     var out = rf_no_elems();
     let kids = ti_kids(el);
@@ -38,7 +25,6 @@ fn rf_kids_of(el: &TiElem, type: TiType) -> Vec<TiElem> {
     return out;
 }
 
-// the index of the first child of a given type, -1 when there is none
 fn rf_index_of(kids: &Vec<TiElem>, type: TiType) -> Int {
     var i = 0;
     while i < kids.length() {
@@ -48,13 +34,10 @@ fn rf_index_of(kids: &Vec<TiElem>, type: TiType) -> Int {
     return -1;
 }
 
-// ---- declarations by kind ----
-
 fn rf_is_type_decl(decl: &TiElem) -> Bool {
     return ti_is(decl, Et::STRUCT_DECL) || ti_is(decl, Et::ENUM_DECL) || ti_is(decl, Et::INTERFACE_DECL) || ti_is(decl, Et::EXTERN_CLASS_DECL);
 }
 
-// the name of the type (struct, enum, interface or extern class) called `name`, in the file or any file in scope
 fn rf_resolve_type_decl(name: String, file: &TiFile) -> Vec<TiElem> {
     let files = ti_files(file);
     var fi = 0;
@@ -71,7 +54,6 @@ fn rf_resolve_type_decl(name: String, file: &TiFile) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// the name of an enum variant: the first variant called `name` (any enum when `enum_name` is "")
 fn rf_first_variant(enum_name: String, name: String, file: &TiFile) -> Vec<TiElem> {
     let files = ti_files(file);
     var fi = 0;
@@ -95,7 +77,6 @@ fn rf_first_variant(enum_name: String, name: String, file: &TiFile) -> Vec<TiEle
     return rf_no_elems();
 }
 
-// the one variant called `name` across every enum in scope; nothing when there are none or several
 fn rf_unique_variant(name: String, file: &TiFile) -> Vec<TiElem> {
     var matches = rf_no_elems();
     let files = ti_files(file);
@@ -123,7 +104,6 @@ fn rf_unique_variant(name: String, file: &TiFile) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// a top-level function, `const fn`, `static` or `const` called `name`, or an enum variant called `name` (a bare name in a value position)
 fn rf_resolve_top_level_value(name: String, file: &TiFile) -> Vec<TiElem> {
     let files = ti_files(file);
     var fi = 0;
@@ -149,7 +129,6 @@ fn rf_resolve_top_level_value(name: String, file: &TiFile) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// the name of field `field` of struct `struct_name`
 fn rf_find_field_decl(struct_name: String, field: String, file: &TiFile) -> Vec<TiElem> {
     let files = ti_files(file);
     var fi = 0;
@@ -172,7 +151,6 @@ fn rf_find_field_decl(struct_name: String, field: String, file: &TiFile) -> Vec<
     return rf_no_elems();
 }
 
-// the one field called `field` across every struct in scope (a receiver whose type is not known); nothing when there are none or several
 fn rf_unique_field(field: String, file: &TiFile) -> Vec<TiElem> {
     var matches = rf_no_elems();
     let files = ti_files(file);
@@ -200,7 +178,6 @@ fn rf_unique_field(field: String, file: &TiFile) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// the name of method `method` in an `impl` of `struct_name` (the first one)
 fn rf_find_method_decl(struct_name: String, method: String, file: &TiFile) -> Vec<TiElem> {
     let files = ti_files(file);
     var fi = 0;
@@ -224,7 +201,6 @@ fn rf_find_method_decl(struct_name: String, method: String, file: &TiFile) -> Ve
     return rf_no_elems();
 }
 
-// the one method called `method` across every `impl` in scope; nothing when there are none or several
 fn rf_unique_method(method: String, file: &TiFile) -> Vec<TiElem> {
     var matches = rf_no_elems();
     let files = ti_files(file);
@@ -252,8 +228,6 @@ fn rf_unique_method(method: String, file: &TiFile) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// The top-level function a method call falls back to when the type has no such method: `Struct__method` (a generic method hoisted out of its `impl`), then `struct_method`
-// (`xs.map(f)` is `vec_map(xs, f)`). The function's name.
 fn rf_find_method_fallback_fn(struct_name: String, method: String, file: &TiFile) -> Vec<TiElem> {
     var candidates = ti_empty_strings();
     candidates.push(struct_name + "__" + method);
@@ -277,9 +251,6 @@ fn rf_find_method_fallback_fn(struct_name: String, method: String, file: &TiFile
     return rf_no_elems();
 }
 
-// ---- where a name is bound inside a function ----
-
-// the declaration whose parameters and locals a bare name can refer to: a fn, a `const fn`, an ECS `system`, an event `handle` or a `macro`
 fn rf_is_binding_scope(el: &TiElem) -> Bool {
     return ti_is(el, Et::FN_DECL) || ti_is(el, Et::CONST_FN_DECL) || ti_is(el, Et::SYSTEM_DECL) || ti_is(el, Et::HANDLE_DECL) || ti_is(el, Et::MACRO_DECL);
 }
@@ -304,7 +275,6 @@ fn rf_enclosing_fn_decl(element: &TiElem) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// the struct of the nearest enclosing `impl`, "" when there is none (or the `impl` has no name to read)
 fn rf_enclosing_impl_target(element: &TiElem) -> String {
     var cur = ti_parent(element);
     while cur.length() > 0 {
@@ -315,10 +285,8 @@ fn rf_enclosing_impl_target(element: &TiElem) -> String {
     return "";
 }
 
-// A binding site of `name` inside one function: parameters (`self` too), `let`, `for`, `parallel`, `using`, comprehension variables, `catch`, `match`/`if let` pattern binds and
-// lambda parameters, in that order, the first found. The name where it is bound.
 fn rf_find_local_binding(scope: &TiElem, name: String) -> Vec<TiElem> {
-    // `handle Event(a, b) { ... }` / `macro m(a, b) { ... }`: the parameters are the bare names between the parentheses
+    
     if ti_is(scope, Et::HANDLE_DECL) || ti_is(scope, Et::MACRO_DECL) {
         let kids = ti_kids(scope);
         let open = rf_index_of(&kids, Tt::LPAREN);
@@ -338,7 +306,7 @@ fn rf_find_local_binding(scope: &TiElem, name: String) -> Vec<TiElem> {
         if found.length() > 0 { return found; }
         ki = ki + 1;
     }
-    // `match` / `if let` patterns: `{ field: bind }` or `(bind1, bind2)`; the binds come after the opening delimiter
+    
     let patterns = ti_all_of(scope, Et::VARIANT_PATTERN);
     var pi = 0;
     while pi < patterns.length() {
@@ -371,7 +339,6 @@ fn rf_find_local_binding(scope: &TiElem, name: String) -> Vec<TiElem> {
     return rf_no_elems();
 }
 
-// the binding kinds whose declared name is their first IDENT child, in the order they are looked up
 fn rf_binding_kinds() -> Vec<TiType> {
     var out = Vec<TiType> { data: [], len: 0 };
     out.push(Et::PARAM);
@@ -384,14 +351,13 @@ fn rf_binding_kinds() -> Vec<TiType> {
     return out;
 }
 
-// the name of the first element of `kind` inside `scope` whose declared name is `name`
 fn rf_first_declared(scope: &TiElem, kind: TiType, name: String) -> Vec<TiElem> {
     let is_comp = kind == Et::COMPREHENSION_EXPR;
     let all = ti_all_of(scope, kind);
     var i = 0;
     while i < all.length() {
         if is_comp {
-            // `[e for x in xs for y in ys]` declares one variable per clause: every direct IDENT child is one
+            
             let kids = ti_kids(&all.get(i));
             var k = 0;
             while k < kids.length() {
@@ -410,7 +376,6 @@ fn rf_first_declared(scope: &TiElem, kind: TiType, name: String) -> Vec<TiElem> 
     return rf_no_elems();
 }
 
-// A bare name: a local binding wins over a same-named top-level declaration (real shadowing)
 fn rf_resolve_value_ref(ident: &TiElem, ref_expr: &TiElem, file: &TiFile) -> Vec<TiElem> {
     let name = ident.getText();
     let scope = rf_enclosing_binding_scope(ref_expr);
@@ -421,10 +386,6 @@ fn rf_resolve_value_ref(ident: &TiElem, ref_expr: &TiElem, file: &TiFile) -> Vec
     return rf_resolve_top_level_value(name, file);
 }
 
-// ---- the type of a receiver, when it can be told simply ----
-
-// The base type name of a bare receiver: `self` is the enclosing `impl`'s struct; a parameter or a `let` with a WRITTEN type gives that type's base name (generics dropped).
-// Nothing is inferred. "" when unknown.
 fn rf_receiver_base_type(receiver: &TiElem, fn_decl: &Vec<TiElem>, enclosing_struct: String) -> String {
     if !ti_is(receiver, Et::REF_EXPR) || fn_decl.length() == 0 { return ""; }
     let name = ti_ident_text(receiver);
@@ -457,10 +418,6 @@ fn rf_receiver_base_type(receiver: &TiElem, fn_decl: &Vec<TiElem>, enclosing_str
     return "";
 }
 
-// ---- one answer per kind of node ----
-
-// `recv.field` is `[receiver, DOT, IDENT]`; `Alias::field` is `[IDENT(alias), COLONCOLON, IDENT(field)]`. The field of a `::` access is left unresolved: it could be a real extern
-// static field (unresolvable from HC source) or a bare qualified enum variant, and guessing wrong would mislead.
 fn rf_field_access_targets(field_access: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let kids = ti_kids(field_access);
     if ti_has_child(field_access, Tt::COLONCOLON) {
@@ -489,12 +446,11 @@ fn rf_method_call_targets(method_call: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let struct_name = rf_receiver_base_type(&receiver, &fn_decl, rf_enclosing_impl_target(method_call));
     var target = rf_no_elems();
     if struct_name.length() > 0 { target = rf_find_method_decl(struct_name, method_ident.getText(), file); } else { target = rf_unique_method(method_ident.getText(), file); }
-    // not an `impl` method: a method with its own type parameters is hoisted to the function `Struct__method`, and any other `recv.name(..)` falls back to `<struct>_name`
+    
     if target.length() == 0 && struct_name.length() > 0 { target = rf_find_method_fallback_fn(struct_name, method_ident.getText(), file); }
     return rf_one(&method_ident, &target);
 }
 
-// `Alias::method(args)` is `[IDENT(alias), COLONCOLON, IDENT(method), ARG_LIST]`
 fn rf_static_call_targets(static_call: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let idents = rf_kids_of(static_call, Tt::IDENT);
     var out = rf_no_pairs();
@@ -504,7 +460,7 @@ fn rf_static_call_targets(static_call: &TiElem, file: &TiFile) -> Vec<RfPair> {
     if alias_target.length() > 0 { out.push(rf_pair(&alias, &alias_target.get(0))); }
     if idents.length() > 1 {
         let method = idents.get(1);
-        // an ordinary static fn, else the function a generic struct's static fn was hoisted to (`Box__wrap`)
+        
         var target = rf_find_method_decl(alias.getText(), method.getText(), file);
         if target.length() == 0 { target = rf_find_method_fallback_fn(alias.getText(), method.getText(), file); }
         if target.length() > 0 { out.push(rf_pair(&method, &target.get(0))); }
@@ -512,14 +468,12 @@ fn rf_static_call_targets(static_call: &TiElem, file: &TiFile) -> Vec<RfPair> {
     return out;
 }
 
-// `Name { ... }` / `Base::Variant { ... }`: a struct, or a bare enum variant name (`Some { v: 1 }`, unqualified)
 fn rf_resolve_struct_lit_base(name: String, file: &TiFile) -> Vec<TiElem> {
     let as_type = rf_resolve_type_decl(name, file);
     if as_type.length() > 0 { return as_type; }
     return rf_first_variant("", name, file);
 }
 
-// the name of a field in a struct literal (`Point { x: 1 }`): the field `x` of `Point`
 fn rf_field_init_targets(field_init: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let name_ident = ti_first_of(field_init, Tt::IDENT);
     if name_ident.length() == 0 { return rf_no_pairs(); }
@@ -532,8 +486,6 @@ fn rf_field_init_targets(field_init: &TiElem, file: &TiFile) -> Vec<RfPair> {
     return rf_one(&name_ident.get(0), &rf_find_field_decl(struct_ident.get(0).getText(), name_ident.get(0).getText(), file));
 }
 
-// A match arm's pattern: `Status::Active` (qualified: the first name is the ENUM, a real type reference, the second the variant) or a bare `Active` / `Some { v: 1 }` (resolved
-// only when the variant name is unambiguous across every enum in scope). `_` is a plain name here and resolves to nothing, like any name that matches no variant.
 fn rf_variant_pattern_targets(pattern: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let kids = ti_kids(pattern);
     let first = ti_first_of(pattern, Tt::IDENT);
@@ -558,7 +510,6 @@ fn rf_variant_pattern_targets(pattern: &TiElem, file: &TiFile) -> Vec<RfPair> {
     return rf_one(&first.get(0), &rf_unique_variant(first.get(0).getText(), file));
 }
 
-// `arena Name[count]`: the only call-shaped node whose callee is not a `REF_EXPR` (`[KEYWORD("arena"), IDENT(structName), LBRACKET, <expr>, RBRACKET]`)
 fn rf_arena_targets(call_expr: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let kids = ti_kids(call_expr);
     if kids.length() == 0 { return rf_no_pairs(); }
@@ -567,7 +518,6 @@ fn rf_arena_targets(call_expr: &TiElem, file: &TiFile) -> Vec<RfPair> {
     return rf_one(&kids.get(1), &rf_resolve_type_decl(kids.get(1).getText(), file));
 }
 
-// what each name written in `element` (a reference host node) resolves to
 fn rf_ident_targets(element: &TiElem, file: &TiFile) -> Vec<RfPair> {
     if ti_is(element, Et::REF_EXPR) {
         let ident = ti_first_of(element, Tt::IDENT);
@@ -593,9 +543,6 @@ fn rf_ident_targets(element: &TiElem, file: &TiFile) -> Vec<RfPair> {
     return rf_no_pairs();
 }
 
-// ---- what the plugin calls (by reflection, from HcRefs.kt) ----
-
-// For each name in `host` that resolves: the name (an element in `host`) then the name it resolves to, one after the other in a list.
 pub fn ident_targets(host: TiElem, file: TiFile) -> TiArrayList {
     let pairs = rf_ident_targets(&host, &file);
     let out = TiArrayList::new();
@@ -608,7 +555,6 @@ pub fn ident_targets(host: TiElem, file: TiFile) -> TiArrayList {
     return out;
 }
 
-// The base type name of a bare receiver (see `rf_receiver_base_type`), or null: what completion needs for `recv.<caret>`.
 pub fn receiver_base_type(receiver: TiElem, fn_decl: TiElem?, enclosing_struct: String?) -> String? {
     var fn_vec = rf_no_elems();
     if fn_decl != null { fn_vec.push(fn_decl); }

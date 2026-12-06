@@ -1,8 +1,7 @@
-// Comprehensions with more than one `for` clause (a cartesian product, left clause outermost, each clause may carry its own
-// `if`) and nested comprehensions (the result expression is itself a comprehension, so the element type is a `Vec`).
+
+
 use vec;
 
-// A comprehension can be returned directly: the declared return type is its result type.
 fn squares_of_odds(xs: [Int]) -> Vec<Int> {
     return [x * x for x in xs if x % 2 == 1];
 }
@@ -22,26 +21,22 @@ fn main() {
     let xs = [1, 2, 3];
     let ys = [10, 20];
 
-    // x outermost: (1,10) (1,20) (2,10) (2,20) (3,10) (3,20)
     let sums: Vec<Int> = [x + y for x in xs for y in ys];
     print(sums.length());
     print(sums.get(0));
     print(sums.get(1));
     print(sums.get(5));
 
-    // Each clause can filter: x must be odd, y must be 20.
     let picked: Vec<Int> = [x * y for x in xs if x % 2 == 1 for y in ys if y == 20];
     print(picked.length());
     print(picked.get(0));
     print(picked.get(1));
 
-    // Three clauses, and a filter that rejects everything.
     let triples: Vec<Int> = [a + b + c for a in xs for b in xs for c in xs if a + b + c == 9];
     print(triples.length());
     let empty: Vec<Int> = [x for x in xs for y in ys if y > 100];
     print(empty.length());
 
-    // Nested: a Vec of Vecs, one inner comprehension per outer element.
     let grid: Vec<Vec<Int>> = [[x * y for y in ys] for x in xs];
     print(grid.length());
     print(grid.get(2).length());

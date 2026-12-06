@@ -1,25 +1,4 @@
-// --- Analyze: the IDE-facing, non-throwing front end of the compiler ---
-//
-// `analyze_sources` runs the SAME pipeline a real build does (lex -> parse -> merge -> `prepare_program` ->
-// the type checker) over a set of in-memory source files, but instead of stopping at the first thrown
-// error or printing strings it returns structured `Diag`s: which file, which line, and a source range.
-// It stops before code generation (`set_check_only_mode`), so it never writes a class file.
-//
-// Why it exists: the IntelliJ plugin used to carry a second, hand-written Kotlin lexer/parser/checker that
-// had to be re-taught every language change and so lagged the compiler (valid code flagged as errors). With
-// this entry point the plugin asks the compiler itself, so "what is an error" has exactly one definition.
-//
-// Position precision, honestly:
-//   * lexer / parse errors   -- exact token range (the lexer records every token's start/end offset);
-//   * type-check errors      -- the exact span of the expression being checked when the error was raised (the
-//                               parser records each expression's source span in a side table, ast/Spans.hotc);
-//                               nodes a pass synthesized have none and inherit the enclosing expression's span,
-//                               failing that the statement's whole line (leading/trailing blanks trimmed);
-//   * anything else (a pass that throws without a position, e.g. the duplicate-declaration check) --
-//                               `file = -1`, shown as a project-level problem.
-// A type-check error is attributed to a FILE through the name of the fn/method it was found in (a
-// `name -> file` table built from each file's own declarations before they are merged); if two files both
-// declare a method with the same name the first wins.
+
 
 pub struct Diag {
     file: Int,
@@ -27,14 +6,12 @@ pub struct Diag {
     start: Int,
     end: Int,
     message: String,
-    // 0 = error, 1 = warning
+    
     severity: Int,
-    // Extra information a quick fix needs (e.g. `start:end:context` of the move behind a "use of moved value"), "" if none.
+    
     hint: String,
 }
 
-// Where an `impl Iface for Struct` header sits (file index + source range), so a diagnostic about the impl as a whole --
-// raised outside any fn, under the pseudo fn name `impl:Iface:Struct` -- can be placed on that header.
 pub struct ImplSite {
     file: Int,
     start: Int,
@@ -51,7 +28,6 @@ pub struct LineRange {
     end: Int,
 }
 
-// The trimmed [start, end) of 1-based line `line` in `src`; (-1, -1) if the line doesn't exist.
 pub fn line_range(src: String, line: Int) -> LineRange {
     var cur = 1;
     var i = 0;
@@ -75,7 +51,6 @@ pub fn line_range(src: String, line: Int) -> LineRange {
     return LineRange { start: s0, end: e0 };
 }
 
-// 1-based line and column of `offset` in `src`.
 pub struct LineCol {
     line: Int,
     col: Int,
@@ -95,7 +70,6 @@ pub fn line_col(src: String, offset: Int) -> LineCol {
     return LineCol { line: line, col: offset - last_nl };
 }
 
-// A checker error carries `@@<fn>@@<line>@@<message>` in check-only mode (see `TyChecker.error`).
 pub struct Marked {
     positioned: Bool,
     fn_name: String,
@@ -159,8 +133,6 @@ fn analyze_register_impls(sites: &mut Registry<ImplSite>, p: &Program, file: Int
     }
 }
 
-// Where `name` is declared on 1-based `line` of `src`: the identifier right after `let`/`var` (falling back to the first
-// whole-word occurrence on the line, then to the whole trimmed line).
 fn analyze_is_ident_char(c: Int) -> Bool {
     return c == 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 }
@@ -194,7 +166,6 @@ fn analyze_unused_warnings(out: &mut Vec<Diag>, p: &Program, src: String, file: 
     }
 }
 
-// The 1-based line of a top-level `static NAME` (or `pub static NAME`) declaration, or 0 when the text has none.
 fn analyze_static_line(src: String, name: String) -> Int {
     var line_no = 1;
     var start = 0;
@@ -268,8 +239,6 @@ fn analyze_register_fns(files: &mut Registry<Int>, p: &Program, file: Int) {
     }
 }
 
-// Lex + parse every source, merge the ones that parsed, run the full pre-codegen pipeline and the type
-// checker on the merged program. `target` is the JDK target (17/21/25).
 pub static analyze_lock: JReentrantLockAn = JReentrantLockAn::new();
 
 extern class JReentrantLockAn = "java.util.concurrent.locks.ReentrantLock" {
@@ -278,8 +247,6 @@ extern class JReentrantLockAn = "java.util.concurrent.locks.ReentrantLock" {
     fn unlock(&self);
 }
 
-// Analysis uses process-wide state (check-only mode, the span table), so concurrent callers -- the IDE runs annotators on
-// a thread pool -- are serialized.
 pub fn analyze_sources(sources: &Vec<String>, target: Int) -> Vec<Diag> {
     analyze_lock.lock();
     span_clear();
@@ -422,7 +389,7 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
             }
         }
     }
-    // Warnings last, and only once the program is otherwise error-free -- fixing the errors first is what matters.
+    
     if diags.length() == 0 {
         var w = 0;
         while w < warnings.length() {
@@ -433,8 +400,6 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
     return diags;
 }
 
-// `SelfhostCLI check [--target N] <file-or-dir>...` -- prints one `path:line:col: error: message` per
-// diagnostic (`path: error: message` when it can't be pinned to a file) and exits 1 if there were any.
 pub fn run_check_cli(args: [String], off: Int, target: Int) {
     var names = empty_str_vec2();
     var sources = empty_str_vec2();

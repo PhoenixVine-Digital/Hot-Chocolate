@@ -1,14 +1,4 @@
-// Procedural generation -- `use procgen;`. See stdlib/README.md. Depends on `vec`, `noise`, `random` and `tilemap` (and so `nav`).
-//
-//     let hills = perlin2(x / 30.0f, z / 30.0f, seed);          // smooth gradient noise, 0.0 to 1.0
-//     let cells = worley2(x / 8.0f, z / 8.0f, seed);             // 0.0 at the centre of a cell, up to 1.0 far from every centre: patches, cracks, crystals
-//     let bent = warped2(x / 30.0f, z / 30.0f, seed, 4, 0.6f);   // fractal noise with the point pushed about by more noise: swirly, natural coastlines
-//
-//     let trees = poisson_disk(100.0f, 100.0f, 4.0f, seed);       // x, z, x, z ... of points no closer than 4 apart: evenly scattered, never clumped
-//     let level = dungeon_generate(40, 30, 40, 4, 9, seed);       // a Tilemap of rooms joined by corridors: tile 1 wall (solid), 0 floor
-//     level.map is the Tilemap; level.room_col / level.room_row the middle cell of every room (the first is where the player might start)
-//
-// Everything is a pure function of its arguments and the seed: the same seed gives the same result, so a world can be rebuilt from a number.
+
 
 extern class __PgMath = "java.lang.Math" {
     static fn floor(x: Double) -> Double;
@@ -22,13 +12,11 @@ fn pg_fade(t: Float) -> Float {
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
-// The dot product of the offset (dx, dy) with the gradient of lattice corner (ix, iy): a unit vector at a repeatable random angle.
 fn pg_corner(ix: Int, iy: Int, dx: Float, dy: Float, seed: Int) -> Float {
     let angle = (noise_hash(ix, iy, seed) as Double) * 6.283185307179586;
     return (__PgMath::cos(angle) as Float) * dx + (__PgMath::sin(angle) as Float) * dy;
 }
 
-// Smooth gradient (Perlin) noise from 0.0 to 1.0, one lattice cell per unit. Smoother than `noise2`, without its blocky look.
 pub fn perlin2(x: Float, y: Float, seed: Int) -> Float {
     let fx = __PgMath::floor(x as Double) as Float;
     let fy = __PgMath::floor(y as Double) as Float;
@@ -44,7 +32,7 @@ pub fn perlin2(x: Float, y: Float, seed: Int) -> Float {
     let v = pg_fade(ty);
     let top = n00 + (n10 - n00) * u;
     let bottom = n01 + (n11 - n01) * u;
-    let value = (top + (bottom - top) * v) * 1.4142f;     // about -1 to 1
+    let value = (top + (bottom - top) * v) * 1.4142f;     
     var out = 0.5f + 0.5f * value;
     if out < 0.0f { out = 0.0f; }
     if out > 1.0f { out = 1.0f; }
@@ -58,7 +46,6 @@ fn pg_simplex_corner(ix: Int, iy: Int, dx: Float, dy: Float, seed: Int) -> Float
     return t2 * t2 * pg_corner(ix, iy, dx, dy, seed);
 }
 
-// Simplex noise from 0.0 to 1.0: like `perlin2` but with fewer directional artefacts and cheaper in many dimensions. One feature per unit or so.
 pub fn simplex2(x: Float, y: Float, seed: Int) -> Float {
     let f2 = 0.3660254f;
     let g2 = 0.21132487f;
@@ -80,7 +67,6 @@ pub fn simplex2(x: Float, y: Float, seed: Int) -> Float {
     return out;
 }
 
-// Cellular noise: the distance from (x, y) to the nearest of a scatter of points (one per unit cell, at a repeatable random place), 0.0 to 1.0.
 pub fn worley2(x: Float, y: Float, seed: Int) -> Float {
     let cx = __PgMath::floor(x as Double) as Int;
     let cy = __PgMath::floor(y as Double) as Int;
@@ -105,14 +91,12 @@ pub fn worley2(x: Float, y: Float, seed: Int) -> Float {
     return best;
 }
 
-// Fractal noise (`octaves` layers of `perlin2`, each twice as fine and half as strong) with the point first pushed by two other noises: `strength` is how far, in cells.
 pub fn warped2(x: Float, y: Float, seed: Int, octaves: Int, strength: Float) -> Float {
     let wx = (fractal2(x + 5.2f, y + 1.3f, seed + 101, octaves) - 0.5f) * 2.0f * strength;
     let wy = (fractal2(x + 8.3f, y + 2.8f, seed + 202, octaves) - 0.5f) * 2.0f * strength;
     return fractal2(x + wx, y + wy, seed, octaves);
 }
 
-// `octaves` layers of `perlin2`, 0.0 to 1.0.
 pub fn fractal2(x: Float, y: Float, seed: Int, octaves: Int) -> Float {
     var sum = 0.0f;
     var amp = 1.0f;
@@ -130,7 +114,6 @@ pub fn fractal2(x: Float, y: Float, seed: Int, octaves: Int) -> Float {
     return sum / total;
 }
 
-// Points scattered over the rectangle (0, 0) to (width, height) so that none is nearer another than `min_dist` and there is no big gap (Bridson's method). Returns x, z, x, z, ...
 pub fn poisson_disk(width: Float, height: Float, min_dist: Float, seed: Int) -> Vec<Float> {
     var pts = Vec<Float> { data: [], len: 0 };
     if width <= 0.0f || height <= 0.0f || min_dist <= 0.0f { return pts; }
@@ -201,15 +184,12 @@ pub fn poisson_disk(width: Float, height: Float, min_dist: Float, seed: Int) -> 
     return pts;
 }
 
-// A generated dungeon: the tile map (tile 1 wall and solid, 0 floor) and the middle cell of each room, in the order the rooms were made.
 pub struct Dungeon {
     map: Tilemap,
     room_col: Vec<Int>,
     room_row: Vec<Int>,
 }
 
-// A `cols` by `rows` dungeon: it tries `tries` times to place a room of a random size from `min_size` to `max_size` tiles a side (not touching another), then joins each room to the
-// one before it with an L-shaped corridor, so every room can be reached from every other. The same `seed` makes the same dungeon.
 pub fn dungeon_generate(cols: Int, rows: Int, tries: Int, min_size: Int, max_size: Int, seed: Int) -> Dungeon {
     var map = Tilemap::new(0.0f, 0.0f, 1.0f, cols, rows);
     map.set_solid(1, true);
@@ -230,7 +210,7 @@ pub fn dungeon_generate(cols: Int, rows: Int, tries: Int, min_size: Int, max_siz
         var clear = true;
         var i = 0;
         while i < rx.length() {
-            // rooms need a wall's gap between them
+            
             if x < rx.get(i) + rw.get(i) + 1 && x + w + 1 > rx.get(i) && y < ry.get(i) + rh.get(i) + 1 && y + h + 1 > ry.get(i) { clear = false; }
             i = i + 1;
         }
@@ -265,7 +245,6 @@ pub fn dungeon_generate(cols: Int, rows: Int, tries: Int, min_size: Int, max_siz
     return out;
 }
 
-// Picks an index at random, each with chance in proportion to its weight (weights of 0 or less never come up). Returns -1 when no weight is positive.
 pub fn random_weighted(rng: &Random, weights: &Vec<Float>) -> Int {
     var total = 0.0f;
     var i = 0;
@@ -288,7 +267,6 @@ pub fn random_weighted(rng: &Random, weights: &Vec<Float>) -> Int {
     return last;
 }
 
-// A shuffled copy of 0, 1, ... n-1 (Fisher-Yates): deal out cards, order spawn points.
 pub fn random_order(rng: &Random, n: Int) -> Vec<Int> {
     var out = Vec<Int> { data: [], len: 0 };
     var i = 0;

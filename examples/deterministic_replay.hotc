@@ -1,6 +1,5 @@
-// `@deterministic` -- direct calls to known non-deterministic operations (random_new/nanoTime/
-// currentTimeMillis) are real compile errors; all randomness must be received as a parameter.
-// `@derive(Snapshot)` -- real rewind: `snapshot()` captures state, `restore()` rewinds to it.
+
+
 use random;
 
 @derive(Snapshot)
@@ -26,10 +25,9 @@ fn main() {
     print(sim.hp);
     print(sim.pos_x);
 
-    // Rewind back to the saved snapshot -- real state restoration.
     sim.restore(&saved);
-    print(sim.hp);  // 100 again
-    print(sim.pos_x); // 0 again
+    print(sim.hp);  
+    print(sim.pos_x); 
 
     print("done");
 }

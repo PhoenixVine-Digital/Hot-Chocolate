@@ -1,4 +1,4 @@
-// `use tilemap;` -- tile grids: lookup, solid tiles, sliding along walls, auto-tile masks and a nav grid. Every line should print true.
+
 use tilemap;
 use nav;
 use vec;
@@ -18,17 +18,16 @@ fn main() {
     rows.push("#######");
     var map = tilemap_from_rows(0.0f, 0.0f, 1.0f, &rows);
     map.set_solid(1, true);
-    print(map.cols == 7 && map.rows == 6);                                      // true
-    print(map.get(0, 0) == 1 && map.get(1, 1) == 0 && map.get(3, 2) == 2 && map.get(99, 99) == 0);   // true
-    print(map.count(1) == 25 && map.count(2) == 1);                             // true: 25 wall tiles and one tile 2
-    print(map.is_solid(0, 0) && !map.is_solid(1, 1) && !map.is_solid(3, 2) && map.is_solid(-1, 3) && map.is_solid(7, 3));   // true (outside is solid)
-    print(map.solid_at(0.5f, 0.5f) && !map.solid_at(1.5f, 1.5f));               // true
-    print(map.col_of(2.7f) == 2 && map.row_of(-0.3f) == -1 && near(map.center_x(2), 2.5f) && near(map.center_z(3), 3.5f));   // true
+    print(map.cols == 7 && map.rows == 6);                                      
+    print(map.get(0, 0) == 1 && map.get(1, 1) == 0 && map.get(3, 2) == 2 && map.get(99, 99) == 0);   
+    print(map.count(1) == 25 && map.count(2) == 1);                             
+    print(map.is_solid(0, 0) && !map.is_solid(1, 1) && !map.is_solid(3, 2) && map.is_solid(-1, 3) && map.is_solid(7, 3));   
+    print(map.solid_at(0.5f, 0.5f) && !map.solid_at(1.5f, 1.5f));               
+    print(map.col_of(2.7f) == 2 && map.row_of(-0.3f) == -1 && near(map.center_x(2), 2.5f) && near(map.center_z(3), 3.5f));   
 
-    // a box in the open cell (1,1) with half-size 0.4
-    print(!map.box_blocked(1.1f, 1.1f, 1.9f, 1.9f));                            // true
-    print(map.box_blocked(0.5f, 0.5f, 1.5f, 1.5f));                             // true: it overlaps the wall tiles round it
-    // slide right along row 1 until the wall at column 6
+    print(!map.box_blocked(1.1f, 1.1f, 1.9f, 1.9f));                            
+    print(map.box_blocked(0.5f, 0.5f, 1.5f, 1.5f));                             
+    
     var x = 1.5f;
     var z = 1.5f;
     var steps = 0;
@@ -39,41 +38,38 @@ fn main() {
         hit = s.hit_x;
         steps = steps + 1;
     }
-    print(hit && near(x, 6.0f - 0.4f));                                         // true: flush against the wall (tile 6 starts at 6.0)
-    // moving into a wall while also moving along it slides: down-right keeps the free axis
+    print(hit && near(x, 6.0f - 0.4f));                                         
+    
     let sl = map.slide(5.5f, 1.5f, 0.4f, 0.4f, 0.3f, 0.2f);
-    print(sl.hit_x && !sl.hit_z && near(sl.z, 1.7f) && sl.x < 5.7f);            // true
-    // moving left from the left wall's face and up into the top wall
+    print(sl.hit_x && !sl.hit_z && near(sl.z, 1.7f) && sl.x < 5.7f);            
+    
     let sl2 = map.slide(1.5f, 1.5f, 0.4f, 0.4f, -0.5f, -0.5f);
-    print(sl2.hit_x && sl2.hit_z && near(sl2.x, 1.4f) && near(sl2.z, 1.4f));    // true
+    print(sl2.hit_x && sl2.hit_z && near(sl2.x, 1.4f) && near(sl2.z, 1.4f));    
     let free = map.slide(2.5f, 1.5f, 0.4f, 0.4f, 0.2f, 0.0f);
-    print(!free.hit_x && !free.hit_z && near(free.x, 2.7f));                    // true
+    print(!free.hit_x && !free.hit_z && near(free.x, 2.7f));                    
 
-    // neighbour masks: the wall block at row 3, columns 2..4 ('###'), and a lone tile
-    print(map.neighbour_mask(3, 3) == 2 + 8);                                   // true: east and west neighbours are the same; above is tile 2, below is open
-    print(map.neighbour_mask(2, 3) == 2);                                       // true: only the east neighbour (the west one is open)
-    print(map.neighbour_mask(3, 4) == 2 + 8);                                   // true: an open cell, open to the east and west, wall above and below
-    print(map.neighbour_mask(0, 0) == 15);                                      // true: a corner of the map: outside counts as the same
-    print(map.neighbour_mask8(3, 3) == 4 + 64);                                 // true: east and west, no corners
+    print(map.neighbour_mask(3, 3) == 2 + 8);                                   
+    print(map.neighbour_mask(2, 3) == 2);                                       
+    print(map.neighbour_mask(3, 4) == 2 + 8);                                   
+    print(map.neighbour_mask(0, 0) == 15);                                      
+    print(map.neighbour_mask8(3, 3) == 4 + 64);                                 
 
-    // a nav grid with the solid tiles blocked: a path from (1,1) to (5,4) goes round the '###'
     let nav = map.nav_grid();
-    print(nav.is_blocked(0, 0) && !nav.is_blocked(1, 1) && nav.is_blocked(3, 3));   // true
+    print(nav.is_blocked(0, 0) && !nav.is_blocked(1, 1) && nav.is_blocked(3, 3));   
     let path = nav.find_path(1, 1, 5, 4);
-    print(path.length() > 0 && path.get(0) == nav_id(&nav, 1, 1) && path.get(path.length() - 1) == nav_id(&nav, 5, 4));   // true
+    print(path.length() > 0 && path.get(0) == nav_id(&nav, 1, 1) && path.get(path.length() - 1) == nav_id(&nav, 5, 4));   
     var through_wall = false;
     var i = 0;
     while i < path.length() {
         if nav.is_blocked(path.get(i) % 7, path.get(i) / 7) { through_wall = true; }
         i = i + 1;
     }
-    print(!through_wall);                                                       // true
+    print(!through_wall);                                                       
 
-    // set / fill_rect / count, and an origin that is not zero
     var m2 = Tilemap::new(-4.0f, 10.0f, 2.0f, 4, 3);
     m2.fill_rect(1, 1, 2, 2, 5);
-    print(m2.count(5) == 4 && m2.get(1, 1) == 5 && m2.get(0, 0) == 0);          // true
-    print(m2.col_of(-3.9f) == 0 && m2.col_of(-1.9f) == 1 && m2.row_of(12.1f) == 1 && near(m2.center_x(0), -3.0f) && near(m2.center_z(0), 11.0f));   // true
+    print(m2.count(5) == 4 && m2.get(1, 1) == 5 && m2.get(0, 0) == 0);          
+    print(m2.col_of(-3.9f) == 0 && m2.col_of(-1.9f) == 1 && m2.row_of(12.1f) == 1 && near(m2.center_x(0), -3.0f) && near(m2.center_z(0), 11.0f));   
     m2.set_solid(5, true);
-    print(m2.solid_at(-1.0f, 13.0f) && !m2.solid_at(-3.0f, 11.0f));             // true
+    print(m2.solid_at(-1.0f, 13.0f) && !m2.solid_at(-3.0f, 11.0f));             
 }

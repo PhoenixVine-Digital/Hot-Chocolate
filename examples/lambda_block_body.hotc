@@ -1,11 +1,5 @@
-// Phase 2 of "true async" (see ARCHITECTURE.md's "sequence { } coroutines" section): `Lambda.
-// body` is now `Vec<Stmt>`, not one `Expr` -- `|params| { stmt1; stmt2; ... }` is real syntax, and
-// (the actual point) a block-bodied lambda captures outer locals through the exact same @sendable
-// check a single-expression lambda always went through, since it's still one ordinary INLINE
-// `Lambda`, never lifted into a separate top-level fn. Proven here directly against `PhoenixPool::
-// spawn` (no `sequence` involved yet -- that's Phase 3): a captured `Int` local, multiple
-// statements, an explicit `return`, and a plain `|| expr` one-liner passed to the SAME spawn call
-// right after it (proving the old single-expression sugar still works byte-for-byte unchanged).
+
+
 use phoenix;
 
 fn main() {

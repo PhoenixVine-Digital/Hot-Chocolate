@@ -1,5 +1,5 @@
-// `use replay;` -- record a deterministic simulation, scrub back through it, and replay a stretch from a snapshot with the logged inputs.
-// Every line should print true.
+
+
 use vec;
 use random;
 use replay;
@@ -7,7 +7,6 @@ use replay;
 @derive(Snapshot)
 struct Sim { hp: Int, x: Int }
 
-// the tick: a pure function of (state, input, a random source passed in)
 @deterministic
 fn step(s: &mut Sim, input: String, rng: &Random) {
     s.x = s.x + 1;
@@ -15,7 +14,6 @@ fn step(s: &mut Sim, input: String, rng: &Random) {
     if input == "heal" { s.hp = s.hp + 10; }
 }
 
-// the caller owns time and randomness: a generator seeded from the tick number, so the same tick always rolls the same
 fn run_tick(s: &mut Sim, tick: Int, log: &InputLog) {
     let rng = random_new(1000L + tick as Long);
     let inputs = log.at(tick);
@@ -44,13 +42,11 @@ fn main() {
     let final_x = sim.x;
     print(timeline.newest() == 9 && timeline.oldest() == 0);
 
-    // scrub: look at tick 3 without changing the timeline
     var view = Sim { hp: 0, x: 0 };
     print(timeline.scrub(3, &mut view) && view.x == 4);
     print(timeline.newest() == 9);
     print(!timeline.scrub(50, &mut view));
 
-    // replay: restore tick 3's snapshot, run ticks 4..9 again with the same inputs: the same end state
     var again = Sim { hp: 0, x: 0 };
     let ok = timeline.scrub(3, &mut again);
     var k = 4;
@@ -60,7 +56,6 @@ fn main() {
     }
     print(again.hp == final_hp && again.x == final_x);
 
-    // rewind: go back to tick 5 and carry on a different way (a "heal" at tick 6): the timeline now ends where we are
     var live = Sim { hp: 0, x: 0 };
     print(timeline.rewind(5, &mut live) && timeline.newest() == 5);
     log.truncate_after(5);
@@ -74,7 +69,6 @@ fn main() {
     print(timeline.newest() == 7 && live.x == 8);
     print(live.hp != final_hp);
 
-    // a bounded timeline keeps only the newest ticks
     var small = Timeline<Sim> { frames: Vec<Sim> { data: [], len: 0 }, first_tick: 0, capacity: 3 };
     var q = 0;
     while q < 6 {

@@ -1,4 +1,4 @@
-// A method called on an interface-typed VALUE (an element of a `Vec<Shape>`, a `Shape` field, a `Shape` local), not only on a `&dyn Shape`.
+
 use vec;
 interface Shape { fn area(&self) -> Int; }
 struct Sq { s: Int }

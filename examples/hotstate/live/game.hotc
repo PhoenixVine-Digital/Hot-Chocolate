@@ -1,4 +1,4 @@
-// The game for `harness.hotc`. Edit this file while the harness runs (add a field to `World`, change what `tick` does) and the running state carries over.
+
 use vec;
 
 struct World { ticks: Int, x: Float, speed: Float, name: String }
@@ -7,7 +7,6 @@ fn make_world() -> World {
     return World { ticks: 0, x: 0.0f, speed: 1.0f, name: "walker" };
 }
 
-// One step of the game. Gives a line to show.
 fn tick(w: &mut World) -> String {
     w.ticks = w.ticks + 1;
     w.x = w.x + w.speed;

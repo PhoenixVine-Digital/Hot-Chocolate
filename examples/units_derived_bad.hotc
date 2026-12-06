@@ -1,4 +1,4 @@
-// Expected: a compile error -- `Meters / Seconds` is a MetersPerSecond, and a MetersPerSecond cannot be added to Meters.
+
 unit Meters(Float);
 unit Seconds(Float);
 unit MetersPerSecond = Meters / Seconds;

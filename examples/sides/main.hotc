@@ -1,11 +1,5 @@
-// `@server` / `@client`: one program, two builds.
-//     hc --side server run examples/sides      leaves out the `@client` items
-//     hc --side client run examples/sides      leaves out the `@server` ones
-// With no `--side` nothing is left out and the markers do nothing, so a program whose server and client parts have different names runs as one (single player, tests). Here the two
-// `main`s have the same name, so this program needs a side: built with none it is a "duplicate function 'main'" error.
-//
-//   * an item (fn, struct, enum, interface, impl, static, extern class) marked for the other side is not in the build, and using one from code that stays is a compile error that says so;
-//   * `@rpc @server fn hit(..) { .. }` is kept as a call in a client build (it sends the request) but its body, the server's code, is not in it.
+
+
 use rpc;
 use vec;
 
@@ -31,14 +25,14 @@ fn draw_hud() {
 @server
 fn main() {
     print("this build is the server");
-    hit(30);                   // as made, a call just runs its body
+    hit(30);                   
     print("hp {HP}");
 }
 
 @client
 fn main() {
     print("this build is the client");
-    rpc_set_remote(true);      // on a client an @rpc call is a request, not a run
+    rpc_set_remote(true);      
     hit(30);
     draw_hud();
     let sent = rpc_take();

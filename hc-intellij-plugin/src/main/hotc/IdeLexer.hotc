@@ -1,24 +1,5 @@
 module hc.intellij.front;
 
-// --- The compiler's own lexer, as the IDE's lexer ---
-//
-// `ide_tokenize` runs the compiler's real `Lexer` (the one every build uses) over a source text and returns the
-// tokens the editor needs, so the plugin can no longer disagree with the compiler about what a token is: the
-// keyword set, the soft keywords, the numeric literal forms and the operators are all the compiler's.
-// What an IDE adds on top of a compiler lexer, done here:
-//   * trivia -- the compiler throws whitespace and `//` comments away; the editor needs every character
-//     covered, so the gaps between tokens are emitted as WHITE_SPACE / LINE_COMMENT;
-//   * error tolerance -- a build stops at the first lexical error; an editor must keep going while the user
-//     types (unterminated string ...), so a token that fails to lex becomes one BAD token up to the end of
-//     the line and lexing resumes after it;
-//   * interpolated strings with real offsets -- the compiler lexes `"a {x} b"` through a sub-lexer on the
-//     embedded text (so those tokens have offsets relative to the snippet); here the literal is walked
-//     directly and the embedded expression is lexed recursively with the right base offset, giving
-//     ISTRING_BEGIN / ISTRING_PART / LBRACE <expression tokens> RBRACE / ISTRING_END.
-// The result is a flat `[String]`, one entry per token: "<CATEGORY> <start> <end>" (offsets into `src`). The
-// categories are the plugin's own token-type names; the category of every compiler token kind comes from the
-// exhaustive `tok_category` match below -- a new `TokType` variant is a COMPILE ERROR here until classified.
-
 fn tok_category(k: TokType) -> String {
     match k {
         INT => { return "INT"; }
@@ -135,7 +116,6 @@ fn ide_emit(out: &mut Vec<String>, cat: String, base: Int, start: Int, end: Int)
     out.push("{cat} {s} {e}");
 }
 
-// Whitespace and `//` comments between two tokens.
 fn ide_gap(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
     var i = a;
     while i < b {
@@ -157,7 +137,6 @@ fn ide_gap(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
     }
 }
 
-// Index of the `}` matching an already-opened `{` whose body starts at `from`, scanning no further than `limit`.
 fn ide_match_brace(src: String, from: Int, limit: Int) -> Int {
     var depth = 1;
     var i = from;
@@ -186,7 +165,6 @@ fn ide_match_brace(src: String, from: Int, limit: Int) -> Int {
     return limit;
 }
 
-// `src[a..b)` is a whole string literal containing `{...}` interpolation (a and b-1 are the quotes).
 fn ide_istring(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
     ide_emit(out, "ISTRING_BEGIN", base, a, a + 1);
     var seg = a + 1;
@@ -237,13 +215,12 @@ fn ide_collect(src: String, base: Int, out: &mut Vec<String>) {
                     ide_istring(src, tok_start, lex.pos, base, out);
                 }
             } else {
-                // Could not lex this token: one BAD token to the end of the line, then carry on.
+                
                 var end = tok_start + 1;
                 while end < src.length() && src.codePointAt(end) != 10 {
                     end = end + 1;
                 }
-                // An unterminated string literal (the user is mid-typing) is still a string to the editor, so
-                // quote auto-closing and string highlighting keep working; anything else is a BAD token.
+
                 if src.codePointAt(tok_start) == 34 {
                     ide_emit(out, "STRING", base, tok_start, end);
                 } else {

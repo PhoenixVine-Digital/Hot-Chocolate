@@ -1,4 +1,4 @@
-// `use bigint;` and `use fraction;` checked with `use testing;`. A good run prints one line: "numbers: N passed, 0 failed".
+
 use bigint;
 use fraction;
 use testing;

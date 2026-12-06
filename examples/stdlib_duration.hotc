@@ -1,33 +1,33 @@
-// `Duration` and `Instant` from `use time;`, and operator overloading for ordering (`<`, `<=`, `>`, `>=`: a struct that defines
-// `lt`/`le`/`gt`/`ge`). Prints the same lines the comments show.
+
+
 use time;
 
 fn main() {
     let a = duration_seconds(90L);
     let b = duration_minutes(1L);
-    print((a + b).format());                       // 2m 30s
-    print((a - b).format());                       // 30s
-    print((b * 3L).format());                      // 3m 00s
-    print((a / 3L).format());                      // 30s
-    print(a > b);                                  // true
-    print(a <= b);                                 // false
-    print(a == duration_ms(90000L));               // true
-    print(b != a);                                 // true
-    print(a.whole_seconds());                      // 90
-    print(a.seconds());                            // 90.0
-    print((b - a).is_negative());                  // true
-    print(duration_hours(1L).minutes());           // 60.0
+    print((a + b).format());                       
+    print((a - b).format());                       
+    print((b * 3L).format());                      
+    print((a / 3L).format());                      
+    print(a > b);                                  
+    print(a <= b);                                 
+    print(a == duration_ms(90000L));               
+    print(b != a);                                 
+    print(a.whole_seconds());                      
+    print(a.seconds());                            
+    print((b - a).is_negative());                  
+    print(duration_hours(1L).minutes());           
 
     let t0 = instant_from_ms(1791968703007L);
     let t1 = t0 + duration_minutes(5L);
-    print((t1 - t0).format());                     // 5m 00s
-    print(t1.iso());                               // 2026-10-14T09:10:03Z
-    print(t0 < t1);                                // true
-    print(t1.minus(duration_seconds(1L)) > t0);    // true
-    print(t0 == instant_from_ms(1791968703007L));  // true
+    print((t1 - t0).format());                     
+    print(t1.iso());                               
+    print(t0 < t1);                                
+    print(t1.minus(duration_seconds(1L)) > t0);    
+    print(t0 == instant_from_ms(1791968703007L));  
 
     let started = instant_now();
     time_sleep_ms(20L);
-    print(started.elapsed() >= duration_ms(15L));  // true
-    print(instant_now() > started);                // true
+    print(started.elapsed() >= duration_ms(15L));  
+    print(instant_now() > started);                
 }

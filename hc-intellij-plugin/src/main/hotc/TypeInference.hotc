@@ -1,22 +1,5 @@
 module hc.intellij.front;
 
-// --- Type inference over the editor's syntax tree, in Hot Chocolate ---
-//
-// What the "Explain type" intention (and the agreement test) need: the type of an expression that the editor can tell with certainty, and a trail of *why*. It used to be
-// three Kotlin files (HCTypeInference, HCTypeChecks, HCTypeProvenance, ~740 lines); it is one file here, next to the parser that builds the tree it reads.
-//
-// The governing rule is the same as it was: an empty string means "genuinely unknown", never a guess. Arrays, generics, lambdas, `match`/`if` used as expressions and anything
-// whose receiver or callee cannot be resolved stay unknown rather than risk a wrong answer. (This is not the compiler's checker, which has its own, and
-// `HcTypeInferenceAgreementTest` keeps the two from drifting apart: every type this infers for an unannotated `let` must be accepted by the compiler when written back.)
-//
-// A few things from the Kotlin version are mirrored exactly, including the odd ones: a function whose return type is an array or a generic counts as returning `Unit` here
-// (the signature code only keeps bare type names), and a bare type parameter (`T`) is unknown, not a type.
-//
-// The IntelliJ classes it reads, the tree-walking helpers and the notes on naming are in `PsiTree.hotc`.
-
-// ---- names and literals ----
-
-// A BARE type name (`Int`, `Foo`, optionally `&`-prefixed or `?`-suffixed): arrays, generics and `dyn` types are unknown ("").
 fn ti_simple_type_name(type_ref: &TiElem) -> String {
     let kids = ti_kids(type_ref);
     var i = 0;
@@ -30,13 +13,11 @@ fn ti_simple_type_name(type_ref: &TiElem) -> String {
     return ti_ident_text(type_ref);
 }
 
-// like `ti_simple_type_name`, but the base name of a generic type too (`Box<Int>` is `Box`); arrays are still unknown
 fn ti_base_type_name(type_ref: &TiElem) -> String {
     if ti_has_child(type_ref, Tt::LBRACKET) { return ""; }
     return ti_ident_text(type_ref);
 }
 
-// A literal's own type is always unambiguous. `null` is deliberately not one.
 fn ti_literal_expr_type(expr: &TiElem) -> String {
     if !ti_is(expr, Et::LITERAL_EXPR) { return ""; }
     let first = ti_first_child(expr);
@@ -52,7 +33,6 @@ fn ti_literal_expr_type(expr: &TiElem) -> String {
     return "";
 }
 
-// The wider of two numeric types (`Int + Double` is `Double`); unknown when either is not one of the four.
 fn ti_widen_numeric(a: String, b: String) -> String {
     var ai = -1;
     var bi = -1;
@@ -67,7 +47,6 @@ fn ti_widen_numeric(a: String, b: String) -> String {
     return "Double";
 }
 
-// the operands of an expression: its children that are not punctuation, an operator, a keyword, a comma or a comment
 fn ti_real_children(el: &TiElem) -> Vec<TiElem> {
     let kids = ti_kids(el);
     var out = Vec<TiElem> { data: [], len: 0 };
@@ -82,7 +61,6 @@ fn ti_real_children(el: &TiElem) -> Vec<TiElem> {
     return out;
 }
 
-// the last child of a `let` that is neither whitespace nor `;`: its initializer, whether or not there is a type annotation (zero elements when there is none)
 fn ti_let_init_expr(let_stmt: &TiElem) -> Vec<TiElem> {
     var out = Vec<TiElem> { data: [], len: 0 };
     let kids = ti_kids(let_stmt);
@@ -95,9 +73,6 @@ fn ti_let_init_expr(let_stmt: &TiElem) -> Vec<TiElem> {
     return out;
 }
 
-// ---- signatures ----
-
-// a function's or method's parameter types and result: "" is unknown, an unknown parameter is skipped by every comparison
 struct TiSig {
     param_types: Vec<String>,
     ret_type: String,
@@ -131,7 +106,6 @@ fn ti_sigs_agree(a: &TiSig, b: &TiSig) -> Bool {
     return true;
 }
 
-// the type parameters a declaration introduces (`fn identity<T>(x: T)`, `impl<T> Box<T>`): placeholders, not types
 fn ti_own_type_param_names(decl: &TiElem) -> Vec<String> {
     var out = ti_empty_strings();
     let list = ti_first_of(decl, Et::TYPE_PARAM_LIST);
@@ -163,7 +137,6 @@ fn ti_param_types_of(param_list: &TiElem, generic_params: &Vec<String>) -> Vec<S
     return out;
 }
 
-// the signature of a function declaration; `found` is false when it has no name or no parameter list
 struct TiSigResult { found: Bool, name: String, sig: TiSig }
 
 fn ti_fn_sig_of(fn_decl: &TiElem, extra_generic: &Vec<String>) -> TiSigResult {
@@ -186,12 +159,10 @@ fn ti_fn_sig_of(fn_decl: &TiElem, extra_generic: &Vec<String>) -> TiSigResult {
     return TiSigResult { found: true, name: name_anchor.get(0).getText(), sig: TiSig { param_types: ti_param_types_of(&param_list.get(0), &generic_params), ret_type: ret_type } };
 }
 
-// a modifier or annotation sibling that does not end the walk back from a declaration
 fn ti_is_modifier(el: &TiElem) -> Bool {
     return ti_is(el, Tt::KEYWORD) && (el.getText() == "pub" || el.getText() == "open" || el.getText() == "priv");
 }
 
-// `@name` before a declaration: walks back over whitespace, `pub`/`open`/`priv` and other annotations
 fn ti_has_preceding_directive(decl: &TiElem, name: String) -> Bool {
     var cur = ti_prev(decl);
     while cur.length() > 0 {
@@ -208,7 +179,6 @@ fn ti_has_preceding_directive(decl: &TiElem, name: String) -> Bool {
     return false;
 }
 
-// `@derive(Eq, Hash, Snapshot)` before a struct: the trait names it lists
 fn ti_preceding_derive_traits(struct_decl: &TiElem) -> Vec<String> {
     var out = ti_empty_strings();
     var cur = ti_prev(struct_decl);
@@ -236,7 +206,6 @@ fn ti_preceding_derive_traits(struct_decl: &TiElem) -> Vec<String> {
     return out;
 }
 
-// every top-level function of the file and of its siblings in the same folder (one shared namespace), kept only when every declaration of that name agrees
 fn ti_collect_top_sigs(file: &TiFile) -> Vec<TiTopSig> {
     var all = Vec<TiTopSig> { data: [], len: 0 };
     let files = ti_files(file);
@@ -251,7 +220,7 @@ fn ti_collect_top_sigs(file: &TiFile) -> Vec<TiTopSig> {
             if !ti_is(&decl, Et::FN_DECL) { continue; }
             if ti_has_preceding_directive(&decl, "item") { continue; }
             var r = ti_fn_sig_of(&decl, &no_extra);
-            // an `@rpc` fn with a result is called for a request number, not the result itself
+            
             if r.found && r.sig.ret_type != "Unit" && ti_has_preceding_directive(&decl, "rpc") { r.sig.ret_type = "Int"; }
             if r.found { all.push(TiTopSig { name: r.name, sig: r.sig }); }
         }
@@ -260,7 +229,7 @@ fn ti_collect_top_sigs(file: &TiFile) -> Vec<TiTopSig> {
     var out = Vec<TiTopSig> { data: [], len: 0 };
     var i = 0;
     while i < all.length() {
-        // the first declaration of a name decides; later ones must agree
+        
         var seen_before = false;
         var j = 0;
         while j < i { if all.get(j).name == all.get(i).name { seen_before = true; } j = j + 1; }
@@ -278,7 +247,6 @@ fn ti_collect_top_sigs(file: &TiFile) -> Vec<TiTopSig> {
     return out;
 }
 
-// every method of every `impl` in scope, and the signatures `@derive` writes into the struct
 fn ti_collect_method_sigs(file: &TiFile) -> Vec<TiMethodSig> {
     var all = Vec<TiMethodSig> { data: [], len: 0 };
     let files = ti_files(file);
@@ -303,7 +271,7 @@ fn ti_collect_method_sigs(file: &TiFile) -> Vec<TiMethodSig> {
                 if r.found { all.push(TiMethodSig { owner: owner, method: r.name, sig: r.sig }); }
             }
         }
-        // the methods `@derive` synthesizes never appear as declarations
+        
         di = 0;
         while di < top.length() {
             let sd = top.get(di);
@@ -353,7 +321,6 @@ fn ti_context(file: &TiFile) -> TiContext {
     return TiContext { file: file as TiFile, top: ti_collect_top_sigs(file), methods: ti_collect_method_sigs(file) };
 }
 
-// the return type of a top-level function by name, "" when unknown
 fn ti_top_ret(ctx: &TiContext, name: String) -> String {
     var i = 0;
     while i < ctx.top.length() {
@@ -363,7 +330,6 @@ fn ti_top_ret(ctx: &TiContext, name: String) -> String {
     return "";
 }
 
-// the return type of a method of an owner (a struct), "" when unknown
 fn ti_method_ret(ctx: &TiContext, owner: String, method: String) -> String {
     var i = 0;
     while i < ctx.methods.length() {
@@ -372,8 +338,6 @@ fn ti_method_ret(ctx: &TiContext, owner: String, method: String) -> String {
     }
     return "";
 }
-
-// ---- declarations looked up by name ----
 
 fn ti_decl_exists(kind: TiType, name: String, file: &TiFile) -> Bool {
     let files = ti_files(file);
@@ -390,7 +354,6 @@ fn ti_decl_exists(kind: TiType, name: String, file: &TiFile) -> Bool {
     return false;
 }
 
-// the declared type of a field of a struct, "" when unknown (a missing struct, field or type)
 fn ti_field_type_of(struct_name: String, field_name: String, file: &TiFile) -> String {
     let files = ti_files(file);
     var fi = 0;
@@ -417,7 +380,6 @@ fn ti_field_type_of(struct_name: String, field_name: String, file: &TiFile) -> S
     return "";
 }
 
-// the enum that owns a bare variant literal (`Some { v: 1 }`), only when exactly one enum in scope has a variant of that name
 fn ti_enum_owning_variant(variant_name: String, file: &TiFile) -> String {
     var owners = ti_empty_strings();
     let files = ti_files(file);
@@ -444,7 +406,6 @@ fn ti_enum_owning_variant(variant_name: String, file: &TiFile) -> String {
     return "";
 }
 
-// `Name { ... }` / `Base::Variant { ... }`: the literal's type is its name, once it is confirmed to be a real struct or enum
 fn ti_struct_lit_type(lit: &TiElem, file: &TiFile) -> String {
     let first = ti_ident_text(lit);
     if first.length() == 0 { return ""; }
@@ -456,8 +417,6 @@ fn ti_struct_lit_type(lit: &TiElem, file: &TiFile) -> String {
     if ti_decl_exists(Et::STRUCT_DECL, first, file) { return first; }
     return ti_enum_owning_variant(first, file);
 }
-
-// ---- inference ----
 
 fn ti_named_type(locals: &Vec<TiNamedType>, name: String) -> String {
     var i = 0;
@@ -477,7 +436,6 @@ fn ti_put_type(locals: &mut Vec<TiNamedType>, name: String, ty: String) {
     locals.push(TiNamedType { name: name, ty: ty });
 }
 
-// the receiver and member of `recv.member` (a method call or a field access): the children either side of the first dot. `ok` only when both are there.
 struct TiDotParts { ok: Bool, receiver: Vec<TiElem>, member: Vec<TiElem> }
 
 fn ti_dot_parts(expr: &TiElem) -> TiDotParts {
@@ -496,7 +454,6 @@ fn ti_dot_parts(expr: &TiElem) -> TiDotParts {
     return TiDotParts { ok: ok, receiver: receiver, member: member };
 }
 
-// the type of an expression ("" when it cannot be told), given the types of the locals in scope
 fn ti_infer_expr_type(expr: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext) -> String {
     if ti_is(expr, Et::LITERAL_EXPR) { return ti_literal_expr_type(expr); }
     if ti_is(expr, Et::STRING_INTERP_EXPR) { return "String"; }
@@ -583,12 +540,11 @@ fn ti_infer_expr_type(expr: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext)
         return ti_field_type_of(recv_type, parts.member.get(0).getText(), &ctx.file);
     }
     if ti_is(expr, Et::STRUCT_LIT_EXPR) { return ti_struct_lit_type(expr, &ctx.file); }
-    // `let h = sequence { ... };` always spawns a `PhoenixTask`
+    
     if ti_is(expr, Et::SEQUENCE_STMT) { return "PhoenixTask"; }
     return "";
 }
 
-// the struct an `impl` block is for when `fn_decl` sits directly in one, "" otherwise
 fn ti_enclosing_struct_of(fn_decl: &TiElem) -> String {
     let parent = ti_parent(fn_decl);
     if parent.length() == 0 { return ""; }
@@ -596,7 +552,6 @@ fn ti_enclosing_struct_of(fn_decl: &TiElem) -> String {
     return ti_impl_target(&parent.get(0));
 }
 
-// the type of every local of a function that can be told: `self`, parameters with a written type, and lets (written or inferred from the initializer), in order
 fn ti_collect_local_types(fn_decl: &TiElem, enclosing: String, ctx: &TiContext) -> Vec<TiNamedType> {
     var out = Vec<TiNamedType> { data: [], len: 0 };
     if enclosing.length() > 0 { ti_put_type(&mut out, "self", enclosing); }
@@ -638,8 +593,6 @@ fn ti_collect_local_types(fn_decl: &TiElem, enclosing: String, ctx: &TiContext) 
     return out;
 }
 
-// ---- the trail: why a type was inferred ----
-
 struct TiReason {
     ty: String,
     anchor: TiElem,
@@ -674,7 +627,6 @@ fn ti_reason_with2(ty: String, anchor: &TiElem, explanation: String, a: TiReason
 
 fn ti_unknown_reason(expr: &TiElem, why: String) -> TiReason { return ti_reason_of("", expr, why); }
 
-// the stored trail of a local (a copy, since a trail can sit under several parents), or an unknown one at `anchor` with `why`
 fn ti_find_reason(locals: &Vec<TiNamedReason>, name: String, anchor: &TiElem, why: String) -> TiReason {
     var i = 0;
     while i < locals.length() {
@@ -693,7 +645,6 @@ fn ti_put_reason(locals: &mut Vec<TiNamedReason>, name: String, r: TiReason) {
     locals.push(TiNamedReason { name: name, reason: r });
 }
 
-// Mirrors the locals scope of `ti_collect_local_types` exactly (`self`, then parameters, then lets in document order) but keeps a whole trail per name.
 fn ti_local_reasons(fn_decl: &TiElem, enclosing: String, ctx: &TiContext) -> Vec<TiNamedReason> {
     var out = Vec<TiNamedReason> { data: [], len: 0 };
     if enclosing.length() > 0 {
@@ -741,7 +692,6 @@ fn ti_local_reasons(fn_decl: &TiElem, enclosing: String, ctx: &TiContext) -> Vec
     return out;
 }
 
-// `ti_infer_expr_type`, answering with the whole trail: every branch mirrors it, and each explains itself
 fn ti_infer_with_reason(expr: &TiElem, locals: &Vec<TiNamedReason>, ctx: &TiContext) -> TiReason {
     if ti_is(expr, Et::LITERAL_EXPR) {
         let ty = ti_literal_expr_type(expr);
@@ -884,7 +834,6 @@ fn ti_infer_with_reason(expr: &TiElem, locals: &Vec<TiNamedReason>, ctx: &TiCont
     return ti_unknown_reason(expr, "this expression kind isn't one this pass infers a type for");
 }
 
-// a trail as plain indented text: the expression's own type and explanation first, then each contributing sub-expression one level deeper
 fn ti_render_reason(r: &TiReason, depth: Int) -> String {
     var indent = "";
     var d = 0;
@@ -900,16 +849,12 @@ fn ti_render_reason(r: &TiReason, depth: Int) -> String {
     return out;
 }
 
-// ---- what the plugin calls (by reflection, from HcTypes.kt) ----
-
-// Why the expression has the type it has, as indented text.
 pub fn explain_expr_type(expr: TiElem, fn_decl: TiElem, file: TiFile) -> String {
     let ctx = ti_context(&file);
     let reasons = ti_local_reasons(&fn_decl, ti_enclosing_struct_of(&fn_decl), &ctx);
     return ti_render_reason(&ti_infer_with_reason(&expr, &reasons, &ctx), 0);
 }
 
-// The type of every local of the function that can be told, by name (`self`, parameters, lets).
 pub fn local_var_types(fn_decl: TiElem, file: TiFile) -> TiMap {
     let ctx = ti_context(&file);
     let types = ti_collect_local_types(&fn_decl, ti_enclosing_struct_of(&fn_decl), &ctx);

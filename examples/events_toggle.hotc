@@ -1,5 +1,5 @@
-// A handler with `named label` can be switched off and on while the program runs: `handler_set("Event", "label", false)`.
-// Which handlers exist is still fixed at compile time; only whether a named one takes part in each `emit_` changes. Unnamed handlers are always on.
+
+
 event Hit(target: String, dmg: Int);
 
 handle Hit(t, d) {

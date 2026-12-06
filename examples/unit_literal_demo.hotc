@@ -1,16 +1,8 @@
-// Postfix unit-literal syntax -- `20.ticks` for a real, already-shipped `unit Ticks(Int);`
-// declaration (see ARCHITECTURE.md's "Units" section). `unit Name(Base);` already generates
-// a real `struct Name { value: Base }` plus operators and a free ctor fn named after the lowercase
-// unit (`ticks(v: Int) -> Ticks`) -- `20.ticks` is sugar for `ticks(20)`, resolved by a
-// whole-program rewrite pass (`Driver.hotc`'s own `rewrite_unit_literals`), zero lexer/parser
-// changes.
+
 
 unit Ticks(Int);
 unit Degrees(Double);
 
-// A plain top-level fn also named after something numeric, but with the WRONG param type -- proves
-// the rewrite only fires when the literal's own kind actually matches the fn's declared param
-// type, not just any one-param fn sharing a name coincidence would be risky to rewrite blindly.
 fn describe(label: String) -> String {
     return "described:" + label;
 }
@@ -40,9 +32,6 @@ pub fn main(args: [String]) {
         print("FAIL");
     }
 
-    // Real string field access (a genuine, unrelated `.length()`-style call) must be completely
-    // unaffected -- proves this feature only ever intercepts a numeric-literal base, never a
-    // normal method/field access on anything else.
     let s = "hello";
     if s.length() == 5 {
         print("PASS: ordinary string method call unaffected");

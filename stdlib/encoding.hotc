@@ -1,11 +1,4 @@
-// Turning text and bytes into other forms -- `use encoding;`. See stdlib/README.md. Depends on `vec`.
-//
-//     let b64 = base64_encode("hello");                   // aGVsbG8=
-//     print(base64_decode(b64));                          // hello   ("" when the text is not valid base64: ask `base64_valid` first if that matters)
-//     print(hex_encode("hi"));                            // 6869
-//     print(url_encode("a b&c=d/é"));                     // a+b%26c%3Dd%2F%C3%A9   (for a piece of a web address)
-//
-// Text is taken as UTF-8. Bytes are a `Vec<Int>` of values 0 to 255, the same as `fs_read_bytes` gives.
+
 
 extern class __EncCharset = "java.nio.charset.Charset" {
     static fn forName(name: String) -> Self;
@@ -44,7 +37,6 @@ fn enc_utf8() -> __EncCharset {
     return __EncCharset::forName("UTF-8");
 }
 
-// The UTF-8 bytes of a piece of text.
 pub fn text_to_bytes(text: String) -> Vec<Int> {
     let bb = enc_utf8().encode(text);
     let n = bb.remaining();
@@ -59,7 +51,6 @@ pub fn text_to_bytes(text: String) -> Vec<Int> {
     return out;
 }
 
-// Text from UTF-8 bytes (a byte that makes no sense becomes a replacement letter).
 pub fn bytes_to_text(bytes: &Vec<Int>) -> String {
     var raw = [0 as Byte; bytes.length()];
     var i = 0;
@@ -84,7 +75,6 @@ pub fn base64_encode(text: String) -> String {
     return base64_encode_bytes(&text_to_bytes(text));
 }
 
-// Is `text` valid base64?
 pub fn base64_valid(text: String) -> Bool {
     try {
         let raw = __EncBase64::getDecoder().decode(text);
@@ -94,7 +84,6 @@ pub fn base64_valid(text: String) -> Bool {
     }
 }
 
-// The bytes a base64 text stands for (none when it is not valid).
 pub fn base64_decode_bytes(text: String) -> Vec<Int> {
     var out = Vec<Int> { data: [], len: 0 };
     try {
@@ -144,7 +133,6 @@ fn enc_hex_value(c: String) -> Int {
     return -1;
 }
 
-// Two lower-case hex digits for each byte.
 pub fn hex_encode_bytes(bytes: &Vec<Int>) -> String {
     var out = "";
     var i = 0;
@@ -160,7 +148,6 @@ pub fn hex_encode(text: String) -> String {
     return hex_encode_bytes(&text_to_bytes(text));
 }
 
-// The bytes a hex text stands for (none when it is not valid: an odd length or a letter that is not a hex digit).
 pub fn hex_decode_bytes(text: String) -> Vec<Int> {
     var out = Vec<Int> { data: [], len: 0 };
     if text.length() % 2 != 0 { return out; }
@@ -182,7 +169,6 @@ pub fn hex_decode(text: String) -> String {
     return bytes_to_text(&hex_decode_bytes(text));
 }
 
-// Text made safe for a piece of a web address (spaces become `+`, other special letters %XX).
 pub fn url_encode(text: String) -> String {
     return __EncUrl::encode(text, "UTF-8");
 }

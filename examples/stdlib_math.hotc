@@ -1,4 +1,4 @@
-// The extra `math` methods and `use mathx;` checked with `use testing;`. A good run prints one line: "math: N passed, 0 failed".
+
 use math;
 use mathx;
 use testing;

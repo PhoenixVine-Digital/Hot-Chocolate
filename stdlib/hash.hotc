@@ -1,13 +1,4 @@
-// Hashes and ids -- `use hash;`. See stdlib/README.md. Depends on `vec` and `encoding`.
-//
-//     print(sha256_hex("hello"));          // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
-//     print(md5_hex("hello"));             // 5d41402abc4b2a76b9719d911017c592
-//     print(crc32("hello"));               // 907060870  (a quick check number for catching damaged data, not a secure hash)
-//     print(uuid_random());                // 3f2b8c4e-...  a new random id each time
-//     print(uuid_from_text("player-1"));   // always the same id for the same text
-//
-// Text is hashed as UTF-8. `_bytes` forms take a `Vec<Int>` of byte values (as `fs_read_bytes` gives), so a whole file can be hashed. MD5 and SHA-1 are here for checking
-// old formats and files; they are not safe against someone trying to forge data. Use SHA-256 for that.
+
 
 extern class __HashDigest = "java.security.MessageDigest" {
     static fn getInstance(algorithm: String) -> Self;
@@ -52,12 +43,10 @@ fn hash_digest(algorithm: String, bytes: &Vec<Int>) -> Vec<Int> {
     return result;
 }
 
-// The SHA-256 of some bytes, as 32 byte values.
 pub fn sha256_bytes(bytes: &Vec<Int>) -> Vec<Int> {
     return hash_digest("SHA-256", bytes);
 }
 
-// 64 lower-case hex digits.
 pub fn sha256_hex(text: String) -> String {
     return hex_encode_bytes(&hash_digest("SHA-256", &text_to_bytes(text)));
 }
@@ -82,7 +71,6 @@ pub fn md5_hex_bytes(bytes: &Vec<Int>) -> String {
     return hex_encode_bytes(&hash_digest("MD5", bytes));
 }
 
-// A 32-bit check number (as a Long, 0 up to 4294967295).
 pub fn crc32_bytes(bytes: &Vec<Int>) -> Long {
     let raw = hash_raw(bytes);
     let c = __HashCrc::new();
@@ -94,7 +82,6 @@ pub fn crc32(text: String) -> Long {
     return crc32_bytes(&text_to_bytes(text));
 }
 
-// A fast 64-bit hash (FNV-1a) for hash tables and quick comparisons.
 pub fn fnv1a(text: String) -> Long {
     let bytes = text_to_bytes(text);
     var h = -3750763034362895579L;
@@ -107,12 +94,10 @@ pub fn fnv1a(text: String) -> Long {
     return h;
 }
 
-// A new random id like `3f2b8c4e-9a1d-4c7e-8b2f-0d5e6a7b8c9d`.
 pub fn uuid_random() -> String {
     return __HashUuid::randomUUID().toString();
 }
 
-// The same id for the same text every time (a "name-based" UUID): handy for stable ids made from a name.
 pub fn uuid_from_text(text: String) -> String {
     let raw = hash_raw(&text_to_bytes(text));
     return __HashUuid::nameUUIDFromBytes(raw).toString();

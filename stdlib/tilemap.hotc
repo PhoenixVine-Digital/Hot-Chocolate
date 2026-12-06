@@ -1,15 +1,4 @@
-// Tile grids: lookup, solidity, sliding collision, auto-tiling and navigation -- `use tilemap;`. See stdlib/README.md. Depends on `vec` and `nav`.
-//
-// A `Tilemap` is a flat grid of square tiles over the ground plane (x across, z down), each a tile number: 0 is empty, 1 and up are yours to name (grass, wall, water).
-// It holds numbers, not pictures: draw each tile however the game likes (a colour, a sprite from an atlas) by walking the visible columns and rows.
-//
-//     var map = tilemap_from_rows(0.0f, 0.0f, 1.0f, rows);      // rows of text: '#' is tile 1, '1'..'9' that tile, anything else empty
-//     map.set_solid(1, true);                                     // tile 1 stops walkers
-//     let step = map.slide(px, pz, 0.4f, 0.4f, dx, dz);           // move a box of half-size 0.4 by (dx, dz), sliding along walls: step.x, step.z, step.hit_x, step.hit_z
-//     let nav = map.nav_grid();                                   // a `nav` grid with the solid tiles blocked: paths and flow fields round the walls
-//     let look = map.neighbour_mask(c, r);                        // which neighbours are the same tile: 0..15, to pick a wall-corner picture
-//
-// Outside the map counts as empty for `get` and SOLID for collision (walkers cannot leave).
+
 
 extern class __TmMath = "java.lang.Math" {
     static fn floor(x: Double) -> Double;
@@ -22,10 +11,9 @@ pub struct Tilemap {
     cols: Int,
     rows: Int,
     tiles: Vec<Int>,
-    solid: Vec<Int>,      // by tile number: 1 stops walkers
+    solid: Vec<Int>,      
 }
 
-// What a `slide` came to: the new position, and whether a wall stopped the move along x and along z.
 pub struct Slide {
     x: Float,
     z: Float,
@@ -48,7 +36,6 @@ impl Tilemap {
         return col >= 0 && row >= 0 && col < self.cols && row < self.rows;
     }
 
-    // The tile at (col, row); 0 outside the map.
     fn get(&self, col: Int, row: Int) -> Int {
         if !self.inside(col, row) { return 0; }
         return self.tiles.get(row * self.cols + col);
@@ -59,7 +46,6 @@ impl Tilemap {
         self.tiles.set(row * self.cols + col, tile);
     }
 
-    // Sets every tile of the block from (c0, r0) to (c1, r1), both included.
     fn fill_rect(&mut self, c0: Int, r0: Int, c1: Int, r1: Int, tile: Int) {
         var r = r0;
         while r <= r1 {
@@ -72,7 +58,6 @@ impl Tilemap {
         }
     }
 
-    // Does tile number `tile` stop walkers?
     fn set_solid(&mut self, tile: Int, value: Bool) {
         if tile < 0 { return; }
         while self.solid.length() <= tile {
@@ -88,13 +73,11 @@ impl Tilemap {
         return self.solid.get(tile) != 0;
     }
 
-    // Is the cell solid? Outside the map is solid.
     fn is_solid(&self, col: Int, row: Int) -> Bool {
         if !self.inside(col, row) { return true; }
         return self.tile_is_solid(self.tiles.get(row * self.cols + col));
     }
 
-    // The column holding world x, the row holding world z (not clamped: they can lie outside the map).
     fn col_of(&self, x: Float) -> Int {
         return __TmMath::floor(((x - self.origin_x) / self.tile) as Double) as Int;
     }
@@ -111,12 +94,10 @@ impl Tilemap {
         return self.origin_z + ((row as Float) + 0.5f) * self.tile;
     }
 
-    // Is a solid tile at the world point?
     fn solid_at(&self, x: Float, z: Float) -> Bool {
         return self.is_solid(self.col_of(x), self.row_of(z));
     }
 
-    // Does the box (min_x, min_z) to (max_x, max_z) overlap any solid tile? (Touching an edge is not overlapping.)
     fn box_blocked(&self, min_x: Float, min_z: Float, max_x: Float, max_z: Float) -> Bool {
         let c0 = self.col_of(min_x + 0.0001f);
         let c1 = self.col_of(max_x - 0.0001f);
@@ -134,8 +115,6 @@ impl Tilemap {
         return false;
     }
 
-    // Moves the box centred on (x, z) with half-sizes (hx, hz) by (dx, dz) one axis at a time, stopping against solid tiles (snapped flush to the wall) and sliding along them.
-    // Meant for steps smaller than a tile (a frame's move).
     fn slide(&self, x: Float, z: Float, hx: Float, hz: Float, dx: Float, dz: Float) -> Slide {
         var nx = x;
         var nz = z;
@@ -170,8 +149,6 @@ impl Tilemap {
         return Slide { x: nx, z: nz, hit_x: hit_x, hit_z: hit_z };
     }
 
-    // Which of the four neighbours hold the same tile as (col, row): north (row - 1) is 1, east 2, south 4, west 8, added up (0 to 15). A tile with no like
-    // neighbour is 0, one in the middle of a block is 15: index a strip of 16 pictures with it. Outside the map counts as the same, so a map's edge has no border.
     fn neighbour_mask(&self, col: Int, row: Int) -> Int {
         let me = self.get(col, row);
         var mask = 0;
@@ -182,8 +159,6 @@ impl Tilemap {
         return mask;
     }
 
-    // The eight-neighbour version for "blob" tile sets: north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128. A corner only
-    // counts when both edges beside it are the same too (so there are 47 different results, as in a blob set).
     fn neighbour_mask8(&self, col: Int, row: Int) -> Int {
         let me = self.get(col, row);
         let n = self.same_or_outside(col, row - 1, me);
@@ -207,7 +182,6 @@ impl Tilemap {
         return self.tiles.get(row * self.cols + col) == tile;
     }
 
-    // A `nav` grid of the same size and place, with the solid tiles blocked.
     fn nav_grid(&self) -> NavGrid {
         var nav = NavGrid::new(self.origin_x, self.origin_z, self.tile, self.cols, self.rows);
         var r = 0;
@@ -222,7 +196,6 @@ impl Tilemap {
         return nav;
     }
 
-    // How many cells hold `tile`.
     fn count(&self, tile: Int) -> Int {
         var n = 0;
         var i = 0;
@@ -234,7 +207,6 @@ impl Tilemap {
     }
 }
 
-// A map from rows of text, one character per tile: '#' is tile 1, '1' to '9' those tiles, anything else (a space, '.') is empty. The map is as wide as the longest row.
 pub fn tilemap_from_rows(origin_x: Float, origin_z: Float, tile: Float, rows: &Vec<String>) -> Tilemap {
     var width = 0;
     var r = 0;

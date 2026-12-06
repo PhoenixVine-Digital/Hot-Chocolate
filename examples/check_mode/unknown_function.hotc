@@ -1,7 +1,5 @@
-// Regression: a call to a function that does not exist must be a CHECKER error (positioned, reported by
-// `SelfhostCLI check` and by the IDE), not a codegen crash ("Call to ... not implemented this phase") that the
-// type-check phase never saw. INTENTIONALLY invalid -- `SelfhostCLI check` on this file reports
-// `unknown function 'does_not_exist'` at the call line and exits 1.
+
+
 fn main() {
     let n = does_not_exist(3);
     print("{n}");

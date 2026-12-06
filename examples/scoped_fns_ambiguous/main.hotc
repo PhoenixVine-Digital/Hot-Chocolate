@@ -1,4 +1,4 @@
-// Expected: a compile error -- `describe` is declared in both `audio` and `video` and this file's module has none of its own, so it must say which with `import`.
+
 fn main() {
     print(describe());
 }

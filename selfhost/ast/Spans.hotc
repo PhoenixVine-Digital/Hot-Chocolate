@@ -1,17 +1,5 @@
 module hc.selfhost.ast;
 
-// --- Expression source spans, kept OUT of the AST ---
-//
-// Type errors want to underline the exact expression, but `Expr` carries no position (only `Stmt` has a line), and
-// adding a field to its ~35 variants would touch every construction site and every `match` in the compiler. So the
-// parser records "this expression object covers source offsets [start, end)" in a side table keyed by the object's
-// IDENTITY (`java.util.IdentityHashMap`), and the type checker looks the expression it is checking up in it.
-//
-// Only populated in analysis mode (the IDE / `SelfhostCLI check`): the parser records only when it was handed the
-// lexer's token offsets, so an ordinary build pays nothing. Passes that rebuild expressions (`rewrite_unit_expr`,
-// `fold_const_expr`) copy the span onto the node they return; nodes a pass synthesizes simply have none, and the
-// checker then falls back to the nearest enclosing expression's span (and finally the statement's line).
-
 extern class JIdentityMapSp = "java.util.IdentityHashMap" {
     fn new() -> Self;
     fn put(&self, k: JObjectSp, v: JObjectSp) -> JObjectSp;
@@ -36,22 +24,18 @@ pub fn span_record(e: &Expr, start: Int, end: Int) {
     expr_span_table.put(e as JObjectSp, Span { start: start, end: end } as JObjectSp);
 }
 
-// The recorded [start, end) of `e`, or `null` when none was recorded for this exact object.
 pub fn span_lookup(e: &Expr) -> Span? {
     let found = expr_span_table.get(e as JObjectSp);
     if found == null { return null; }
     return found as Span;
 }
 
-// `to` takes over `from_span` (a result looked up BEFORE `from` was consumed by a rebuilding pass).
 pub fn span_copy_to(from_span: Span?, to: &Expr) {
     if from_span == null { return; }
     let sp = from_span as Span;
     span_record(to, sp.start, sp.end);
 }
 
-// Spans for declaration nodes the checker reports against (an `impl`'s header), recorded by the parser and read by the
-// analysis driver straight after parsing -- BEFORE any pass rebuilds the declaration.
 pub fn span_record_impl(o: &ImplDecl, start: Int, end: Int) {
     expr_span_table.put(o as JObjectSp, Span { start: start, end: end } as JObjectSp);
 }
@@ -61,14 +45,6 @@ pub fn span_lookup_impl(o: &ImplDecl) -> Span? {
     if found == null { return null; }
     return found as Span;
 }
-
-// --- Which concrete function a generic call resolved to ---
-//
-// The type checker infers a generic call's type arguments from its argument types -- and, for a type parameter that appears
-// only as a generic interface's result, from a lambda argument's body. Code generation keeps its own, simpler copy of the
-// inference (from argument types alone), which cannot see a lambda's result type. So the checker records the mono name it
-// settled on (`"vec_map$Int$Int"`) against the call expression's identity, and code generation reads it back when it has one.
-// Unlike the span table this is populated in every build.
 
 pub static generic_call_table: JIdentityMapSp = JIdentityMapSp::new();
 
@@ -80,17 +56,11 @@ pub fn generic_call_record(e: &Expr, mono_name: String) {
     generic_call_table.put(e as JObjectSp, mono_name as JObjectSp);
 }
 
-// The recorded mono name for the call `e`, or `""`.
 pub fn generic_call_lookup(e: &Expr) -> String {
     let found = generic_call_table.get(e as JObjectSp);
     if found == null { return ""; }
     return found as String;
 }
-
-// --- Method calls that resolve to a free function ---
-//
-// `xs.map(f)` where `Vec` has no `map` method but `vec_map` is a function: the checker rewrites the call to `vec_map(xs, f)` and
-// records the rewrite here (method-call expression -> call expression); codegen compiles the recorded call.
 
 pub static ufcs_table: JIdentityMapSp = JIdentityMapSp::new();
 
@@ -110,13 +80,6 @@ pub fn ufcs_lookup(e: &Expr) -> Expr {
     return ufcs_table.get(e as JObjectSp) as Expr;
 }
 
-// --- How many type arguments each generic declaration takes ---
-//
-// A generic instantiation is named by joining its arguments with `$` (`"Fn1$Int$String"`), and a nested generic argument
-// contributes its own `$`s -- so `"Fn1$Vec$Int$Int"` could be `Fn1<Vec<Int>, Int>` or `Fn1<Vec, Int$Int>`. Splitting a TWO-argument
-// name correctly needs to know that `Vec` takes one argument. `compile_program` registers the arity of every generic struct, enum,
-// interface and function here before checking, and `split_two_args` uses it.
-
 extern class JHashMapAr = "java.util.HashMap" {
     fn new() -> Self;
     fn put(&self, k: JObjectSp, v: JObjectSp) -> JObjectSp;
@@ -135,7 +98,6 @@ pub fn generic_arity_register(name: String, arity: Int) {
     generic_arity_table.put(name as JObjectSp, text as JObjectSp);
 }
 
-// 0 for anything that is not a registered generic declaration.
 pub fn generic_arity_of(name: String) -> Int {
     var key = name;
     if key.length() > 4 && key.substring(0, 4) == "dyn " { key = key.substring(4, key.length()); }
@@ -150,7 +112,6 @@ pub struct TwoArgs {
     second: String,
 }
 
-// The `$`-separated pieces of `name`, base first.
 fn arity_tokens(name: String) -> Vec<String> {
     var out = vec_of("");
     out.clear();
@@ -167,8 +128,6 @@ fn arity_tokens(name: String) -> Vec<String> {
     return out;
 }
 
-// How many tokens the type argument starting at `i` spans: 1 for a plain type, more for a generic one (`Vec` takes one argument, so
-// `Vec$Int` spans 2; `Result$Int$String` spans 3; and so on, recursively).
 fn arity_arg_len(tokens: &Vec<String>, i: Int) -> Int {
     if i >= tokens.length() { return 1; }
     let ar = generic_arity_of(tokens.get(i));
@@ -192,23 +151,18 @@ fn arity_join(tokens: &Vec<String>, from: Int, to: Int) -> String {
     return out;
 }
 
-// Splits `"Base$A$B"` into its two type arguments, honouring nested generic arguments (`"Fn1$Vec$Int$Int"` is `Vec$Int` and
-// `Int`). A name whose pieces are not registered as generic falls back to "first piece, then the rest".
 pub fn split_two_args(name: String) -> TwoArgs {
     let tokens = arity_tokens(name);
     if tokens.length() < 3 { return TwoArgs { first: arity_join(&tokens, 1, tokens.length()), second: "" }; }
     let first_len = arity_arg_len(&tokens, 1);
     let second_start = 1 + first_len;
     if second_start >= tokens.length() {
-        // the registered arities consume everything into the first argument (an unregistered name): the plain split
+        
         return TwoArgs { first: tokens.get(1), second: arity_join(&tokens, 2, tokens.length()) };
     }
     return TwoArgs { first: arity_join(&tokens, 1, second_start), second: arity_join(&tokens, second_start, tokens.length()) };
 }
 
-// Splits the tail of a generic name -- the type arguments after the base, joined with `$` -- into exactly `n` arguments, honouring
-// nested generic arguments. The last argument takes whatever is left. (`split_n_args("Vec$Int$String$Bool", 3)` is
-// `Vec$Int`, `String`, `Bool`.)
 pub fn split_n_args(args: String, n: Int) -> Vec<String> {
     var out = vec_of("");
     out.clear();
@@ -229,9 +183,6 @@ pub fn split_n_args(args: String, n: Int) -> Vec<String> {
     return out;
 }
 
-// The names of a packed type parameter list: `"B|C|D"` is the second parameter `B` followed by the third and fourth. A generic
-// declaration keeps its first two parameters in `type_param` / `type_param2`; any parameters after the first are stored together in
-// `type_param2`, separated by `|`.
 pub fn pack_names(pack: String) -> Vec<String> {
     var out = vec_of("");
     out.clear();
@@ -252,9 +203,6 @@ pub fn pack_count(pack: String) -> Int {
     return pack_names(pack).length();
 }
 
-
-// Replaces every name of the packed parameter list `pack` (see `pack_names`) in the type string `ftype` with its own argument,
-// all at once, so one parameter's argument is never mistaken for another parameter's name. `arg` is the arguments joined with `$`.
 pub fn substitute_field_type_pack(ftype: String, pack: String, arg: String) -> String {
     let names = pack_names(pack);
     let args = split_n_args(arg, names.length());
@@ -300,7 +248,6 @@ pub fn substitute_field_type_pack(ftype: String, pack: String, arg: String) -> S
     return result;
 }
 
-// How many type arguments the `$`-joined tail `args` holds, counting a generic argument (`Vec$Int`) as one.
 pub fn count_type_args(args: String) -> Int {
     if args.length() == 0 { return 0; }
     let tokens = arity_tokens(args);

@@ -1,7 +1,4 @@
-// Trailing-block DSL sugar -- `recv.method(args) { stmts }` desugars to
-// `recv.method(args, || { stmts })`. See `HOTC_MC_IDEAS.md`'s own "Trailing-block DSL syntax"
-// entry. Proves the sugared and explicit-lambda forms produce IDENTICAL results, both for the
-// "parens + trailing block" shape and the "bare method name, no parens" shape.
+
 
 extern class FakeObj = "java.lang.Object" {}
 
@@ -14,14 +11,14 @@ struct FakeRegistry {
     enabled: Bool,
 }
 impl FakeRegistry {
-    // Calls the supplier and returns a fixed string -- real proof the lambda body actually runs.
+    
     fn register(&self, name: String, supplier: &dyn FakeSupplier) -> String {
         let obj = supplier.get();
         var ran = "no";
         if obj != null { ran = "yes"; }
         return "registered:" + name + ":ran=" + ran;
     }
-    // Zero-arg overload -- exercises the bare `recv.method { ... }` (no parens at all) shape.
+    
     fn ping(&self, supplier: &dyn FakeSupplier) -> String {
         let obj = supplier.get();
         var ran = "no";
@@ -37,9 +34,8 @@ struct FakeItem {
 pub fn main(args: [String]) {
     let r = FakeRegistry { tag: 0, enabled: true };
 
-    // Explicit lambda form.
     let explicit = r.register("a", || { return FakeItem { id: 1 } as FakeObj; });
-    // Trailing-block sugar, parens present.
+    
     let sugared = r.register("a") { return FakeItem { id: 1 } as FakeObj; };
     print(explicit);
     print(sugared);
@@ -49,7 +45,6 @@ pub fn main(args: [String]) {
         print("FAIL");
     }
 
-    // Trailing-block sugar, no parens at all (bare method name).
     let bare = r.ping { return FakeItem { id: 2 } as FakeObj; };
     print(bare);
     if bare == "ping:ran=yes" {
@@ -58,10 +53,6 @@ pub fn main(args: [String]) {
         print("FAIL");
     }
 
-    // Make sure an if-condition ending in a BARE field access, with the `{` belonging to the
-    // if's own BODY, still parses correctly -- the real ambiguity this feature had to avoid (a
-    // real, reproduced self-hosting failure found wiring this up: without the `no_struct_lit`
-    // guard, this `{` was wrongly consumed as a trailing lambda ON `r.enabled`).
     if r.enabled {
         print("PASS: if-condition unaffected");
     } else {

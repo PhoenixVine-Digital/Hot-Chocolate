@@ -1,30 +1,4 @@
-// content: a game's data tables in JSON files, read with errors that say where -- `use content;` (needs `json`, `strings`).
-//
-// Things a designer changes (what a recipe costs, how many notes a mission wants, what an item is called) belong in a file the game reads, not in code: change the file and, with
-// `eng.assets.load_text` and `set_watch`, the running game reads it again. A `ContentReader` reads the values of a parsed file and keeps a list of every problem it finds
-// instead of stopping at the first, each with the place in the file ("recipes[2].cost.stone: expected a number, found text"), and `check_keys` catches a mistyped name
-// ("missions[0]: unknown setting 'neeed' (did you mean 'need'?)"). The game then keeps the old tables when the new file has problems, and shows the list.
-//
-//     var r = ContentReader::new();
-//     match json_parse(text) {
-//         Ok { value: doc } => {
-//             let list = r.list(&doc, "", "recipes");
-//             var i = 0;
-//             while i < json_len(&list) {
-//                 match json_at(&list, i) {
-//                     Some { value: entry } => {
-//                         let path = "recipes[{i}]";
-//                         r.check_keys(&entry, path, &known_keys);
-//                         let count = r.int(&entry, path, "count", 1);
-//                     }
-//                     None => {}
-//                 }
-//                 i = i + 1;
-//             }
-//         }
-//         Err { error } => { r.problem("", error); }
-//     }
-//     if r.ok() { use the tables } else { show r.errors }
+
 
 use json;
 use strings;
@@ -33,7 +7,6 @@ pub struct ContentReader {
     errors: Vec<String>,
 }
 
-// What a JSON value is: 0 a number, 1 text, 2 true or false, 3 a list, 4 an object, 5 nothing.
 pub fn content_kind(j: &Json) -> Int {
     match j {
         JsonNumber { value } => { return 0; }
@@ -59,7 +32,6 @@ fn content_join(path: String, key: String) -> String {
     return path + "." + key;
 }
 
-// How many single-character changes turn one word into another.
 pub fn content_distance(a: String, b: String) -> Int {
     var prev = Vec<Int> { data: [], len: 0 };
     var j = 0;
@@ -84,7 +56,6 @@ pub fn content_distance(a: String, b: String) -> Int {
     return prev.get(b.length());
 }
 
-// The word of `choices` nearest to `word` when it is close enough to be a typing mistake (two changes or fewer, and under half the word), else "".
 pub fn content_suggest(word: String, choices: &Vec<String>) -> String {
     var best = "";
     var best_d = 100;
@@ -107,12 +78,10 @@ impl ContentReader {
         return self.errors.length() == 0;
     }
 
-    // Adds a problem at a place in the file.
     fn problem(&mut self, path: String, text: String) {
         if path.length() == 0 { self.errors.push(text); } else { self.errors.push("{path}: {text}"); }
     }
 
-    // The value of `key` as a number: `default_value` when it is not there; a problem (and the default) when it is something else.
     fn num(&mut self, j: &Json, path: String, key: String, default_value: Float) -> Float {
         if !json_has(j, key) { return default_value; }
         let v = json_get_or_null(j, key);
@@ -123,7 +92,6 @@ impl ContentReader {
         return json_as_double(&v, default_value as Double) as Float;
     }
 
-    // The value of `key` as a number with all its digits (`num` gives a `Float`, which keeps about seven: not enough for a cost of 12345678901).
     fn num_d(&mut self, j: &Json, path: String, key: String, default_value: Double) -> Double {
         if !json_has(j, key) { return default_value; }
         let v = json_get_or_null(j, key);
@@ -134,7 +102,6 @@ impl ContentReader {
         return json_as_double(&v, default_value);
     }
 
-    // The same for a whole number (a number with a fraction is a problem).
     fn int(&mut self, j: &Json, path: String, key: String, default_value: Int) -> Int {
         let n = self.num(j, path, key, default_value as Float);
         if n != ((n as Int) as Float) {
@@ -154,7 +121,6 @@ impl ContentReader {
         return json_as_string(&v, default_value);
     }
 
-    // A list under `key` (an empty one when it is not there; a problem when it is something else).
     fn list(&mut self, j: &Json, path: String, key: String) -> Json {
         if !json_has(j, key) { return json_array(); }
         let v = json_get_or_null(j, key);
@@ -165,7 +131,6 @@ impl ContentReader {
         return v;
     }
 
-    // An object under `key` (an empty one when it is not there; a problem when it is something else).
     fn object(&mut self, j: &Json, path: String, key: String) -> Json {
         if !json_has(j, key) { return json_object(); }
         let v = json_get_or_null(j, key);
@@ -176,7 +141,6 @@ impl ContentReader {
         return v;
     }
 
-    // Reports every key of the object `j` that is not in `known`, with the nearest known name when it looks like a typing mistake.
     fn check_keys(&mut self, j: &Json, path: String, known: &Vec<String>) {
         let keys = json_keys(j);
         var i = 0;
@@ -193,7 +157,6 @@ impl ContentReader {
         }
     }
 
-    // Reports a value that should be one of a list of words (the stat of a mission, the name of an item). Gives whether it was.
     fn check_word(&mut self, path: String, word: String, known: &Vec<String>) -> Bool {
         if known.contains(word) { return true; }
         let guess = content_suggest(word, known);

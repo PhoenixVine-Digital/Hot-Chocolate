@@ -1,4 +1,4 @@
-// `physics` sleeping, and standing on a `Heightfield`, checked with `use testing;`. A good run prints one line: "physics ground: N passed, 0 failed".
+
 use physics;
 use testing;
 use vec;
@@ -6,7 +6,7 @@ use vec;
 fn main() {
     var t = Tests::new("physics ground");
     let dt = 1.0f / 60.0f;
-    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        
 
     t.section("sleeping");
     var crate = Body::new(0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);

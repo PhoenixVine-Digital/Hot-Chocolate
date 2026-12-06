@@ -1,38 +1,5 @@
 module hc.selfhost.types;
 
-// The self-hosted subset's own type-model, pulled out of `Checker.hotc` into its own file --
-// mirrors the real compiler's own `Types.kt`/`sema/Types.kt` split from `Checker.kt`: the DATA
-// SHAPE of "what a type is" and "what a fn/struct/extern-method signature looks like" is a
-// separate concern from the ALGORITHM that walks the AST assigning and checking those types
-// (`Checker.hotc`'s own `TyChecker`), and both `Checker.hotc` and `Codegen.hotc` need this same
-// shared vocabulary (`Codegen.hotc` builds real `FnSig`/`Ty` values of its own when re-deriving a
-// generic-fn instantiation's signature, see that file's own header) -- previously each kept its
-// own near-duplicate copy of `Ty`/`FnSig`/`ty_from_name`/`empty_ty_vec`/`param_types_of` (harmless
-// under the flat bootstrap namespace, since the two copies never collided, but genuine duplication
-// all the same). One canonical copy here now, referenced by both.
-//
-// **Scope cut, disclosed, same as always**: this is NOT a full port of the real `Ty` sealed class
-// (no `Arena`/`Dyn`/`Enum`/`JavaExtern` variants -- see `Checker.hotc`'s own long-standing header
-// for why: no arena structs, no interface/dyn types). `Float`/`Double` used to be missing too (this
-// comment used to say so) -- ported the same scoped way `Long` already was: real arithmetic/
-// comparison/cast/slot support (see `Codegen.hotc`'s own `alloc_slot` header). `Long`/`Char` BOTH
-// now have real literal syntax too (`123L`, `'a'` -- fixed 2026-09-23, see `ARCHITECTURE.md`'s own
-// matching entry and `Ast.hc`'s own `Expr.LongLit`/`Expr.CharLit` headers); this comment used to
-// say neither did (`Long` only reachable via `as Long`, silently truncating through `Int`-width
-// precision first when it WAS written as a suffixed numeral) -- stale as of that fix. `Byte` is
-// the one still genuinely cast-only (`as Byte`), a disclosed, intentional scope cut matching
-// Java's own lack of a byte-literal suffix, not an oversight. `Char`/`Byte` are BOTH JVM int-
-// category primitives (same operand-stack representation and arithmetic/comparison opcodes
-// `Int` already uses -- `IADD`/`IF_ICMPEQ`/
-// etc. work unchanged), so the real NEW work for them was narrower than `Long`/`Float`/`Double`
-// needed: real narrowing-cast opcodes (`i2c`=146/`i2b`=145, since `Int` -> `Char`/`Byte` can
-// genuinely lose information, unlike widening to `Int` which is a free relabel) and real per-type
-// JVM array opcodes (`CALOAD`/`CASTORE`, `BALOAD`/`BASTORE` -- `Codegen.hotc`'s own `array_load_
-// opcode_cg`/`_store_`/`newarray_atype_cg` headers), not a whole new arithmetic-opcode family.
-// `TyStruct` is this subset's one field-carrying variant, and doubles as the catch-all for both
-// real structs AND enums (see `Checker.hotc`'s own comments on `variant_owner`) -- there's no
-// separate `TyEnum` tag the way the real `Ty.Enum` is distinct from `Ty.Struct`.
-
 pub enum Ty {
     TyInt, TyBool, TyStr, TyUnit, TyUnknown, TyLong, TyFloat, TyDouble, TyChar, TyByte,
     TyStruct { name: String },
@@ -43,39 +10,26 @@ pub struct FnSig {
     ret_type: Ty,
 }
 
-// A struct's real field table -- `field_types` holds type *names* (not `Ty`) so it stays `Copy`-
-// friendly to store/compare, resolved to a real `Ty` via `ty_from_name` only where one is needed.
 pub struct StructInfo {
     field_names: Vec<String>,
     field_types: Vec<String>,
 }
 
-// A generic struct declaration (`struct Box<T> { ... }`), kept separate from a real, directly-
-// usable field table until something actually asks for a concrete instantiation -- see
-// `Checker.hotc`'s own `ensure_instantiated` header.
 pub struct GenericTemplate {
     type_param: String,
     field_names: Vec<String>,
     field_types: Vec<String>,
-    // `struct HashMap<K, V> { ... }` -- see `Ast.hc`'s own `StructDecl.type_param2` header.
+    
     type_param2: Option<String>,
 }
 
-// A generic enum declaration (`enum Option<T> { ... }`), mirroring `GenericTemplate` -- kept as
-// the raw `Vec<EnumVariant>` rather than pre-flattened, since `ensure_instantiated` needs to
-// substitute `T` inside each variant's own field list separately before re-registering the union
-// (see `Checker.hotc`'s own `register_enum` header). Depends on `EnumVariant` (`Ast.hotc`) --
-// fine under the flat bootstrap namespace every other cross-file reference here already relies on.
 pub struct GenericEnumTemplate {
     type_param: String,
     variants: Vec<EnumVariant>,
-    // `enum Result<T, E> { ... }` -- see `Ast.hc`'s own `EnumDecl.type_param2` header.
+    
     type_param2: Option<String>,
 }
 
-// A real `extern class` method's signature -- `param_types`/`ret_type` are type *names* (`"Self"`
-// as a real, literal `ret_type` value meaning "this extern class's own type"), same `Copy`-
-// friendly-string convention `FnSig`/`StructInfo` already use.
 pub struct ExternMethodInfo {
     param_types: Vec<String>,
     ret_type: String,
@@ -106,11 +60,6 @@ pub fn ty_from_name(name: String) -> Ty {
     return TyStruct { name: name };
 }
 
-// Called exactly once per `Ty` value at the top of whichever fn needs to compare it (`Ty` isn't
-// `Copy` -- comparing the SAME value against multiple candidates moves it on the first comparison,
-// making a second compile error) -- the string result IS `Copy`, safe to compare against as many
-// literals as needed afterward, unlike the `Ty` enum value itself. See `Checker.hotc`'s own
-// former header for the real bug this convention was established to work around.
 pub fn ty_name(t: Ty) -> String {
     match t {
         TyInt => { return "Int"; }
@@ -140,9 +89,6 @@ pub fn param_types_of(params: Vec<Param>) -> Vec<Ty> {
     return out;
 }
 
-// `Param.is_ref` per param, in order -- see that field's own header. Shared by `Checker.hotc`
-// (`fn_param_is_ref`/`method_param_is_ref`/`static_method_param_is_ref`) and `Codegen.hotc`'s own
-// top-level fn registration, mirroring `param_types_of`'s own "one fn, both files" split exactly.
 pub fn param_is_ref_of(params: Vec<Param>) -> Vec<Bool> {
     var out = vec_of(true);
     var real = Vec { data: out.data, len: 0 };
@@ -154,8 +100,6 @@ pub fn param_is_ref_of(params: Vec<Param>) -> Vec<Bool> {
     return real;
 }
 
-// `Param.is_mut_ref` per param, in order -- `param_is_ref_of`'s own exact shape, for Phase 3
-// borrow checking's shared/exclusive distinction.
 pub fn param_is_mut_ref_of(params: Vec<Param>) -> Vec<Bool> {
     var out = vec_of(true);
     var real = Vec { data: out.data, len: 0 };

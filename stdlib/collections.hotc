@@ -1,54 +1,5 @@
-// Real hashed collections -- see `COLLECTIONS_IDEAS.md` for the full design reasoning (why this
-// can't just be an `extern class` binding over `java.util.HashMap`, and why it's two separate,
-// concrete-key-type structs rather than one arbitrary-`K` generic map). Opt-in via `use
-// collections;`. Depends on `vec` (bucket storage) and `option` (`get`'s own return type).
-//
-// **A real, previously-undocumented generics constraint found writing this file**: this
-// compiler's generic-instantiation machinery only ever resolves a type parameter by unifying it
-// against a REAL ARGUMENT VALUE somewhere in the call chain (exactly why `vec_of<T>(first: T)`/
-// `registry_new<T>(firstKey, firstValue: T)` take a value up front, never offering a bare no-arg
-// `new()`) -- there is no "infer from the assignment's declared LHS type" path for a call with
-// nothing to unify against. Confirmed two ways: a `static fn new() -> Box<V>` inside `impl Box<V>`
-// silently monomorphized to the literal placeholder name `V` instead of a real type when called as
-// `Box::new()`; the same static method taking a real `V`-typed argument STILL failed ("expects V,
-// got Int") -- generic inference through a `static fn` declared inside `impl Struct<V> { ... }`
-// doesn't work reliably at all, only a plain top-level `fn f<V>(...)` does (unifying `V` from a
-// REAL argument, same mechanism `vec_of`/`registry_new` already rely on). Ordinary `&self`/`&mut
-// self` INSTANCE methods inside `impl Struct<V> { ... }` work fine (proven: `Vec<T>`'s own `push`/
-// `get`/`set` already do this) since `V` there comes from the receiver's own already-resolved
-// concrete type, not fresh inference. Consequence for this file's own design: `HashMap<V>`/
-// `IntHashMap<V>` are built by plain top-level `fn hash_map_new<V>(...)`/`fn int_hash_map_new<V>
-// (...)` functions (mirroring `registry_new`'s own shape exactly, including requiring a real first
-// key/value pair -- there is no bare `HashMap::new()`), and every internal `None`/`Some { ... }`
-// construction is routed through a small `&self` HELPER METHOD returning it in `return` position
-// (the one other place bare `None`/`Some { value }` sugar is confirmed to resolve correctly,
-// alongside a `match` arm and a function's own `return`) rather than written inline as an
-// explicitly-qualified `Option<...>::None {}` expression -- that explicit form only accepts a
-// SINGLE bare identifier as its type argument (`Parser.hotc`'s own expression-level generic-enum-
-// variant parsing, a real, narrower scope cut than `type_name_ref`'s fuller recursive generic-type
-// support used for declarations), so it can never spell a compound type like `Vec<Entry<V>>`
-// directly. Every helper method/function below exists ONLY because of this constraint -- there is
-// no other new capability being added, they're all pure plumbing around bare `None`/`Some`.
-//
-// ```
-// use collections;
-//
-// fn main() {
-//     var cache = hash_map_new("assets/checker.png", tex);
-//     cache.register("assets/other.png", tex2);
-//     match cache.get("assets/checker.png") {
-//         Some { value } => { print("cached"); }
-//         None => { print("miss"); }
-//     }
-//
-//     var by_id = int_hash_map_new(entity_id, PlayerPos { x: 4.0f, y: 0.0f, z: 0.0f });
-// }
-// ```
 
-// A real, hand-rolled polynomial rolling hash (`h = h * 31 + codepoint`, same shape Java's own
-// `String.hashCode()` uses, but genuinely computed in HC rather than calling into it) -- built
-// from `.length()`/`.codePointAt(Int)`, the same real `String` methods `Lexer.hotc`'s own
-// `peek`/`peek2` already use, no JDK hashing dependency at all.
+
 pub fn hash_string_hc(s: String) -> Int {
     var h = 0;
     var i = 0;
@@ -59,10 +10,6 @@ pub fn hash_string_hc(s: String) -> Int {
     }
     return h;
 }
-
-// --- ordering for iteration -------------------------------------------------------------------------------------------
-// Merge sorts over entry lists, used by `HashMap<V>` / `IntHashMap<V>` so their `keys()`, `values()` and `entries()` come
-// out in ascending key order (strings compare code unit by code unit).
 
 pub fn collections_str_cmp(a: String, b: String) -> Int {
     var i = 0;
@@ -75,42 +22,21 @@ pub fn collections_str_cmp(a: String, b: String) -> Int {
     return a.length() - b.length();
 }
 
-// One key/value pair inside a bucket -- `HashMap<V>`'s own flat unit, mirrors `RegistryEntry<T>`
-// (`registry.hotc`) exactly.
 pub struct Entry<V> {
     key: String,
     value: V,
 }
 
-// String-keyed hash map -- real O(1)-average `get`/`register`/`remove`, replacing `Registry<T>`'s
-// own O(n) linear scan for anything that outgrows a handful of entries (an asset cache keyed by
-// path, say). `buckets` is a `Vec<Option<Vec<Entry<V>>>>` (grown by full rehash, never resized in
-// place) -- each slot starts `None`, promoted to `Some` holding a real `Vec<Entry<V>>` on that
-// bucket's first insert. Deliberately `Vec<Option<...>>`, NOT a raw `[Option<Vec<Entry<V>>>]`
-// array field -- this language's own array-type syntax (`Parser.hotc`'s own `type_name_ref`) only
-// accepts a BARE type name inside `[...]`, not a full generic type expression, a real, second
-// narrower parser scope cut found writing this file (see this file's own top header for the
-// first). Routing through `Vec<T>` instead sidesteps it (generic type ARGUMENTS parse fully
-// recursively already -- confirmed by `Option<Vec<Bool>>` already existing in the compiler's own
-// self-hosted output) and reuses its own proven growth logic for free.
 pub struct HashMap<V> {
     buckets: Vec<Option<Vec<Entry<V>>>>,
     bucket_count: Int,
     size: Int,
 }
 
-// See this file's own top header -- `hint` is used ONLY to let the checker resolve `V` (the exact
-// same real-argument-driven inference `vec_of`/`registry_new` already rely on); its actual value
-// is discarded.
 pub fn make_empty_bucket_hc<V>(hint: V) -> Option<Vec<Entry<V>>> {
     return None;
 }
 
-// "Last write wins," same semantics `Registry<T>::register` already documents -- reused
-// deliberately (see `COLLECTIONS_IDEAS.md`'s own "reuse the verb" decision) so a caller migrating
-// FROM `Registry<T>` TO this type for the performance win changes nothing but the type name.
-// Mirrors `registry_new`'s own shape exactly, including requiring a real first key/value (see this
-// file's own top header for why there's no bare `HashMap::new()`).
 pub fn hash_map_new<V>(first_key: String, first_value: V) -> HashMap<V> {
     var m = HashMap<V> {
         buckets: vec_of(make_empty_bucket_hc(first_value)),
@@ -125,8 +51,6 @@ pub fn hash_map_new<V>(first_key: String, first_value: V) -> HashMap<V> {
     return m;
 }
 
-// An empty map. `hint` is only there so the checker can resolve `V` (its value is discarded) -- the same trick the
-// `*_new` constructors use, without needing a first entry to seed the map with.
 pub fn hash_map_empty<V>(hint: V) -> HashMap<V> {
     var m = HashMap<V> {
         buckets: vec_of(make_empty_bucket_hc(hint)),
@@ -157,12 +81,6 @@ impl HashMap<V> {
         return None;
     }
 
-    // `&` (real bitwise AND -- `Parser.hotc`'s own `bitwise_and`, `Codegen.hotc`'s own `IAND`
-    // emission, confirmed alongside this file's own design doc) against `bucket_count - 1` --
-    // correct for a NEGATIVE `hash` too, since ANDing against a mask with only low bits set always
-    // yields a non-negative result regardless of the input's sign, unlike `hash % bucket_count`
-    // (which can itself be negative for a negative `hash`, needing a separate `abs(...)` fix-up
-    // this approach never needs).
     fn bucket_index_for(&self, key: String) -> Int {
         let h = hash_string_hc(key);
         return h & (self.bucket_count - 1);
@@ -224,10 +142,6 @@ impl HashMap<V> {
         }
     }
 
-    // Swap-with-last + pop inside the bucket's own `Vec` -- order within a bucket was never
-    // meaningful to begin with, same "cheap removal, no shifting" convention `ECS_IDEAS.md`'s own
-    // archetype-row removal already established, rather than adding a new shifting `remove_at`
-    // method to `Vec<T>` just for this one caller.
     fn remove(&mut self, key: String) {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
@@ -253,7 +167,6 @@ impl HashMap<V> {
         }
     }
 
-    // The value for `key`, or `default_val` when `key` is absent.
     fn get_or(&self, key: String, default_val: V) -> V {
         match self.get(key) {
             Some { value } => { return value; }
@@ -261,7 +174,6 @@ impl HashMap<V> {
         }
     }
 
-    // Removes every entry (and shrinks back to the initial 16 buckets).
     fn clear(&mut self) {
         var fresh = vec_of(self.make_empty_bucket());
         while fresh.length() < 16 {
@@ -280,13 +192,6 @@ impl HashMap<V> {
         return self.size;
     }
 
-    // Iteration helpers -- real, deferred since `get`/`register`/`remove`/`contains_key` covered
-    // every concrete need this doc's own use cases had, until closing out `COLLECTIONS_IDEAS.md`'s
-    // own backlog made them worth shipping anyway. Each walks every bucket once (`O(bucket_count +
-    // size)`), building a real `Vec<T>` from the empty-`[]`-array-literal feature (`Vec<T> { data:
-    // [], len: 0 }`) rather than the older "seed with a throwaway element, then `.clear()`" trick --
-    // there's no real `V`/`Entry<V>` value in hand up front the way `vec_of(...)` would need one.
-    // Merge sort of an entry list by key, ascending (used by `keys()`/`values()`/`entries()`).
     fn sort_entries(&self, v: Vec<Entry<V>>) -> Vec<Entry<V>> {
         if v.length() <= 1 { return v; }
         let mid = v.length() / 2;
@@ -316,8 +221,6 @@ impl HashMap<V> {
         return out;
     }
 
-    // `keys()`, `values()` and `entries()` come back in ascending key order -- the same order every time, whatever order
-    // the entries were added in. (Each call sorts, O(n log n); keep the result if you need it more than once.)
     fn keys(&self) -> Vec<String> {
         let sorted = self.entries();
         var result = Vec<String> { data: [], len: 0 };
@@ -344,7 +247,6 @@ impl HashMap<V> {
         return self.sort_entries(self.raw_entries());
     }
 
-    // Every entry, in bucket order (the sorted public views below are built from this).
     fn raw_entries(&self) -> Vec<Entry<V>> {
         var result = Vec<Entry<V>> { data: [], len: 0 };
         var i = 0;
@@ -364,12 +266,6 @@ impl HashMap<V> {
         return result;
     }
 
-    // Doubles `bucket_count` and rehashes every existing entry into a fresh bucket array once the
-    // load factor crosses 0.75 (`size * 4 >= bucket_count * 3`, the integer-only equivalent of
-    // `size / bucket_count >= 0.75` -- avoids needing a `Float` cast just for this comparison).
-    // Real, bounded complexity (walks every entry exactly once) -- not attempted incrementally,
-    // matching this project's own "correctness first" discipline (`ECS_IDEAS.md`'s own archetype-
-    // storage section) rather than a more clever in-place growth scheme.
     fn maybe_resize(&mut self) {
         if self.size * 4 < self.bucket_count * 3 {
             return;
@@ -410,10 +306,6 @@ impl HashMap<V> {
     }
 }
 
-// Int-keyed hash map: real buckets, so any `Int` key works -- negative, sparse, huge. (It used to be a direct-indexed
-// array, which was cheaper for dense ids but crashed on a negative key and allocated gigabytes for a large sparse one.)
-// The hash is the key itself with its high bits folded in, so dense sequential keys (entity ids) still land in distinct
-// buckets. `keys()`, `values()` and `entries()` come back in ascending key order.
 pub struct IntHashMap<V> {
     buckets: Vec<Option<Vec<Entry2<Int, V>>>>,
     bucket_count: Int,
@@ -434,7 +326,6 @@ pub fn int_hash_map_new<V>(first_key: Int, first_value: V) -> IntHashMap<V> {
     return m;
 }
 
-// An empty map; `hint` only fixes `V` (see `hash_map_empty`).
 pub fn int_hash_map_empty<V>(hint: V) -> IntHashMap<V> {
     var m = IntHashMap<V> {
         buckets: vec_of(make_empty_int_bucket_hc(hint)),
@@ -465,12 +356,6 @@ impl IntHashMap<V> {
         return None;
     }
 
-    // `&` (real bitwise AND -- `Parser.hotc`'s own `bitwise_and`, `Codegen.hotc`'s own `IAND`
-    // emission, confirmed alongside this file's own design doc) against `bucket_count - 1` --
-    // correct for a NEGATIVE `hash` too, since ANDing against a mask with only low bits set always
-    // yields a non-negative result regardless of the input's sign, unlike `hash % bucket_count`
-    // (which can itself be negative for a negative `hash`, needing a separate `abs(...)` fix-up
-    // this approach never needs).
     fn bucket_index_for(&self, key: Int) -> Int {
         let h = int_hash_hc(key);
         return h & (self.bucket_count - 1);
@@ -532,10 +417,6 @@ impl IntHashMap<V> {
         }
     }
 
-    // Swap-with-last + pop inside the bucket's own `Vec` -- order within a bucket was never
-    // meaningful to begin with, same "cheap removal, no shifting" convention `ECS_IDEAS.md`'s own
-    // archetype-row removal already established, rather than adding a new shifting `remove_at`
-    // method to `Vec<T>` just for this one caller.
     fn remove(&mut self, key: Int) {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
@@ -561,7 +442,6 @@ impl IntHashMap<V> {
         }
     }
 
-    // The value for `key`, or `default_val` when `key` is absent.
     fn get_or(&self, key: Int, default_val: V) -> V {
         match self.get(key) {
             Some { value } => { return value; }
@@ -569,7 +449,6 @@ impl IntHashMap<V> {
         }
     }
 
-    // Removes every entry (and shrinks back to the initial 16 buckets).
     fn clear(&mut self) {
         var fresh = vec_of(self.make_empty_bucket());
         while fresh.length() < 16 {
@@ -588,13 +467,6 @@ impl IntHashMap<V> {
         return self.size;
     }
 
-    // Iteration helpers -- real, deferred since `get`/`register`/`remove`/`contains_key` covered
-    // every concrete need this doc's own use cases had, until closing out `COLLECTIONS_IDEAS.md`'s
-    // own backlog made them worth shipping anyway. Each walks every bucket once (`O(bucket_count +
-    // size)`), building a real `Vec<T>` from the empty-`[]`-array-literal feature (`Vec<T> { data:
-    // [], len: 0 }`) rather than the older "seed with a throwaway element, then `.clear()`" trick --
-    // there's no real `V`/`Entry2<Int, V>` value in hand up front the way `vec_of(...)` would need one.
-    // Merge sort of an entry list by key, ascending (used by `keys()`/`values()`/`entries()`).
     fn sort_entries(&self, v: Vec<Entry2<Int, V>>) -> Vec<Entry2<Int, V>> {
         if v.length() <= 1 { return v; }
         let mid = v.length() / 2;
@@ -624,8 +496,6 @@ impl IntHashMap<V> {
         return out;
     }
 
-    // `keys()`, `values()` and `entries()` come back in ascending key order -- the same order every time, whatever order
-    // the entries were added in. (Each call sorts, O(n log n); keep the result if you need it more than once.)
     fn keys(&self) -> Vec<Int> {
         let sorted = self.entries();
         var result = Vec<Int> { data: [], len: 0 };
@@ -652,7 +522,6 @@ impl IntHashMap<V> {
         return self.sort_entries(self.raw_entries());
     }
 
-    // Every entry, in bucket order (the sorted public views below are built from this).
     fn raw_entries(&self) -> Vec<Entry2<Int, V>> {
         var result = Vec<Entry2<Int, V>> { data: [], len: 0 };
         var i = 0;
@@ -672,12 +541,6 @@ impl IntHashMap<V> {
         return result;
     }
 
-    // Doubles `bucket_count` and rehashes every existing entry into a fresh bucket array once the
-    // load factor crosses 0.75 (`size * 4 >= bucket_count * 3`, the integer-only equivalent of
-    // `size / bucket_count >= 0.75` -- avoids needing a `Float` cast just for this comparison).
-    // Real, bounded complexity (walks every entry exactly once) -- not attempted incrementally,
-    // matching this project's own "correctness first" discipline (`ECS_IDEAS.md`'s own archetype-
-    // storage section) rather than a more clever in-place growth scheme.
     fn maybe_resize(&mut self) {
         if self.size * 4 < self.bucket_count * 3 {
             return;
@@ -718,28 +581,6 @@ impl IntHashMap<V> {
     }
 }
 
-
-// Arbitrary-STRUCT-keyed hash map -- `HashMap2<K: Hashable + Eq, V>`, e.g. `HashMap2<ItemStack,
-// Int>`. A caller's own struct (`ItemStack`, an entity handle, anything) opts in by implementing
-// TWO small interfaces (`Hashable`'s `hash_key`, `Eq`'s `equals`); this works via genuine
-// two-type-param generics (`struct HashMap2<K, V> { ... }`/`fn hash_map2_new<K: Hashable + Eq,
-// V>(...)`, multi-bound `+`-joined the same way `Parser.hotc`'s own `fn_decl` already parses
-// `<T: A + B>`), added specifically for this -- see `COLLECTIONS_IDEAS.md`'s own "Status" note
-// and this file's own top header for the real generics-constraint work that took.
-//
-// **Real key VALUE equality, not just reference identity** -- `Eq`'s own `equals(&self, other:
-// &Self) -> Bool` uses this language's `Self` type, which turned out to need ZERO compiler
-// changes at all once actually tried (see `COLLECTIONS_IDEAS.md`'s own note): `Self` in an
-// INTERFACE's own declaration is just an ordinary type name string, never independently resolved
-// -- the real work happens in `impl Eq for ItemStack { fn equals(&self, other: &ItemStack) -> Bool
-// { ... } }`, which spells out its OWN concrete type directly (never literally writing `Self`),
-// and this language's real, loose/structural interface checking (no abstract per-interface body
-// check against an unresolved `Self`) never needed to resolve what `Self` "really is" at the
-// declaration site at all. `HashMap2`'s own `register`/`get`/`remove` call `stored_key.equals
-// (&key)` instead of `==` (JVM reference identity for a plain struct, see `Codegen.hotc`'s own
-// header on its `==`/`!=` codegen) -- so two SEPARATE `ItemStack` instances describing the same
-// item/count ARE now correctly treated as the same key, as long as `ItemStack` implements `Eq`
-// honestly (comparing real fields, not identity itself).
 pub interface Hashable {
     fn hash_key(&self) -> Int;
 }
@@ -759,16 +600,10 @@ pub struct HashMap2<K, V> {
     size: Int,
 }
 
-// See this file's own top header -- `hint_k`/`hint_v` are used ONLY to let the checker resolve
-// `K`/`V`; their actual values are discarded. Unbounded on purpose (this helper never calls
-// `hash_key`, so it has no need for `K: Hashable`).
 pub fn make_empty_bucket2_hc<K, V>(hint_k: K, hint_v: V) -> Option<Vec<Entry2<K, V>>> {
     return None;
 }
 
-// Mirrors `hash_map_new`'s own shape (see this file's own top header for why there's no bare
-// `HashMap2::new()`) -- `K: Hashable + Eq` gives a real, early, named error if the caller's own
-// struct never wrote `impl Hashable for ItemStack { ... }`/`impl Eq for ItemStack { ... }`.
 pub fn hash_map2_new<K: Hashable + Eq, V>(first_key: K, first_value: V) -> HashMap2<K, V> {
     var m = HashMap2<K, V> {
         buckets: vec_of(make_empty_bucket2_hc(first_key, first_value)),
@@ -783,7 +618,6 @@ pub fn hash_map2_new<K: Hashable + Eq, V>(first_key: K, first_value: V) -> HashM
     return m;
 }
 
-// An empty map; `hint_k`/`hint_v` only fix `K`/`V` (see `hash_map_empty`).
 pub fn hash_map2_empty<K: Hashable + Eq, V>(hint_k: K, hint_v: V) -> HashMap2<K, V> {
     var m = HashMap2<K, V> {
         buckets: vec_of(make_empty_bucket2_hc(hint_k, hint_v)),
@@ -900,7 +734,6 @@ impl HashMap2<K, V> {
         }
     }
 
-    // The value for `key`, or `default_val` when `key` is absent.
     fn get_or(&self, key: K, default_val: V) -> V {
         match self.get(key) {
             Some { value } => { return value; }
@@ -908,7 +741,6 @@ impl HashMap2<K, V> {
         }
     }
 
-    // Removes every entry (and shrinks back to the initial 16 buckets).
     fn clear(&mut self) {
         var fresh = vec_of(self.make_empty_bucket());
         while fresh.length() < 16 {
@@ -927,9 +759,6 @@ impl HashMap2<K, V> {
         return self.size;
     }
 
-    // Same iteration helpers as `HashMap<V>`'s own (see that impl's own header) -- neither `K` nor
-    // `V` needs any bound here (`Hashable`/`Eq` are only ever consulted by `bucket_index_for`/
-    // `register`/`get`/`remove`, never by a plain walk-and-collect).
     fn keys(&self) -> Vec<K> {
         var result = Vec<K> { data: [], len: 0 };
         var i = 0;
@@ -1027,12 +856,6 @@ impl HashMap2<K, V> {
     }
 }
 
-// `HashSet`/`IntHashSet` -- thin wrappers reusing `HashMap<Bool>`/`IntHashMap<Bool>`'s own exact
-// bucket machinery with a throwaway stored value, exactly as `COLLECTIONS_IDEAS.md`'s own
-// "Explicitly deferred" note sketched (shipped once the actual backlog closed rather than a
-// concrete near-term need arriving -- see this doc's own "Status" trail). No new hashing/bucket
-// code at all: every real behavior (resize, collision handling, negative-hash masking) is
-// `HashMap<Bool>`/`IntHashMap<Bool>`'s own, already proven.
 pub struct HashSet {
     map: HashMap<Bool>,
 }
@@ -1041,7 +864,6 @@ pub fn hash_set_new(first_key: String) -> HashSet {
     return HashSet { map: hash_map_new(first_key, true) };
 }
 
-// An empty set -- no first key needed.
 pub fn hash_set_empty() -> HashSet {
     return HashSet { map: hash_map_empty(true) };
 }
@@ -1071,7 +893,6 @@ impl HashSet {
         return self.map.keys();
     }
 
-    // Removes every key.
     fn clear(&mut self) {
         self.map.clear();
     }
@@ -1085,7 +906,6 @@ pub fn int_hash_set_new(first_key: Int) -> IntHashSet {
     return IntHashSet { map: int_hash_map_new(first_key, true) };
 }
 
-// An empty set -- no first key needed.
 pub fn int_hash_set_empty() -> IntHashSet {
     return IntHashSet { map: int_hash_map_empty(true) };
 }
@@ -1115,13 +935,10 @@ impl IntHashSet {
         return self.map.keys();
     }
 
-    // Removes every key.
     fn clear(&mut self) {
         self.map.clear();
     }
 }
-
-// ---- set and map comprehensions (`{x for x in xs}`, `{k: v for ...}`): the helpers the compiler calls on the comprehension's result vector.
 
 pub fn hash_set_from_vec(items: Vec<String>) -> HashSet {
     var s = hash_set_empty();
@@ -1143,12 +960,10 @@ pub fn int_hash_set_from_vec(items: Vec<Int>) -> IntHashSet {
     return s;
 }
 
-// An empty bucket whose type is read off the pair list (so an EMPTY list still has a known value type).
 pub fn no_bucket_str<V>(pairs: &Vec<Tuple2<String, V>>) -> Option<Vec<Entry<V>>> { return None; }
 pub fn no_bucket_int<V>(pairs: &Vec<Tuple2<Int, V>>) -> Option<Vec<Entry2<Int, V>>> { return None; }
 pub fn no_bucket_any<K, V>(pairs: &Vec<Tuple2<K, V>>) -> Option<Vec<Entry2<K, V>>> { return None; }
 
-// A later pair with the same key replaces an earlier one, as `register` does.
 pub fn hash_map_from_pairs<V>(pairs: Vec<Tuple2<String, V>>) -> HashMap<V> {
     var m = HashMap<V> { buckets: vec_of(no_bucket_str(&pairs)), bucket_count: 1, size: 0 };
     while m.buckets.length() < 16 {

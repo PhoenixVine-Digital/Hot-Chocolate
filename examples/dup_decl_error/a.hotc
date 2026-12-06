@@ -1,5 +1,5 @@
-// Directory-mode regression: two files declaring the same top-level fn used to compile and only fail at
-// class-load time (ClassFormatError: Duplicate method name). Now a compile error naming the clash.
+
+
 fn shared_name() -> Int { return 1; }
 
 fn main() {

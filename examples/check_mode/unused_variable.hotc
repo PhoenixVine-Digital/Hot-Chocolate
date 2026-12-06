@@ -1,4 +1,4 @@
-// `check` mode: an unused local is a warning, not an error.
+
 fn main() {
     let used = 1;
     let leftover = 2;

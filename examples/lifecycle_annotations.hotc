@@ -1,8 +1,5 @@
-// Lifecycle annotations -- `@startup`/`@update`/`@fixed_update`/`@render` are pure descriptive
-// metadata: this generates ONE dispatcher per category (`run_startup`/`run_update`/
-// `run_fixed_update`/`run_render`) that calls every marked fn, in declaration order. A host
-// application (this `main`, standing in for a hand-written game loop) calls the dispatchers
-// itself, on whatever cadence it wants -- nothing here owns an actual loop/timer.
+
+
 @startup
 fn init_world() {
     print("startup: init_world");

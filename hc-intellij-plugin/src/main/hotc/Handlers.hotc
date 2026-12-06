@@ -1,11 +1,5 @@
 module hc.intellij.front;
 
-// --- The small decisions the editor's refactorings make about the syntax tree ---
-//
-// Which node is the expression to extract, which statement to insert before, whether an inlined expression needs parentheses, which comma goes with a deleted list item, whether a
-// name is a declaration. The Kotlin handlers (`HCIntroduceVariableHandler`, `HCInlineHandler`, `HCSafeDeleteProcessorDelegate`, `HCRenameHandler`) keep what needs the IDE
-// (the editor, the document edits, the platform's refactoring classes) and ask these through `HcHandlers.kt`. Names start with `hd_` (one flat namespace, see `PsiTree.hotc`).
-
 extern class HdChar = "java.lang.Character" {
     static fn isLetter(cp: Int) -> Bool;
     static fn isLetterOrDigit(cp: Int) -> Bool;
@@ -28,8 +22,6 @@ fn hd_one_or_null(v: Vec<TiElem>) -> TiElem? {
 fn hd_start(el: &TiElem) -> Int { return el.getTextRange().getStartOffset(); }
 fn hd_end(el: &TiElem) -> Int { return el.getTextRange().getEndOffset(); }
 
-// ---- Introduce Variable ----
-
 fn hd_is_expr(el: &TiElem) -> Bool {
     let node = el.getNode();
     if node == null { return false; }
@@ -42,8 +34,6 @@ fn hd_is_expr(el: &TiElem) -> Bool {
         || t == Et::BORROW_EXPR || t == Et::CLASS_LIT_EXPR;
 }
 
-// The expression for an editor selection from `start` to `end` (`start_el` is the leaf at `start`): the smallest expression whose range is exactly the selection, else the
-// nearest expression around it; null when there is none.
 pub fn hd_expr_for_selection(start_el: TiElem, start: Int, end: Int) -> TiElem? {
     var cur = hd_one(start_el);
     while cur.length() > 0 && (hd_start(&cur.get(0)) > start || hd_end(&cur.get(0)) < end) {
@@ -65,8 +55,6 @@ pub fn hd_expr_for_selection(start_el: TiElem, start: Int, end: Int) -> TiElem? 
     return null;
 }
 
-// The expression at the caret (`el` is the leaf there): the nearest expression around it. A bare name that is a call's callee (the caret inside `fo|o()`) is not the useful thing
-// to extract on its own -- it would turn the call into `extracted()` -- so the whole call is taken instead.
 pub fn hd_expr_at_caret(el: TiElem) -> TiElem? {
     var cur = hd_one(el);
     while cur.length() > 0 && !hd_is_expr(&cur.get(0)) { cur = ti_parent(&cur.get(0)); }
@@ -79,7 +67,6 @@ pub fn hd_expr_at_caret(el: TiElem) -> TiElem? {
     return found;
 }
 
-// The nearest ancestor (or the expression itself) whose parent is a block: the statement to put the new `let` before.
 pub fn hd_enclosing_statement(expr: TiElem) -> TiElem? {
     var cur = hd_one(expr);
     while cur.length() > 0 {
@@ -92,16 +79,12 @@ pub fn hd_enclosing_statement(expr: TiElem) -> TiElem? {
     return null;
 }
 
-// ---- Inline Variable ----
-
-// whether a name is a `let`-bound local
 pub fn hd_can_inline(el: TiElem) -> Bool {
     if !ti_is(&el, Tt::IDENT) { return false; }
     let p = ti_parent(&el);
     return p.length() > 0 && ti_is(&p.get(0), Et::LET_STMT);
 }
 
-// The initializer of a `let`: its last child that is neither whitespace nor `;` (the shape is `[let, name, (: type)?, =, <init>, ;]`, with or without a type annotation).
 pub fn hd_let_init(let_stmt: TiElem) -> TiElem? {
     let kids = ti_kids(&let_stmt);
     var i = kids.length() - 1;
@@ -113,18 +96,13 @@ pub fn hd_let_init(let_stmt: TiElem) -> TiElem? {
     return null;
 }
 
-// A precedence-safety rule, not a style preference: inlining `let x = a + b;` into `x * c` must become `(a + b) * c`. Every other kind of expression already binds as tightly
-// as any surrounding context could need.
 pub fn hd_needs_parens(expr: TiElem) -> Bool {
     return ti_is(&expr, Et::BINARY_EXPR) || ti_is(&expr, Et::UNARY_EXPR) || ti_is(&expr, Et::CAST_EXPR)
         || ti_is(&expr, Et::INSTANCE_OF_EXPR) || ti_is(&expr, Et::IF_EXPR) || ti_is(&expr, Et::MATCH_EXPR)
         || ti_is(&expr, Et::LAMBDA_EXPR);
 }
 
-// `let h = sequence { ... };` cannot be inlined: every copy would start its own task, and `sequence { ... }.join()` is not even legal syntax.
 pub fn hd_is_sequence(expr: TiElem) -> Bool { return ti_is(&expr, Et::SEQUENCE_STMT); }
-
-// ---- Safe Delete ----
 
 fn hd_comma_beside(el: &TiElem, forward: Bool) -> Vec<TiElem> {
     var cur = ti_prev(el);
@@ -136,14 +114,12 @@ fn hd_comma_beside(el: &TiElem, forward: Bool) -> Vec<TiElem> {
     return hd_none();
 }
 
-// The comma that goes with a deleted list item: the one after it (right for the first and middle positions), else the one before it (right for the last); null for a lone item.
 pub fn hd_adjacent_comma(el: TiElem) -> TiElem? {
     let after = hd_comma_beside(&el, true);
     if after.length() > 0 { return after.get(0); }
     return hd_one_or_null(hd_comma_beside(&el, false));
 }
 
-// parameters, struct fields and enum variants sit in comma-separated lists
 pub fn hd_is_comma_member(el: TiElem) -> Bool {
     return ti_is(&el, Et::PARAM) || ti_is(&el, Et::FIELD_DECL) || ti_is(&el, Et::ENUM_VARIANT);
 }
@@ -154,10 +130,6 @@ pub fn hd_is_deletable(el: TiElem) -> Bool {
         || ti_is(&el, Et::FIELD_DECL) || ti_is(&el, Et::ENUM_VARIANT);
 }
 
-// ---- Rename ----
-
-// A declaration's own name: the name child of a declaration, a name bound after the `{` of a variant pattern (the pattern's leading name refers to the variant, it does not
-// declare anything), or one of a lambda's parameters.
 pub fn hd_is_declaration_anchor(ident: TiElem) -> Bool {
     let ps = ti_parent(&ident);
     if ps.length() == 0 { return false; }
@@ -183,7 +155,6 @@ pub fn hd_is_declaration_anchor(ident: TiElem) -> Bool {
     return ti_is(&parent, Et::LAMBDA_EXPR);
 }
 
-// whether `name` is a syntactically valid identifier: a letter or `_`, then letters, digits and `_`
 pub fn hd_is_identifier(name: String) -> Bool {
     if name.length() == 0 { return false; }
     var i = 0;

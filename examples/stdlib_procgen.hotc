@@ -1,11 +1,11 @@
-// `use procgen;` -- gradient and cellular noise, Poisson-disk scatter and a generated dungeon. Every line should print true.
+
 use procgen;
 use tilemap;
 use nav;
 use vec;
 
 fn main() {
-    // ---- noise ----
+    
     var in_range = true;
     var differs = false;
     var same = true;
@@ -26,10 +26,10 @@ fn main() {
         if p > max_p { max_p = p; }
         i = i + 1;
     }
-    print(in_range);                                                              // true: every noise stays within 0..1
-    print(differs && same);                                                       // true: another seed gives other numbers, the same seed the same
-    print(max_p - min_p > 0.4f);                                                  // true: it actually varies
-    // perlin is smooth: a tiny step changes it by a tiny amount
+    print(in_range);                                                              
+    print(differs && same);                                                       
+    print(max_p - min_p > 0.4f);                                                  
+    
     var smooth = true;
     i = 0;
     while i < 200 {
@@ -38,8 +38,8 @@ fn main() {
         if d > 0.01f || d < -0.01f { smooth = false; }
         i = i + 1;
     }
-    print(smooth);                                                                // true
-    // worley is near 0 close to a feature point: some sample reaches under 0.05 and some goes over 0.5
+    print(smooth);                                                                
+    
     var lo = 1.0f;
     var hi = 0.0f;
     i = 0;
@@ -49,12 +49,11 @@ fn main() {
         if w > hi { hi = w; }
         i = i + 1;
     }
-    print(lo < 0.05f && hi > 0.4f);                                               // true
+    print(lo < 0.05f && hi > 0.4f);                                               
 
-    // ---- poisson-disk ----
     let pts = poisson_disk(40.0f, 30.0f, 3.0f, 11);
     let n = pts.length() / 2;
-    print(n > 40 && pts.length() % 2 == 0);                                       // true: a good number of points (the area holds about 100 at this spacing)
+    print(n > 40 && pts.length() % 2 == 0);                                       
     var inside = true;
     var spaced = true;
     var a = 0;
@@ -69,16 +68,15 @@ fn main() {
         }
         a = a + 1;
     }
-    print(inside && spaced);                                                      // true: all inside, none closer than 3
+    print(inside && spaced);                                                      
     let again = poisson_disk(40.0f, 30.0f, 3.0f, 11);
-    print(again.length() == pts.length() && again.get(0) == pts.get(0) && again.get(again.length() - 1) == pts.get(pts.length() - 1));   // true: repeatable
-    print(poisson_disk(0.0f, 10.0f, 1.0f, 1).length() == 0);                      // true
+    print(again.length() == pts.length() && again.get(0) == pts.get(0) && again.get(again.length() - 1) == pts.get(pts.length() - 1));   
+    print(poisson_disk(0.0f, 10.0f, 1.0f, 1).length() == 0);                      
 
-    // ---- dungeon ----
     let d = dungeon_generate(40, 30, 60, 4, 9, 42);
-    print(d.room_col.length() >= 3 && d.map.cols == 40 && d.map.rows == 30);      // true: several rooms
-    print(d.map.is_solid(0, 0) && d.map.is_solid(39, 29) && !d.map.is_solid(d.room_col.get(0), d.room_row.get(0)));   // true: walls round the edge, floor in the rooms
-    // every room is reachable from the first: the nav grid of the map has a path from room 0 to each other room
+    print(d.room_col.length() >= 3 && d.map.cols == 40 && d.map.rows == 30);      
+    print(d.map.is_solid(0, 0) && d.map.is_solid(39, 29) && !d.map.is_solid(d.room_col.get(0), d.room_row.get(0)));   
+    
     let nav = d.map.nav_grid();
     var all_reach = true;
     var r = 1;
@@ -86,16 +84,16 @@ fn main() {
         if nav.find_path(d.room_col.get(0), d.room_row.get(0), d.room_col.get(r), d.room_row.get(r)).length() == 0 { all_reach = false; }
         r = r + 1;
     }
-    print(all_reach);                                                             // true: the corridors join everything
-    // the outer ring is always wall (rooms keep a wall's gap from the edge)
+    print(all_reach);                                                             
+    
     var ring = true;
     var c = 0;
     while c < 40 {
         if !d.map.is_solid(c, 0) || !d.map.is_solid(c, 29) { ring = false; }
         c = c + 1;
     }
-    print(ring);                                                                  // true
-    // the same seed gives the same dungeon, another seed another one
+    print(ring);                                                                  
+    
     let d2 = dungeon_generate(40, 30, 60, 4, 9, 42);
     let d3 = dungeon_generate(40, 30, 60, 4, 9, 43);
     var same_dungeon = true;
@@ -106,12 +104,11 @@ fn main() {
         if d.map.tiles.get(k) != d3.map.tiles.get(k) { other_dungeon = true; }
         k = k + 1;
     }
-    print(same_dungeon && other_dungeon);                                         // true
-    // an impossible request gives an all-wall map and no rooms rather than a crash
+    print(same_dungeon && other_dungeon);                                         
+    
     let none = dungeon_generate(8, 8, 10, 4, 9, 1);
-    print(none.room_col.length() == 0 && none.map.count(0) == 0);                 // true
+    print(none.room_col.length() == 0 && none.map.count(0) == 0);                 
 
-    // ---- simplex ----
     var s_ok = true;
     var s_lo = 1.0f;
     var s_hi = 0.0f;
@@ -132,7 +129,7 @@ fn main() {
         if v != simplex2(x, y, 10) { s_diff = true; }
         i = i + 1;
     }
-    print(s_ok && s_same && s_diff);                              // true: in range, repeatable, seed matters
-    print(s_hi - s_lo > 0.4f);                                    // true: it varies
-    print(s_smooth);                                              // true: a small step, a small change
+    print(s_ok && s_same && s_diff);                              
+    print(s_hi - s_lo > 0.4f);                                    
+    print(s_smooth);                                              
 }

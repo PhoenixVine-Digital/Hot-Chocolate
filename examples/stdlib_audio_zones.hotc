@@ -1,28 +1,27 @@
-// `use audio;` -- sound by place, the parts that need no sound card: how audible a zone is from where the listener stands, which zone a point is in, and the
-// bookkeeping of zones being made, moved and taken away. (`examples/stdlib_audio_mixer.hotc` plays real sound through the mixer.) Every check should print true.
+
+
 use audio;
 
 fn main() {
-    // a zone is a box: centre (10, 5, 10), half sizes (8, 4, 8), fading over 6 units
+    
     let zone = Zone { x: 10.0f, y: 5.0f, z: 10.0f, hx: 8.0f, hy: 4.0f, hz: 8.0f, fade: 6.0f, bus: 2, active: true, gain: 0.0f };
     print("{zone.gain_for(10.0f, 5.0f, 10.0f) == 1.0f} {zone.gain_for(18.0f, 5.0f, 10.0f) == 1.0f} {zone.gain_for(19.0f, 5.0f, 10.0f) < 1.0f && zone.gain_for(19.0f, 5.0f, 10.0f) > 0.5f}");
-    // outside: further is quieter, and 6 units beyond the edge is silent
+    
     let near = zone.gain_for(20.0f, 5.0f, 10.0f);
     let far = zone.gain_for(22.0f, 5.0f, 10.0f);
     print("{near > far} {far > 0.0f} {zone.gain_for(24.5f, 5.0f, 10.0f) == 0.0f} {zone.gain_for(100.0f, 5.0f, 100.0f) == 0.0f}");
-    // above the box counts too
+    
     print("{zone.gain_for(10.0f, 9.0f, 10.0f) == 1.0f} {zone.gain_for(10.0f, 12.0f, 10.0f) < 1.0f}");
     print("{zone.contains(10.0f, 5.0f, 10.0f)} {!zone.contains(30.0f, 5.0f, 10.0f)}");
 
-    // a zone with no fade is all or nothing
     let hard = Zone { x: 0.0f, y: 0.0f, z: 0.0f, hx: 1.0f, hy: 1.0f, hz: 1.0f, fade: 0.0f, bus: 3, active: true, gain: 0.0f };
     print("{hard.gain_for(0.5f, 0.0f, 0.0f) == 1.0f} {hard.gain_for(1.5f, 0.0f, 0.0f) == 0.0f}");
-    // the soundscape finds the zone a point is in
+    
     var scape = Soundscape::new();
     scape.zones.push(zone);
     scape.zones.push(hard);
     print("{scape.zone_at(12.0f, 5.0f, 10.0f) == 0} {scape.zone_at(0.0f, 0.0f, 0.0f) == 1} {scape.zone_at(50.0f, 50.0f, 50.0f) == -1}");
-    // a removed zone is skipped
+    
     var gone = scape.zones.get(0);
     gone.active = false;
     scape.zones.set(0, gone);

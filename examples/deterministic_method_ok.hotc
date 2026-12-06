@@ -1,5 +1,5 @@
-// Two types share the method name `value`; only one reaches `nanoTime`. `@deterministic` does not know which type `x` has, so it flags a method name only when
-// EVERY method of that name is bad: this program, where one `value` is clean, still compiles (and runs).
+
+
 extern class JSystemDet2 = "java.lang.System" {
     static fn nanoTime() -> Long;
 }

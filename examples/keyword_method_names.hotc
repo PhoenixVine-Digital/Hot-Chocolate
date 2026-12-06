@@ -1,6 +1,5 @@
-// Any keyword can be a method name: after `fn` in an impl or extern block, after `.` and after `::` a word is always a name.
-// (Java has methods called `use`, `open` and `is`.) Also: a generic enum variant literal whose type arguments are generic themselves.
-// Prints the lines the comments show.
+
+
 struct Gadget { n: Int }
 
 impl Gadget {
@@ -21,15 +20,15 @@ fn make_err() -> Result<Vec<Int>, String> {
 
 fn main() {
     let g = Gadget { n: 5 };
-    print(g.match(1));      // 6
-    print(g.use());         // 10
-    print(g.while());       // true
+    print(g.match(1));      
+    print(g.use());         
+    print(g.while());       
     match make() {
-        Ok { value } => { print(value.length()); }   // 2
+        Ok { value } => { print(value.length()); }   
         Err { error } => { print(error); }
     }
     match make_err() {
         Ok { value } => { print("unexpected"); }
-        Err { error } => { print(error); }           // bad
+        Err { error } => { print(error); }           
     }
 }

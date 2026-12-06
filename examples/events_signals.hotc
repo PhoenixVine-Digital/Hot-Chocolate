@@ -1,7 +1,5 @@
-// Events/signals -- compile-time-wired, zero runtime subscription machinery. `event` declares a
-// payload shape; `handle` blocks (multiple allowed, same event) register a handler; firing is
-// just calling the auto-generated `emit_Name(...)` dispatcher, which calls every handler in
-// declaration order.
+
+
 event PlayerDied(name: String, cause: String);
 event ScoreChanged(delta: Int);
 

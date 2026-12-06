@@ -1,6 +1,5 @@
-// `@deterministic` through an interface: `shape.jitter()` on a `&dyn Source` could be ANY implementation, so a name the interface declares counts as
-// non-deterministic when even one implementation of it reaches `nanoTime`.
-// Expected: a compile error naming `next` -- not a run.
+
+
 extern class JSystemDyn = "java.lang.System" {
     static fn nanoTime() -> Long;
 }

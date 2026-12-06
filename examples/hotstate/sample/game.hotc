@@ -1,5 +1,5 @@
-// The game for `host.hotc`: orbs bouncing in a window. Click to add one. Edit this file while it runs -- add a field to `Orb` or `World`, change the gravity or the
-// colours -- and save: the orbs already on screen carry on, now running the new code.
+
+
 use engine;
 use vec;
 
@@ -12,7 +12,6 @@ fn make_world() -> World {
     return World { orbs: orbs, time: 0.0f, clicked: false, bounces: 0 };
 }
 
-// One frame: move the orbs, bounce them off the floor and walls, draw them.
 fn tick(w: &mut World, eng: &mut Engine, dt: Float) {
     w.time = w.time + dt;
     let down = eng.mouse_down(0);

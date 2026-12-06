@@ -1,8 +1,5 @@
-// Coroutines for game-logic sequencing -- `sequence { ... }` desugars into a real
-// PhoenixVirtualPool-spawned virtual thread; `wait`/`wait_until` genuinely suspend it without
-// blocking the caller. This example proves the caller keeps running WHILE the sequence's own
-// `wait` is still pending: it prints "main: still running" before the sequence's own delayed
-// print ever lands.
+
+
 struct Counter3 {
     n: Int,
 }
@@ -21,6 +18,6 @@ fn main() {
         print("seq: step 3 (after wait_until)");
     }
     print("main: still running");
-    wait(0.5f); // let the sequence finish before the process exits
+    wait(0.5f); 
     print("done");
 }

@@ -1,4 +1,4 @@
-// Expected (with `--side client`): a compile error -- `seed` is declared by a `@server` statement, which a client build leaves out, but the next line uses it without being marked too.
+
 fn main() {
     @server let seed = 7;
     @server print("seed {seed}");

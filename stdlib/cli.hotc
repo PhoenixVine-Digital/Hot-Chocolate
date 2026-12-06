@@ -1,24 +1,4 @@
-// Command-line programs -- `use cli;`. See stdlib/README.md. Depends on `vec`, `collections`, `strings`, `option`, `result`.
-//
-//     fn main(args: [String]) {
-//         var cli = Cli::new("greet", "Says hello.");
-//         cli.flag("shout", "s", "say it loudly");                       // --shout or -s
-//         cli.option("times", "n", "3", "how many times");               // --times 5, --times=5 or -n 5 (default "3")
-//         cli.positional("name", "who to greet");                        // shown in the help; the values come from `parsed.positional(i)`
-//         match cli.parse(args) {
-//             Ok { value: p } => {
-//                 if p.help() { print(cli.help_text()); return; }        // --help or -h
-//                 var i = 0;
-//                 while i < p.get_int("times", 1) { print("hello " + p.positional(0)); i = i + 1; }
-//                 if p.has("shout") { print("!!!"); }
-//             }
-//             Err { error: why } => { print(why); print(cli.help_text()); cli_exit(2); }
-//         }
-//     }
-//
-// Rules: `--name`, `--name=value`, `--name value` (when the option takes a value), `-n value`, several one-letter flags together (`-sv`), `--` ends the options (everything after
-// is a plain argument), and anything not starting with `-` is a plain (positional) argument. A lone `-` is a plain argument too (the usual name for the console).
-// Also here: `env_get`, `cli_exit`, `cli_cwd`, `cli_os_name` and `run_process` to start another program.
+
 
 extern class __CliSystem = "java.lang.System" {
     static fn getenv(name: String) -> String;
@@ -51,29 +31,24 @@ extern class __CliException = "java.lang.Exception" {
     fn getMessage(&self) -> String;
 }
 
-// The value of an environment variable, or `fallback` when it is not set.
 pub fn env_get(name: String, fallback: String) -> String {
     let v = __CliSystem::getenv(name);
     if v == null { return fallback; }
     return v;
 }
 
-// Ends the program at once with this exit code (0 is success).
 pub fn cli_exit(code: Int) {
     __CliSystem::exit(code);
 }
 
-// The folder the program was started in.
 pub fn cli_cwd() -> String {
     return __CliSystem::getProperty("user.dir");
 }
 
-// "Windows 11", "Linux" ...
 pub fn cli_os_name() -> String {
     return __CliSystem::getProperty("os.name");
 }
 
-// What a finished program left: its exit code and what it printed (`output`) and complained about (`errors`).
 pub struct ProcessResult {
     code: Int,
     output: String,
@@ -84,8 +59,6 @@ fn cli_text(raw: [Byte]) -> String {
     return __CliCharset::forName("UTF-8").decode(__CliBytes::wrap(raw, 0, raw.length)).toString();
 }
 
-// Runs another program and waits for it: `run_process(&command)` where the first item is the program and the rest its arguments. Its printed output is read to the end
-// first and then its error output, so a program that fills its error output before printing much can stall; for tools that is not a concern.
 pub fn run_process(command: &Vec<String>) -> Result<ProcessResult, String> {
     try {
         var parts = ["" ; command.length()];
@@ -104,7 +77,6 @@ pub fn run_process(command: &Vec<String>) -> Result<ProcessResult, String> {
     }
 }
 
-// What the command line said, after `Cli::parse`.
 pub struct Parsed {
     values: HashMap<String>,
     flags: HashMap<Int>,
@@ -113,17 +85,15 @@ pub struct Parsed {
 }
 
 impl Parsed {
-    // Was this flag given (or this option, with any value)?
+    
     fn has(&self, name: String) -> Bool {
         return self.flags.contains_key(name) || self.values.contains_key(name);
     }
 
-    // The option's value (the default from `Cli::option` when it was not given), or `fallback` for a name that was never declared.
     fn get(&self, name: String, fallback: String) -> String {
         return self.values.get_or(name, fallback);
     }
 
-    // The option's value as a whole number, or `fallback` when it is missing or not one.
     fn get_int(&self, name: String, fallback: Int) -> Int {
         if !self.values.contains_key(name) { return fallback; }
         match str_parse_int(self.values.get_or(name, "")) {
@@ -132,7 +102,6 @@ impl Parsed {
         }
     }
 
-    // The option's value as a decimal number.
     fn get_float(&self, name: String, fallback: Float) -> Float {
         if !self.values.contains_key(name) { return fallback; }
         match str_parse_double(self.values.get_or(name, "")) {
@@ -141,12 +110,10 @@ impl Parsed {
         }
     }
 
-    // The plain arguments (not options), in order.
     fn positional_count(&self) -> Int {
         return self.plain.length();
     }
 
-    // Plain argument `i`, or "" when there are fewer.
     fn positional(&self, i: Int) -> String {
         if i < 0 || i >= self.plain.length() { return ""; }
         return self.plain.get(i);
@@ -162,7 +129,6 @@ impl Parsed {
         return out;
     }
 
-    // Was `--help` / `-h` given?
     fn help(&self) -> Bool {
         return self.wants_help;
     }
@@ -173,7 +139,7 @@ pub struct Cli {
     about: String,
     opt_name: Vec<String>,
     opt_short: Vec<String>,
-    opt_value: Vec<Int>,       // 1 when it takes a value
+    opt_value: Vec<Int>,       
     opt_default: Vec<String>,
     opt_help: Vec<String>,
     arg_name: Vec<String>,
@@ -186,7 +152,6 @@ impl Cli {
             opt_default: Vec<String> { data: [], len: 0 }, opt_help: Vec<String> { data: [], len: 0 }, arg_name: Vec<String> { data: [], len: 0 }, arg_help: Vec<String> { data: [], len: 0 } };
     }
 
-    // An on/off switch: `--name`, and `-s` when `short` is a one-letter string ("" for none).
     fn flag(&mut self, name: String, short: String, help: String) {
         self.opt_name.push(name);
         self.opt_short.push(short);
@@ -195,7 +160,6 @@ impl Cli {
         self.opt_help.push(help);
     }
 
-    // An option with a value, which is `default_value` when it is not given.
     fn option(&mut self, name: String, short: String, default_value: String, help: String) {
         self.opt_name.push(name);
         self.opt_short.push(short);
@@ -204,7 +168,6 @@ impl Cli {
         self.opt_help.push(help);
     }
 
-    // Names a plain argument in the help text (`parsed.positional(i)` reads them in the order named).
     fn positional(&mut self, name: String, help: String) {
         self.arg_name.push(name);
         self.arg_help.push(help);
@@ -228,7 +191,6 @@ impl Cli {
         return -1;
     }
 
-    // The usage text for `--help`.
     fn help_text(&self) -> String {
         var out = "{self.name} -- {self.about}\n\nUsage: {self.name}";
         if self.opt_name.length() > 0 { out = out + " [options]"; }
@@ -264,7 +226,6 @@ impl Cli {
         return out;
     }
 
-    // Reads the command line (`main`'s `args`). An error says what was wrong ("unknown option --x", "--times needs a value").
     fn parse(&self, args: [String]) -> Result<Parsed, String> {
         var values = hash_map_empty("");
         var flags = hash_map_empty(0);
@@ -312,7 +273,7 @@ impl Cli {
                     flags.register(name, 1);
                 }
             } else {
-                // one or more one-letter options: `-sv`, or `-n 5`
+                
                 var c = 1;
                 while c < a.length() {
                     let letter = a.substring(c, c + 1);

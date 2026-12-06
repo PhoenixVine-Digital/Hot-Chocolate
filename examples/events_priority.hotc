@@ -1,5 +1,5 @@
-// `priority N` after a handler's bindings orders the handlers of one event: highest first, equal ones in declaration order, none written = 0.
-// So a cancelling shield can be declared last in the file and still run first.
+
+
 event DamageTaken(target: String, amount: Int) cancellable;
 
 handle DamageTaken(target, amount) {

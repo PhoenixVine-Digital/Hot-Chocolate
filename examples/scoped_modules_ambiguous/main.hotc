@@ -1,4 +1,4 @@
-// Expected: a compile error -- `Config` is declared in both `lib` and `ui`, and this file does not say which it means.
+
 fn main() {
     let a = Config { retries: 3 };
     print(a.retries);

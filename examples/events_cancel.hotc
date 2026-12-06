@@ -1,5 +1,5 @@
-// A `cancellable` event: a handler returns a Bool, and `return true;` cancels the event -- the handlers after it are not called and
-// `emit_Name` returns true. An ordinary event (see events_signals.hotc) is unchanged.
+
+
 event DamageTaken(target: String, amount: Int) cancellable;
 
 handle DamageTaken(target, amount) {

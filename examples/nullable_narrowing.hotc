@@ -1,5 +1,5 @@
-// A nullable local is known not to be null where the code has just proved it: after a guard clause that leaves (return, throw, continue, break), inside `if x != null`, in the
-// right side of `&&` / `||`, and in the body of `while x != null`. An assignment to the name ends the proof for what follows it.
+
+
 extern class JFile = "java.io.File" {
     fn new(path: String) -> Self;
     fn getParentFile(&self) -> JFile?;
@@ -8,26 +8,22 @@ extern class JFile = "java.io.File" {
 
 fn parent_of(path: String) -> JFile? { return JFile::new(path).getParentFile(); }
 
-// guard clause with return
 fn name_of_parent(path: String) -> String {
     let p = parent_of(path);
     if p == null { return "none"; }
     return p.getName();
 }
 
-// `&&`: the right side runs only when the left was true
 fn parent_is_named(path: String, name: String) -> Bool {
     let p = parent_of(path);
     return p != null && p.getName() == name;
 }
 
-// `||`: the right side runs only when the left was false
 fn no_parent_or_named(path: String, name: String) -> Bool {
     let p = parent_of(path);
     return p == null || p.getName() == name;
 }
 
-// `while x != null`, with a reassignment at the end of each pass
 fn depth(path: String) -> Int {
     var cur = parent_of(path);
     var n = 0;
@@ -39,7 +35,6 @@ fn depth(path: String) -> Int {
     return n;
 }
 
-// guard clauses with `continue` and `break`
 fn names_until_root(paths: [String]) -> String {
     var out = "";
     var i = 0;
@@ -53,7 +48,6 @@ fn names_until_root(paths: [String]) -> String {
     return out;
 }
 
-// both of two locals, and a negated condition
 fn both_names(a: String, b: String) -> String {
     let pa = parent_of(a);
     let pb = parent_of(b);

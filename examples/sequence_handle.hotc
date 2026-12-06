@@ -1,10 +1,5 @@
-// Phase 1 of "true async" (see ARCHITECTURE.md's "sequence { } coroutines" section, status
-// 2026-09-29): `let h = sequence { ... };` now binds the real `PhoenixTask` the spawn already
-// produces to `h`, instead of discarding it -- `stdlib/phoenix.hotc`'s own `PhoenixTask` already
-// has working `.join()`/`.cancel()`/`.is_done()`. Proves two things a bare `sequence { ... };`
-// (no handle) can't: (1) the caller's own next line really does run before the sequence's delayed
-// print (non-blocking), and (2) `.join()` really does gate -- "after join" only prints once the
-// sequence's own last line already has.
+
+
 fn main() {
     let h = sequence {
         print("seq: step 1");
@@ -15,8 +10,6 @@ fn main() {
     h.join();
     print("main: after join");
 
-    // A second sequence, deliberately never joined -- exercises `.is_done()`/`.cancel()` on a
-    // live handle instead.
     let h2 = sequence {
         wait(1.0f);
         print("seq2: should not print -- cancelled first");
@@ -24,7 +17,7 @@ fn main() {
     print("h2 done right away (expect false): " + JBool2::toString(h2.is_done()));
     let cancelled = h2.cancel();
     print("h2 cancel() returned (expect true): " + JBool2::toString(cancelled));
-    wait(1.2f); // long enough that seq2's own wait(1.0) would have fired if cancel() didn't work
+    wait(1.2f); 
     print("done");
 }
 

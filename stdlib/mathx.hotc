@@ -1,13 +1,4 @@
-// More maths -- `use mathx;`. See stdlib/README.md. Depends on `math` and `vec`. (`lerp`, `remap`, `smoothstep` are in `tween`; the vector and matrix types are in `math`.)
-//
-//     print(wrap_int(-1, 10));                      // 9   (round and round, like a clock)
-//     print(angle_diff(0.1f, 6.2f));                // the short way round, about 0.18
-//     print(move_toward(0.0f, 10.0f, 3.0f));        // 3.0 (a step of at most 3 towards 10)
-//     print(gcd_int(48, 180));                      // 12
-//     print(is_prime_int(97));                      // true
-//     print(polygon_area(&square));                 // the area of a list of corner points
-//
-// Angles are in radians unless a name says degrees.
+
 
 pub fn PI_F() -> Float {
     return 3.14159265f;
@@ -25,7 +16,6 @@ pub fn rad_to_deg(rad: Float) -> Float {
     return rad * 57.29578f;
 }
 
-// -1.0, 0.0 or 1.0.
 pub fn sign_float(x: Float) -> Float {
     if x < 0.0f { return -1.0f; }
     if x > 0.0f { return 1.0f; }
@@ -58,12 +48,10 @@ pub fn ceil_int(x: Float) -> Int {
     return i;
 }
 
-// Rounds half up: 2.5 gives 3, -2.5 gives -2.
 pub fn round_int(x: Float) -> Int {
     return floor_int(x + 0.5f);
 }
 
-// The part after the point, always from 0 up to 1 (fract of -0.25 is 0.75).
 pub fn fract(x: Float) -> Float {
     return x - (floor_int(x) as Float);
 }
@@ -76,14 +64,12 @@ pub fn atan2_float(y: Float, x: Float) -> Float {
     return Math::atan2(y as Double, x as Double) as Float;
 }
 
-// Brings x into lo up to (not including) hi by adding or taking away whole widths: wrap_float(370.0, 0.0, 360.0) is 10.
 pub fn wrap_float(x: Float, lo: Float, hi: Float) -> Float {
     let width = hi - lo;
     if width <= 0.0f { return lo; }
     return lo + fract((x - lo) / width) * width;
 }
 
-// A remainder that is never negative: wrap_int(-1, 10) is 9 (a zero or negative `n` gives 0).
 pub fn wrap_int(x: Int, n: Int) -> Int {
     if n <= 0 { return 0; }
     let r = x % n;
@@ -91,7 +77,6 @@ pub fn wrap_int(x: Int, n: Int) -> Int {
     return r;
 }
 
-// Goes up and down between 0 and `length`: 0, 1, 2, 3, 2, 1, 0 ... for a length of 3.
 pub fn ping_pong(t: Float, length: Float) -> Float {
     if length <= 0.0f { return 0.0f; }
     let m = wrap_float(t, 0.0f, length * 2.0f);
@@ -99,23 +84,19 @@ pub fn ping_pong(t: Float, length: Float) -> Float {
     return m;
 }
 
-// A step from `current` towards `target` of at most `max_step`, never going past it.
 pub fn move_toward(current: Float, target: Float, max_step: Float) -> Float {
     if abs_float(target - current) <= max_step { return target; }
     return current + sign_float(target - current) * max_step;
 }
 
-// The signed short way from angle a to angle b, between -pi and pi.
 pub fn angle_diff(a: Float, b: Float) -> Float {
     return wrap_float(b - a + PI_F(), 0.0f, TAU_F()) - PI_F();
 }
 
-// Turns a towards b by fraction t the short way round (so 350 degrees to 10 goes through 0, not 180).
 pub fn lerp_angle(a: Float, b: Float, t: Float) -> Float {
     return a + angle_diff(a, b) * t;
 }
 
-// Eases `current` towards `target` the same amount of time-passing whatever the frame rate: `rate` is how fast (about 5 to 20); `dt` is the seconds since last frame.
 pub fn damp(current: Float, target: Float, rate: Float, dt: Float) -> Float {
     let k = 1.0f - Math::exp((-rate * dt) as Double) as Float;
     return current + (target - current) * k;
@@ -132,7 +113,6 @@ pub fn gcd_int(a: Int, b: Int) -> Int {
     return x;
 }
 
-// The smallest number both divide into (0 if either is 0).
 pub fn lcm_int(a: Int, b: Int) -> Int {
     if a == 0 || b == 0 { return 0; }
     return abs_int(a / gcd_int(a, b) * b);
@@ -150,7 +130,6 @@ pub fn is_prime_int(n: Int) -> Bool {
     return true;
 }
 
-// n! as a Long (good up to 20; past that it wraps around -- use `bigint_factorial`).
 pub fn factorial_long(n: Int) -> Long {
     var f = 1L;
     var i = 2;
@@ -161,7 +140,6 @@ pub fn factorial_long(n: Int) -> Long {
     return f;
 }
 
-// "n choose k": the ways to pick k things from n (0 when k is out of range).
 pub fn binomial_long(n: Int, k: Int) -> Long {
     if k < 0 || k > n { return 0L; }
     var kk = k;
@@ -179,7 +157,6 @@ pub fn is_pow2(n: Int) -> Bool {
     return n > 0 && (n & (n - 1)) == 0;
 }
 
-// The smallest power of two that is at least n (1 for n of 1 or less).
 pub fn next_pow2(n: Int) -> Int {
     var p = 1;
     while p < n {
@@ -188,15 +165,11 @@ pub fn next_pow2(n: Int) -> Int {
     return p;
 }
 
-// a / b rounded up, for positive numbers (how many boxes of b hold a things).
 pub fn ceil_div(a: Int, b: Int) -> Int {
     if b <= 0 { return 0; }
     return (a + b - 1) / b;
 }
 
-// --- flat shapes (points are `Vec2`s) ---
-
-// How far point p is from the line piece a-b.
 pub fn point_segment_distance(p: &Vec2, a: &Vec2, b: &Vec2) -> Float {
     let ab = b.sub(a);
     let l = ab.length_sq();
@@ -205,7 +178,6 @@ pub fn point_segment_distance(p: &Vec2, a: &Vec2, b: &Vec2) -> Float {
     return p.distance(&a.add(&ab.scale(t)));
 }
 
-// Where the line piece a-b meets the line piece c-d, as a point in `out` (true), or false when they do not cross.
 pub fn segment_intersection(a: &Vec2, b: &Vec2, c: &Vec2, d: &Vec2, out: &mut Vec2) -> Bool {
     let r = b.sub(a);
     let s = d.sub(c);
@@ -220,7 +192,6 @@ pub fn segment_intersection(a: &Vec2, b: &Vec2, c: &Vec2, d: &Vec2, out: &mut Ve
     return true;
 }
 
-// The area of a shape given by its corners in order (either direction).
 pub fn polygon_area(points: &Vec<Vec2>) -> Float {
     let n = points.length();
     if n < 3 { return 0.0f; }
@@ -235,7 +206,6 @@ pub fn polygon_area(points: &Vec<Vec2>) -> Float {
     return abs_float(sum) / 2.0f;
 }
 
-// True when the point is inside the shape (corners in order).
 pub fn point_in_polygon(p: &Vec2, points: &Vec<Vec2>) -> Bool {
     let n = points.length();
     var inside = false;

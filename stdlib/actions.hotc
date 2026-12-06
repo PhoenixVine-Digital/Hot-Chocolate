@@ -1,34 +1,10 @@
-// actions: named things a player can do ("jump", "move_x"), each bound to keys, mouse buttons and game controller buttons/sticks, that the player can rebind.
-//
-// A game asks the action ("is jump pressed?", "how far is move_x pushed?") instead of asking a key, so keyboard, mouse and controller all work with no extra code and
-// the bindings can be changed and saved.
-//
-// ```
-// use actions;
-// ...
-// var map = ActionMap::new();
-// let jump = map.add("jump");
-// map.bind_key(jump, 32);                       // space
-// map.bind_pad_button(jump, PAD_A);
-// let move_x = map.add("move_x");
-// map.bind_key_axis(move_x, 68, 65);            // D is +1, A is -1
-// map.bind_pad_axis(move_x, PAD_AXIS_LX, 1);    // the left stick
-// ...
-// map.update(&frame);                           // once a frame (the engine does it: `eng.actions`)
-// if map.pressed(jump) { ... }
-// let x = map.value(move_x);
-// ```
-//
-// An action's `value` is the sum of what its bindings give, kept between -1 and 1: a held key gives its sign, a stick gives its tilt (after the dead zone is
-// taken off, so a stick that rests a little off-centre gives 0 and the rest of its travel still runs from 0 to 1). An action is `down` while its value is past a
-// half. `pressed` / `released` are true for the one frame it changes.
+
 
 use vec;
 use option;
 use strings;
 use input;
 
-// What a binding listens to.
 pub static BIND_KEY: Int = 0;
 pub static BIND_MOUSE: Int = 1;
 pub static BIND_PAD_BUTTON: Int = 2;
@@ -39,17 +15,17 @@ pub struct ActionMap {
     values: Vec<Float>,
     downs: Vec<Bool>,
     prevs: Vec<Bool>,
-    // bindings, side by side: the action each belongs to, what it listens to (BIND_*), the key/button/axis number, and the sign (1 or -1) it gives its action
+    
     b_action: Vec<Int>,
     b_kind: Vec<Int>,
     b_code: Vec<Int>,
     b_sign: Vec<Int>,
-    // the stick dead zone (0 to 1)
+    
     deadzone: Float,
-    // waiting for the player to press something to bind: the action and which of its bindings to replace (-1: none waiting; a slot past the end adds one)
+    
     capture_action: Int,
     capture_slot: Int,
-    // what was held on the previous frame while capturing (so only a new press counts)
+    
     capture_keys: Vec<Int>,
     capture_mouse: Int,
     capture_buttons: Int,
@@ -65,10 +41,8 @@ impl ActionMap {
         };
     }
 
-    // How many actions there are (the sentinel each list starts with is not counted).
     fn count(&self) -> Int { return self.names.length() - 1; }
 
-    // Makes the action `name` (or finds it, if it exists) and returns its number.
     fn add(&mut self, name: String) -> Int {
         let found = self.id(name);
         if found >= 0 { return found; }
@@ -79,7 +53,6 @@ impl ActionMap {
         return self.names.length() - 2;
     }
 
-    // The number of the action called `name`, or -1.
     fn id(&self, name: String) -> Int {
         var i = 1;
         while i < self.names.length() {
@@ -101,16 +74,14 @@ impl ActionMap {
     fn bind_key(&mut self, action: Int, key: Int) { self.bind(action, 0, key, 1); }
     fn bind_mouse(&mut self, action: Int, button: Int) { self.bind(action, 1, button, 1); }
     fn bind_pad_button(&mut self, action: Int, button: Int) { self.bind(action, 2, button, 1); }
-    // The axis gives its tilt, -1 to 1 (a trigger 0 to 1), times `sign` (1 or -1): a sign of -1 turns it over. (Up on a stick is -1 on its y axis, so a "move forward"
-    // action takes sign -1.) An action bound to a stick that is read as a button (`down`) is down when the stick is tilted past half either way.
+
     fn bind_pad_axis(&mut self, action: Int, axis: Int, sign: Int) { self.bind(action, 3, axis, sign); }
-    // Two keys that make an axis: `positive` gives +1, `negative` gives -1.
+    
     fn bind_key_axis(&mut self, action: Int, positive: Int, negative: Int) {
         self.bind(action, 0, positive, 1);
         self.bind(action, 0, negative, -1);
     }
 
-    // Removes every binding of `action`.
     fn clear_bindings(&mut self, action: Int) {
         var keep_action = vec_of(-1);
         var keep_kind = vec_of(-1);
@@ -132,7 +103,6 @@ impl ActionMap {
         self.b_sign = keep_sign;
     }
 
-    // The positions (in the binding lists) of the bindings of `action`, in the order they were made.
     fn bindings_of(&self, action: Int) -> Vec<Int> {
         var out = Vec<Int> { data: [], len: 0 };
         var i = 1;
@@ -143,7 +113,6 @@ impl ActionMap {
         return out;
     }
 
-    // What a binding is, in words: "W", "Left Shift", "Mouse 1", "A", "Left stick x".
     fn binding_text(&self, at: Int) -> String {
         let kind = self.b_kind.get(at);
         let code = self.b_code.get(at);
@@ -156,7 +125,6 @@ impl ActionMap {
         return input_pad_axis_name(code) + " " + sign_text;
     }
 
-    // All the bindings of `action` in words, joined with " / " ("Space / A"), for showing in a menu.
     fn describe(&self, action: Int) -> String {
         let at = self.bindings_of(action);
         var text = "";
@@ -170,7 +138,6 @@ impl ActionMap {
         return text;
     }
 
-    // The key codes the map needs `Input::frame` to look at: those it has bound, or every key while waiting for a rebind.
     fn poll_keys(&self) -> Vec<Int> {
         var out = Vec<Int> { data: [], len: 0 };
         if self.capture_action >= 0 {
@@ -197,7 +164,6 @@ impl ActionMap {
         return out;
     }
 
-    // A stick tilt with the dead zone taken off and the rest stretched back to 0..1 (sign kept).
     fn dead(&self, v: Float) -> Float {
         var a = v;
         if a < 0.0f { a = 0.0f - a; }
@@ -208,9 +174,8 @@ impl ActionMap {
         return scaled;
     }
 
-    // Reads one frame of input: sets every action's value and edges. Call once a frame.
     fn update(&mut self, frame: &InputFrame) {
-        // a rebind waiting for a press
+        
         if self.capture_action >= 0 { self.capture_step(frame); }
         var a = 1;
         while a < self.names.length() {
@@ -233,7 +198,7 @@ impl ActionMap {
                     } else if kind == 2 {
                         if frame.pad.button(code) { sum = sum + sign; }
                     } else {
-                        // a stick gives its tilt both ways (a trigger 0 to 1); a sign of -1 turns it over
+                        
                         sum = sum + self.dead(frame.pad.axis(code)) * sign;
                     }
                 }
@@ -249,17 +214,14 @@ impl ActionMap {
         }
     }
 
-    // How hard the action is pushed, -1 to 1 (a button action is 0 or 1).
     fn value(&self, action: Int) -> Float { return self.values.get(action + 1); }
-    // Held (value past a half either way).
+    
     fn down(&self, action: Int) -> Bool { return self.downs.get(action + 1); }
-    // Went down this frame.
+    
     fn pressed(&self, action: Int) -> Bool { return self.downs.get(action + 1) && !self.prevs.get(action + 1); }
-    // Went up this frame.
+    
     fn released(&self, action: Int) -> Bool { return !self.downs.get(action + 1) && self.prevs.get(action + 1); }
 
-    // Waits for the player to press a key, mouse button or controller button, and binds it to `action`: it replaces that action's binding number `slot` (0 is the
-    // first; a number past the last adds a new one). Whatever is held when this is called does not count: only a press after it. Escape cancels.
     fn start_capture(&mut self, action: Int, slot: Int) {
         self.capture_action = action;
         self.capture_slot = slot;
@@ -273,7 +235,6 @@ impl ActionMap {
 
     fn cancel_capture(&mut self) { self.capture_action = -1; }
 
-    // (Called from `update` while waiting.) The first frame only notes what is already held, so a key still down from the click that began the rebind does not count.
     fn capture_step(&mut self, frame: &InputFrame) {
         if self.capture_wait == 0 {
             self.capture_wait = 1;
@@ -324,13 +285,13 @@ impl ActionMap {
             b = b + 1;
         }
         if kind < 0 { return; }
-        // replace the slot (or add)
+        
         let at = self.bindings_of(self.capture_action);
         if self.capture_slot < at.length() {
             let p = at.get(self.capture_slot);
             self.b_kind.set(p, kind);
             self.b_code.set(p, code);
-            // a button replacing an axis binding gives +1
+            
             if kind != 0 || self.b_sign.get(p) == 0 { self.b_sign.set(p, 1); }
         } else {
             self.bind(self.capture_action, kind, code, 1);
@@ -338,8 +299,6 @@ impl ActionMap {
         self.capture_action = -1;
     }
 
-    // The bindings as text, one line per binding: `action kind code sign`. `load_text` reads it back (the actions must already exist: bindings of unknown actions
-    // are skipped, and every listed action's own bindings are replaced).
     fn save_text(&self) -> String {
         var out = "";
         var i = 1;
@@ -350,8 +309,6 @@ impl ActionMap {
         return out;
     }
 
-    // Replaces the bindings of every action named in `text` (from `save_text`) with the ones it lists. Lines that do not read are skipped. Returns how many
-    // bindings were loaded.
     fn load_text(&mut self, text: String) -> Int {
         let lines = str_lines(text);
         var cleared = Vec<Int> { data: [], len: 0 };

@@ -1,12 +1,6 @@
 use collections;
 use registry;
 
-// Real head-to-head: `Registry<T>`'s O(n) linear scan vs `HashMap<V>`'s real O(1)-average hashed
-// buckets, at the SAME entry count, timed with real `nanoTime()` -- same profiling discipline
-// `ECS_IDEAS.md`'s own archetype-storage stress tests already used to settle "is this actually
-// slow, or premature optimization" with real numbers instead of assumptions. See
-// `COLLECTIONS_IDEAS.md`'s own "Status" note for the recorded verdict.
-
 extern class SystemClockColl = "java.lang.System" {
     static fn nanoTime() -> Long;
 }
@@ -16,9 +10,7 @@ fn ms_since(start: Long) -> Long {
 }
 
 fn main() {
-    // --- Stage A: apples-to-apples at N=2000 (small enough that Registry's own O(n^2) full
-    // lookup sweep -- 4,000,000 string comparisons -- still finishes in well under a second, so
-    // this measures the REAL algorithmic difference, not just "one finished, one didn't"). ---
+
     let n = 2000;
 
     let t0 = SystemClockColl::nanoTime();
@@ -80,9 +72,6 @@ fn main() {
     print(reg_sum);
     print(hm_sum);
 
-    // --- Stage B: HashMap<Int> alone at a much larger N, to confirm it actually scales -- NOT
-    // run against Registry at this size on purpose (Registry's own O(n^2) full sweep at this N
-    // would be minutes, not seconds -- that's the whole point being demonstrated, not a bug). ---
     let n2 = 100000;
     let t4 = SystemClockColl::nanoTime();
     var hm2 = hash_map_new("k0", 0);

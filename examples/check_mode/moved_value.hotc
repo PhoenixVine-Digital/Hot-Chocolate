@@ -1,4 +1,4 @@
-// `check` mode: a value moved into a by-value parameter and into a `let`, then used again.
+
 fn take(v: [Int]) -> Int { return v.length; }
 fn main() {
     let n = [1, 2];

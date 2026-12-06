@@ -1,25 +1,4 @@
-// A fixed-timestep game loop -- `use gameloop;`. See stdlib/README.md. No dependencies.
-//
-// The simulation (movement, physics, game rules) should advance in equal steps, so it behaves the same at 30, 60 or 144 frames per second and the
-// same inputs always give the same result. Rendering should go as fast as the display allows. `FixedTimestep` connects the two: each frame it is
-// told how much real time passed, and says how many simulation steps to run to catch up.
-//
-//     var clock = FixedTimestep::new(60);              // the simulation runs 60 times per second
-//     while !window.should_close() {
-//         let steps = clock.tick();                    // real time since the last tick -> whole steps owed
-//         var i = 0;
-//         while i < steps {
-//             simulate(clock.step_seconds());           // always the same dt
-//             i = i + 1;
-//         }
-//         draw(clock.alpha());                          // 0..1: how far into the next step this frame is
-//     }
-//
-// `alpha()` is for smooth drawing: keep each thing's previous and current simulated state and draw them blended, `prev + (now - prev) * alpha`.
-// Without it, a 144 Hz display would show the 60 Hz simulation as 60 Hz stutter.
-//
-// A frame that took very long (a window drag, a breakpoint, loading a level) would owe dozens of steps, and running them all takes even longer: the
-// spiral of death. So at most `max_steps_per_frame` (default 5) run per frame and the rest of that time is dropped, counted in `dropped_steps()`.
+
 
 extern class __GlClock = "java.lang.System" {
     static fn nanoTime() -> Long;
@@ -36,7 +15,7 @@ pub struct FixedTimestep {
 }
 
 impl FixedTimestep {
-    // `steps_per_second` simulation steps per second (60 is the usual choice), with up to 5 steps run per frame.
+    
     static fn new(steps_per_second: Int) -> FixedTimestep {
         return FixedTimestep::with_limit(steps_per_second, 5);
     }
@@ -49,7 +28,6 @@ impl FixedTimestep {
         return FixedTimestep { step: 1.0f / (hz as Float), max_steps: cap, accumulator: 0.0f, last_ns: 0L, dropped: 0, total_steps: 0, frame: 0.0f };
     }
 
-    // Measures the real time since the previous `tick` (zero on the first call) and returns how many steps to run: `advance` with that time.
     fn tick(&mut self) -> Int {
         let now = __GlClock::nanoTime();
         var seconds = 0.0f;
@@ -60,8 +38,6 @@ impl FixedTimestep {
         return self.advance(seconds);
     }
 
-    // Adds `frame_seconds` of real time and returns how many whole steps are now owed (at most `max_steps_per_frame`). Use this instead of
-    // `tick` when you have your own clock, or to drive the loop by hand in a test.
     fn advance(&mut self, frame_seconds: Float) -> Int {
         var seconds = frame_seconds;
         if seconds < 0.0f { seconds = 0.0f; }
@@ -73,7 +49,7 @@ impl FixedTimestep {
             steps = steps + 1;
         }
         if self.accumulator >= self.step {
-            // still owed more than we are willing to run: drop the backlog, keeping only the fraction of a step
+            
             let owed = (self.accumulator / self.step) as Int;
             self.dropped = self.dropped + owed;
             self.accumulator = self.accumulator - (owed as Float) * self.step;
@@ -82,28 +58,22 @@ impl FixedTimestep {
         return steps;
     }
 
-    // The real time of the frame last given to `advance`/`tick`, in seconds: for things that move with the frame rather than in fixed steps
-    // (a camera following the mouse, UI animation).
     fn frame_seconds(&self) -> Float {
         return self.frame;
     }
 
-    // The length of one simulation step in seconds: pass it to the simulation as its `dt`.
     fn step_seconds(&self) -> Float {
         return self.step;
     }
 
-    // How far the frame being drawn is into the next step, 0 up to (just under) 1.
     fn alpha(&self) -> Float {
         return self.accumulator / self.step;
     }
 
-    // Steps skipped because a frame owed more than `max_steps_per_frame`.
     fn dropped_steps(&self) -> Int {
         return self.dropped;
     }
 
-    // Simulation steps run so far.
     fn steps_run(&self) -> Int {
         return self.total_steps;
     }

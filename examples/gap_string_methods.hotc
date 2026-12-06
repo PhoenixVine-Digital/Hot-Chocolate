@@ -1,4 +1,4 @@
-// More of Java's String methods, built into the compiler: compareTo, compareToIgnoreCase, equalsIgnoreCase, startsWith, endsWith, lastIndexOf, replace, repeat.
+
 fn main() {
     let a = "apple";
     let b = "banana";

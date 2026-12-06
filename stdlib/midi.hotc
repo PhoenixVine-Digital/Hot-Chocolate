@@ -1,17 +1,4 @@
-// midi: MIDI files and MIDI devices -- `use midi;` (needs `music`, which has the `MusicPattern` it turns songs into).
-//
-// Files: `midi_read(path)` reads a Standard MIDI File into a `MidiSong` (the notes, each with its beat, length in beats, MIDI note, velocity, channel and track, in
-// the order they start; and the tempo it starts at), `midi_write(path, &song)` writes one, and `midi_to_pattern(&song, voice_for_channel...)` makes a `MusicPattern` for
-// the player in `music`. Beats do not depend on tempo (a quarter note is a beat), so only the starting tempo is read: tempo changes in the middle of a file are
-// ignored.
-//
-//     let song = midi_read("assets/tune.mid");
-//     let pattern = midi_to_pattern(&song, bell_voice);       // every channel plays the bell
-//
-// Devices: `midi_device_names()` lists the MIDI ports of the computer (`midi_device_is_input(i)`, `midi_device_is_output(i)`). `MidiOut::open_default()` or
-// `MidiOut::open(i)` sends notes to a port (a synthesizer or a keyboard's sound module): `out.note_on(channel, note, velocity)`, `note_off`, `program`. `MidiIn::open(i)`
-// listens to a port: call `poll()` each frame for the messages that have come in since the last one (`MidiMessage` below). Not every computer has MIDI ports; the
-// open calls report that rather than failing.
+
 
 use vec;
 use option;
@@ -98,9 +85,6 @@ extern class JExceptionMidi = "java.lang.Exception" {
     fn getMessage(&self) -> String;
 }
 
-// ---- files ----
-
-// One note of a MIDI file.
 pub struct MidiNote {
     beat: Float,
     length: Float,
@@ -110,11 +94,10 @@ pub struct MidiNote {
     track: Int,
 }
 
-// The notes of a file in the order they start, and the tempo it starts at (120 when it does not say).
 pub struct MidiSong {
     bpm: Float,
     notes: Vec<MidiNote>,
-    // how many beats until the last note ends
+    
     length: Float,
 }
 
@@ -123,7 +106,7 @@ pub fn midi_song_new(bpm: Float) -> MidiSong {
 }
 
 impl MidiSong {
-    // Adds a note (kept in the order the notes start).
+    
     fn add(&mut self, beat: Float, length: Float, note: Int, velocity: Float, channel: Int, track: Int) {
         var at = self.notes.length();
         while at > 0 && self.notes.get(at - 1).beat > beat { at = at - 1; }
@@ -132,7 +115,6 @@ impl MidiSong {
     }
 }
 
-// Reads a Standard MIDI File. A file that cannot be read gives an empty song (and says why).
 pub fn midi_read(path: String) -> MidiSong {
     var song = midi_song_new(120.0f);
     try {
@@ -142,7 +124,7 @@ pub fn midi_read(path: String) -> MidiSong {
         var t = 0;
         while t < tracks.length {
             let track = tracks[t];
-            // notes that have started and not ended: key (channel * 128 + note), start tick, velocity
+            
             var open_key = Vec<Int> { data: [], len: 0 };
             var open_tick = Vec<Long> { data: [], len: 0 };
             var open_vel = Vec<Int> { data: [], len: 0 };
@@ -155,7 +137,7 @@ pub fn midi_read(path: String) -> MidiSong {
                 let bytes = event.getMessage().getMessage();
                 let status = (bytes[0] as Int) & 255;
                 if status == 255 && bytes.length >= 6 && ((bytes[1] as Int) & 255) == 81 {
-                    // a tempo: microseconds a quarter note (only the first one counts)
+                    
                     let us = (((bytes[3] as Int) & 255) << 16) | (((bytes[4] as Int) & 255) << 8) | ((bytes[5] as Int) & 255);
                     if us > 0 && tick == 0L { song.bpm = 60000000.0f / (us as Float); }
                 } else if status >= 128 && status < 240 {
@@ -187,7 +169,7 @@ pub fn midi_read(path: String) -> MidiSong {
                 }
                 e = e + 1;
             }
-            // notes still sounding at the end of the track end there
+            
             var k2 = 0;
             while k2 < open_key.length() {
                 let start2 = open_tick.get(k2);
@@ -203,7 +185,6 @@ pub fn midi_read(path: String) -> MidiSong {
     return song;
 }
 
-// Writes the song as a Standard MIDI File (type 1: a track for the tempo and one for the notes, 480 ticks to a beat). Returns whether it worked.
 pub fn midi_write(path: String, song: &MidiSong) -> Bool {
     try {
         let res = 480;
@@ -237,11 +218,9 @@ pub fn midi_write(path: String, song: &MidiSong) -> Bool {
     }
 }
 
-// A pattern for the player in `music` from a song: every note with its beat, length and velocity, all played by sound bank voice `voice` (use
-// `midi_channel_to_pattern` to give each channel its own voice).
 pub fn midi_to_pattern(song: &MidiSong, voice: Int) -> MusicPattern {
     var length = song.length;
-    // a whole number of beats, at least one
+    
     var beats = ((length + 0.999f) as Int) as Float;
     if beats < 1.0f { beats = 1.0f; }
     var pattern = music_pattern_new(beats);
@@ -254,7 +233,6 @@ pub fn midi_to_pattern(song: &MidiSong, voice: Int) -> MusicPattern {
     return pattern;
 }
 
-// The same, with only the notes of one channel (so each channel can have its own voice: one pattern and one player for each).
 pub fn midi_channel_to_pattern(song: &MidiSong, channel: Int, voice: Int) -> MusicPattern {
     var beats = ((song.length + 0.999f) as Int) as Float;
     if beats < 1.0f { beats = 1.0f; }
@@ -268,7 +246,6 @@ pub fn midi_channel_to_pattern(song: &MidiSong, channel: Int, voice: Int) -> Mus
     return pattern;
 }
 
-// A song from a pattern, to write out as a file: notes keep their voice number as their channel (0 to 15).
 pub fn midi_from_pattern(pattern: &MusicPattern, bpm: Float) -> MidiSong {
     var song = midi_song_new(bpm);
     var i = 0;
@@ -280,9 +257,6 @@ pub fn midi_from_pattern(pattern: &MusicPattern, bpm: Float) -> MidiSong {
     return song;
 }
 
-// ---- devices ----
-
-// The names of the computer's MIDI ports (inputs and outputs both).
 pub fn midi_device_names() -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
     try {
@@ -298,7 +272,6 @@ pub fn midi_device_names() -> Vec<String> {
     return out;
 }
 
-// Whether port `index` of `midi_device_names` can send messages to the program (a keyboard).
 pub fn midi_device_is_input(index: Int) -> Bool {
     try {
         let infos = JMidiSystem::getMidiDeviceInfo();
@@ -310,7 +283,6 @@ pub fn midi_device_is_input(index: Int) -> Bool {
     }
 }
 
-// Whether port `index` can take messages from the program (a synthesizer).
 pub fn midi_device_is_output(index: Int) -> Bool {
     try {
         let infos = JMidiSystem::getMidiDeviceInfo();
@@ -322,7 +294,6 @@ pub fn midi_device_is_output(index: Int) -> Bool {
     }
 }
 
-// A port to send notes to. `ok` is false when it could not be opened (no such port, or nothing to open on this computer).
 pub struct MidiOut {
     ok: Bool,
     receiver: JReceiver,
@@ -331,7 +302,7 @@ pub struct MidiOut {
 }
 
 impl MidiOut {
-    // The computer's default output (on Windows, the built-in synthesizer).
+    
     static fn open_default() -> MidiOut {
         let none_device: JMidiDevice = null;
         try {
@@ -344,7 +315,6 @@ impl MidiOut {
         }
     }
 
-    // Output port number `index` of `midi_device_names`.
     static fn open(index: Int) -> MidiOut {
         let none: JReceiver = null;
         let none_device: JMidiDevice = null;
@@ -360,7 +330,6 @@ impl MidiOut {
         }
     }
 
-    // Sends a channel message: `command` 128 note off, 144 note on, 176 controller, 192 program change.
     fn send(&self, command: Int, channel: Int, data1: Int, data2: Int) {
         if !self.ok { return; }
         try {
@@ -378,12 +347,10 @@ impl MidiOut {
         self.send(128, channel, note, 0);
     }
 
-    // Chooses the instrument (0 to 127) a channel plays.
     fn program(&self, channel: Int, number: Int) {
         self.send(192, channel, number, 0);
     }
 
-    // Silences every note of a channel.
     fn all_off(&self, channel: Int) {
         self.send(176, channel, 123, 0);
     }
@@ -403,8 +370,6 @@ fn this_close(out: &MidiOut) {
     }
 }
 
-// A message that came in from a MIDI port: `status` is the command and channel in one number (144 to 159 note on, 128 to 143 note off, 176 to 191 controller, 224 to 239
-// pitch bend), `data1` and `data2` what it carries (for a note: the note and its velocity).
 pub struct MidiInMessage {
     status: Int,
     data1: Int,
@@ -414,12 +379,11 @@ pub struct MidiInMessage {
 impl MidiInMessage {
     fn command(&self) -> Int { return self.status & 240; }
     fn channel(&self) -> Int { return self.status & 15; }
-    // A key pressed (a note on with a velocity; a note on with none is a note off).
+    
     fn is_note_on(&self) -> Bool { return (self.status & 240) == 144 && self.data2 > 0; }
     fn is_note_off(&self) -> Bool { return (self.status & 240) == 128 || ((self.status & 240) == 144 && self.data2 == 0); }
 }
 
-// A port to listen to: messages are collected as they arrive and `poll` hands over the new ones.
 pub struct MidiIn {
     ok: Bool,
     sequencer: JSequencer,
@@ -429,7 +393,7 @@ pub struct MidiIn {
 }
 
 impl MidiIn {
-    // Input port number `index` of `midi_device_names` (use `midi_device_is_input` to find the keyboards).
+    
     static fn open(index: Int) -> MidiIn {
         let none_seq: JSequencer = null;
         let none_device: JMidiDevice = null;
@@ -439,7 +403,7 @@ impl MidiIn {
             if index < 0 || index >= infos.length { return MidiIn { ok: false, sequencer: none_seq, device: none_device, track: none_track, seen: 0 }; }
             let device = JMidiSystem::getMidiDevice(infos[index]);
             if device.getMaxTransmitters() == 0 { return MidiIn { ok: false, sequencer: none_seq, device: none_device, track: none_track, seen: 0 }; }
-            // what comes in is recorded by a sequencer into a track, which `poll` reads (a sequencer can be handed to the port without writing a Java class to listen)
+            
             let seq = JMidiSystem::getSequencer(false);
             seq.open();
             let recorded = JSequence::new(0.0f, 480);
@@ -456,11 +420,10 @@ impl MidiIn {
         }
     }
 
-    // The messages that have come in since the last call, oldest first.
     fn poll(&mut self) -> Vec<MidiInMessage> {
         var out = Vec<MidiInMessage> { data: [], len: 0 };
         if !self.ok { return out; }
-        // (the last event of a track is always its end marker)
+        
         let count = self.track.size() - 1;
         while self.seen < count {
             let bytes = self.track.get(self.seen).getMessage().getMessage();

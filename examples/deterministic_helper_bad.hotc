@@ -1,5 +1,5 @@
-// `@deterministic` also catches a plain helper that reaches a non-deterministic operation (here two helpers deep).
-// Expected: a compile error naming `roll_dice` -- not a run.
+
+
 use random;
 
 fn fresh_rng() -> Random {

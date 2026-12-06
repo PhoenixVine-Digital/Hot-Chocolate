@@ -1,15 +1,4 @@
-// --- Unused local variables ---
-//
-// A `let`/`var` whose name is never mentioned again in its function is almost always a leftover. This is a purely
-// syntactic pass over the parsed program (the type checker is not involved), run by the analysis front end to produce
-// WARNINGS, never errors -- it can not make a build fail.
-//
-// Deliberately conservative, because a false warning is worse than a missed one:
-//   * ANY mention of the name counts as a use, including as an assignment target (`x = 1;`) or a call's callee (a local
-//     lambda is called as `f(1)`), anywhere in the function -- before or after the declaration, in nested blocks and in
-//     lambdas;
-//   * a name declared more than once in the same function (shadowing, sibling blocks) is never reported;
-//   * names starting with `_` are never reported (the usual "I know it is unused" spelling).
+
 
 pub struct UnusedLocal {
     name: String,
@@ -37,8 +26,6 @@ fn unused_exprs(es: Vec<Expr>, used: &mut Vec<String>) {
     }
 }
 
-// Records every name the expression mentions. Exhaustive over `Expr`, like the lambda-capture walk in the code
-// generator: a new variant needs an arm here too.
 fn unused_expr(e: &Expr, used: &mut Vec<String>) {
     match e {
         IntLit { value } => {}
@@ -72,7 +59,7 @@ fn unused_expr(e: &Expr, used: &mut Vec<String>) {
         Cast { expr, target_type } => { unused_expr(expr, used); }
         IsCheck { expr, target_type } => { unused_expr(expr, used); }
         Lambda { params, body } => {
-            // a lambda's body runs later, so the extern types it names are not reached when the lambda is created
+            
             var inner = empty_str_vec();
             var no_lets = unused_lets_new();
             unused_stmts(&body, &mut inner, &mut no_lets);
@@ -105,7 +92,6 @@ fn unused_lets_new() -> Vec<UnusedLocal> {
     return Vec { data: v.data, len: 0 };
 }
 
-// Walks a statement list: every mentioned name goes into `used`, every `let`/`var` declaration into `lets`.
 fn unused_stmts(stmts: &Vec<Stmt>, used: &mut Vec<String>, lets: &mut Vec<UnusedLocal>) {
     var si = 0;
     while si < stmts.length() {
@@ -185,7 +171,6 @@ fn unused_in_fn(f: &FnDecl, out: &mut Vec<UnusedLocal>) {
     }
 }
 
-// Every unused local in a parsed program (top-level fns, methods and static methods).
 pub fn find_unused_locals(p: &Program) -> Vec<UnusedLocal> {
     var out = unused_lets_new();
     var i = 0;
@@ -213,12 +198,6 @@ pub fn find_unused_locals(p: &Program) -> Vec<UnusedLocal> {
     }
     return out;
 }
-
-// --- Unreachable code ---
-//
-// A statement that directly follows a `return`, `throw`, `break` or `continue` in the same block can never run. Only the
-// FIRST such statement of a block is reported (the rest are equally dead, one warning is enough). A `return` inside an
-// `if` branch does not make what follows the `if` unreachable, so only direct siblings are checked.
 
 pub struct UnreachableStmt {
     line: Int,
@@ -282,7 +261,6 @@ fn unreach_stmts(stmts: &Vec<Stmt>, out: &mut Vec<UnreachableStmt>) {
     }
 }
 
-// Every unreachable statement in a parsed program (top-level fns, methods and static methods).
 pub fn find_unreachable(p: &Program) -> Vec<UnreachableStmt> {
     var out = unreach_new();
     var i = 0;
@@ -311,14 +289,6 @@ pub fn find_unreachable(p: &Program) -> Vec<UnreachableStmt> {
     return out;
 }
 
-// --- Unused functions ---
-//
-// A private top-level function (`fn name(...)` at the start of a line, no `pub`) that nothing in any of the analysed files
-// mentions. Purely textual and deliberately conservative: ANY whole-word occurrence of the name outside its own declaration line
-// counts as a use -- in code, strings or comments -- and so does a method call `.suffix(` where the name ends in `_suffix` (a
-// method call on a type with no such method falls back to the function `<type>_<method>`). `main`, `_`-prefixed names, and
-// functions with an annotation on the line above are never reported.
-
 pub struct UnusedFn {
     file: Int,
     line: Int,
@@ -334,7 +304,6 @@ fn unused_word_char(c: Int) -> Bool {
     return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
 }
 
-// How many times `word` occurs in `src` as a whole identifier.
 fn unused_count_word(src: String, word: String) -> Int {
     var count = 0;
     let n = word.length();
@@ -351,7 +320,6 @@ fn unused_count_word(src: String, word: String) -> Int {
     return count;
 }
 
-// Does `src` call `.suffix(` anywhere (a method call that may fall back to `type_suffix`)?
 fn unused_has_method_call(src: String, suffix: String) -> Bool {
     return src.contains("." + suffix + "(");
 }
@@ -413,13 +381,6 @@ pub fn find_unused_functions(sources: &Vec<String>) -> Vec<UnusedFn> {
     return out;
 }
 
-// --- Unused `use` lines ---
-//
-// `use json;` brings a stdlib topic's functions and types into scope. It is reported when the file never mentions a single name
-// the topic declares. Only plain library topics are checked: topics that syntax alone can need (`ecs`, `gpu`, `phoenix`, `option`,
-// `vec`, ...) are never reported. Same conservative reading as unused functions: a whole-word mention anywhere in the file (code,
-// strings, comments), or a `.suffix(` method call for a topic function `<type>_suffix`, counts as a use.
-
 pub struct UnusedUse {
     file: Int,
     line: Int,
@@ -446,7 +407,6 @@ fn unused_decl_name(line: String, keyword: String) -> String {
     return rest.substring(s, e);
 }
 
-// Every top-level name a topic declares, with `is_fn` marking functions (which a method call can reach).
 fn unused_topic_names(topic_src: String, fns: &mut Vec<String>, types: &mut Vec<String>) {
     var start = 0;
     var i = 0;
@@ -471,7 +431,6 @@ fn unused_topic_names(topic_src: String, fns: &mut Vec<String>, types: &mut Vec<
     }
 }
 
-// The file's text with every `use ...;` line blanked, so a topic's own name on its `use` line is not a mention.
 fn unused_without_use_lines(src: String) -> String {
     var out = "";
     var start = 0;
@@ -546,12 +505,6 @@ pub fn find_unused_uses(sources: &Vec<String>) -> Vec<UnusedUse> {
     }
     return out;
 }
-
-// --- Static initializers that need Minecraft ---
-//
-// A top-level `static` is computed when the generated class loads. One that calls into Minecraft, NeoForge or Mojang code
-// (`BuiltInRegistries::ITEM`, `PermissionNode::new(...)`) therefore needs the game bootstrapped just to load the class, which breaks
-// plain unit tests and anything else that touches the class early. Build such a value lazily inside a function instead.
 
 pub struct StaticHazard {
     name: String,

@@ -1,6 +1,5 @@
-// Units-as-types -- `unit Ticks(Int);` generates a distinct newtype struct plus real,
-// checker-enforced `+`/`-`/`*`/`/`/`==` operator overloads. `Ticks + Degrees` is a genuine
-// compile-time type error, not just a naming convention.
+
+
 unit Ticks(Int);
 unit Degrees(Float);
 
@@ -8,22 +7,19 @@ fn main() {
     let a = ticks(20);
     let b = ticks(5);
     let sum = a + b;
-    print(sum.value); // 25
+    print(sum.value); 
     let diff = a - b;
-    print(diff.value); // 15
+    print(diff.value); 
     let scaled = a * 3;
-    print(scaled.value); // 60
+    print(scaled.value); 
     let halved = a / 2;
-    print(halved.value); // 10
-    print(a == ticks(20)); // true
-    print(a == b); // false
+    print(halved.value); 
+    print(a == ticks(20)); 
+    print(a == b); 
 
     let d = degrees(90.0f);
     let d2 = d + degrees(45.0f);
-    print(d2.value); // 135.0
-
-    // Ticks + Degrees would be a real compile error -- uncomment to see it:
-    // let bad = a + d;
+    print(d2.value); 
 
     print("done");
 }

@@ -1,5 +1,5 @@
-// `physics` extras (round bodies, layers, triggers, swept movement, springs and joints) checked with `use testing;`.
-// A good run prints one line: "physics more: N passed, 0 failed".
+
+
 use physics;
 use testing;
 use vec;
@@ -7,7 +7,7 @@ use vec;
 fn main() {
     var t = Tests::new("physics more");
     let dt = 1.0f / 60.0f;
-    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        
 
     t.section("round bodies");
     var ball = Body::sphere(0.0f, 5.0f, 0.0f, 0.5f, 1.0f);
@@ -29,7 +29,7 @@ fn main() {
     t.near("a capsule rests on its lower cap (centre = floor + radius + half_len)", pill.y, -0.5f + 0.4f + 0.5f, 0.02f);
     t.near("bounding box of a capsule", pill.hy, 0.9f, 0.0001f);
     var rolling = Body::sphere(0.0f, 0.0f, 0.0f, 0.5f, 1.0f);
-    var wall = aabb_from_center(1.2f, 0.0f, 0.0f, 0.5f, 2.0f, 2.0f);              // its near face is at x = 0.7
+    var wall = aabb_from_center(1.2f, 0.0f, 0.0f, 0.5f, 2.0f, 2.0f);              
     rolling.vx = 3.0f;
     rolling.x = 0.4f;
     t.check("a ball meets a wall", rolling.collide_static(&wall, 0.0f, 0.0f));
@@ -47,7 +47,7 @@ fn main() {
     t.check("a box and a ball collide", crate.collide_body(&mut marble, 0.0f));
     t.check("pushed apart along x", crate.x < 0.0f && marble.x > 0.9f);
     var tall = Body::capsule(0.0f, 0.0f, 0.0f, 0.4f, 1.0f, 1.0f);
-    var low = Body::sphere(0.7f, 1.2f, 0.0f, 0.4f, 1.0f);                         // beside the upper part of the capsule's straight side
+    var low = Body::sphere(0.7f, 1.2f, 0.0f, 0.4f, 1.0f);                         
     t.check("a capsule's side is straight", tall.collide_body(&mut low, 0.0f) && tall.x < 0.0f);
     var far = Body::sphere(0.0f, 3.0f, 0.0f, 0.4f, 1.0f);
     t.check("and its top is rounded off (a ball well above it does not touch)", !tall.collide_body(&mut far, 0.0f));
@@ -95,9 +95,9 @@ fn main() {
     t.check("and the event is only once", !zone.just_left(1));
 
     t.section("swept movement");
-    var thin = vec_of(aabb_from_center(5.0f, 0.0f, 0.0f, 0.05f, 5.0f, 5.0f));     // a wall 0.1 thick, face at x = 4.95
+    var thin = vec_of(aabb_from_center(5.0f, 0.0f, 0.0f, 0.05f, 5.0f, 5.0f));     
     var bullet = Body::new(0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, 1.0f);
-    bullet.vx = 600.0f;                                                          // 10 units a step: far past the wall in one step
+    bullet.vx = 600.0f;                                                          
     var plain = Body::new(0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, 1.0f);
     plain.vx = 600.0f;
     plain.integrate(0.0f, dt);

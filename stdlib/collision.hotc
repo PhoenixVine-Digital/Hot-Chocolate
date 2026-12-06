@@ -1,27 +1,9 @@
-// Collision tests and a broad-phase grid -- `use collision;`. See stdlib/README.md. Depends on `vec`.
-//
-// Shapes are plain structs of floats (`Aabb`: a box with its sides along the axes; `Sphere`), and every test is a function returning a yes/no, a
-// `Contact` (the push that separates two shapes) or a `RayHit`. Nothing allocates beyond the small result struct, so they are fine to call for
-// thousands of pairs a frame.
-//
-//     let player = aabb_from_center(px, 0.0f, pz, 0.5f, 0.5f, 0.5f);
-//     let wall   = aabb_from_center(4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
-//     let c = aabb_contact(&player, &wall);
-//     if c.hit { px = px + c.nx * c.depth; pz = pz + c.nz * c.depth; }       // pushed out along the way of least overlap
-//
-// For many objects, test only the ones near each other: put every object's box in a `Grid` (rebuilt each frame with `clear` + `insert`), then ask
-// `query` for the ids whose cells a box touches and run the exact test on just those.
-//
-// A `Contact` says how to move shape `a` so it no longer touches `b`: add `(nx, ny, nz) * depth` to a's position. `hit` is false when they do not
-// touch, and then the other fields are 0. A `RayHit` has the distance `t` along the ray (in units of the direction vector's length) and the surface
-// normal where it hit.
+
 
 extern class __ColMath = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
     static fn floor(x: Double) -> Double;
 }
-
-// ---- boxes ----
 
 pub struct Aabb {
     min_x: Float,
@@ -32,12 +14,10 @@ pub struct Aabb {
     max_z: Float,
 }
 
-// The box centred on (cx, cy, cz) reaching `hx`, `hy`, `hz` to each side (half the size on each axis).
 pub fn aabb_from_center(cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float) -> Aabb {
     return Aabb { min_x: cx - hx, min_y: cy - hy, min_z: cz - hz, max_x: cx + hx, max_y: cy + hy, max_z: cz + hz };
 }
 
-// True when the boxes share any volume (boxes that only touch at a face do not overlap).
 pub fn aabb_overlaps(a: &Aabb, b: &Aabb) -> Bool {
     return a.min_x < b.max_x && a.max_x > b.min_x
         && a.min_y < b.max_y && a.max_y > b.min_y
@@ -48,7 +28,6 @@ pub fn aabb_contains_point(a: &Aabb, x: Float, y: Float, z: Float) -> Bool {
     return x >= a.min_x && x <= a.max_x && y >= a.min_y && y <= a.max_y && z >= a.min_z && z <= a.max_z;
 }
 
-// How `a` must move to stop overlapping `b`: along the one axis where they overlap least, away from `b`'s centre.
 pub struct Contact {
     hit: Bool,
     nx: Float,
@@ -87,8 +66,6 @@ pub fn aabb_contact(a: &Aabb, b: &Aabb) -> Contact {
     return Contact { hit: true, nx: 0.0f, ny: 0.0f, nz: dir, depth: oz };
 }
 
-// ---- spheres ----
-
 pub struct Sphere {
     x: Float,
     y: Float,
@@ -113,7 +90,7 @@ pub fn sphere_contact(a: &Sphere, b: &Sphere) -> Contact {
     if dist_sq >= reach * reach { return no_contact(); }
     let dist = __ColMath::sqrt(dist_sq as Double) as Float;
     if dist < 0.00001f {
-        // exactly on top of each other: any way out will do
+        
         return Contact { hit: true, nx: 0.0f, ny: 1.0f, nz: 0.0f, depth: reach };
     }
     return Contact { hit: true, nx: dx / dist, ny: dy / dist, nz: dz / dist, depth: reach - dist };
@@ -135,7 +112,6 @@ pub fn sphere_aabb_overlaps(s: &Sphere, b: &Aabb) -> Bool {
     return dx * dx + dy * dy + dz * dz < s.r * s.r;
 }
 
-// How the sphere must move to leave the box. A centre inside the box is pushed out through the nearest face.
 pub fn sphere_aabb_contact(s: &Sphere, b: &Aabb) -> Contact {
     let cx = clamp_to(s.x, b.min_x, b.max_x);
     let cy = clamp_to(s.y, b.min_y, b.max_y);
@@ -149,7 +125,7 @@ pub fn sphere_aabb_contact(s: &Sphere, b: &Aabb) -> Contact {
         let dist = __ColMath::sqrt(dist_sq as Double) as Float;
         return Contact { hit: true, nx: dx / dist, ny: dy / dist, nz: dz / dist, depth: s.r - dist };
     }
-    // the centre is inside the box: leave through the closest face
+    
     let left = s.x - b.min_x;
     let right = b.max_x - s.x;
     let below = s.y - b.min_y;
@@ -166,8 +142,6 @@ pub fn sphere_aabb_contact(s: &Sphere, b: &Aabb) -> Contact {
     return Contact { hit: true, nx: nx, ny: ny, nz: nz, depth: best + s.r };
 }
 
-// ---- rays ----
-
 pub struct RayHit {
     hit: Bool,
     t: Float,
@@ -180,13 +154,11 @@ fn no_hit() -> RayHit {
     return RayHit { hit: false, t: 0.0f, nx: 0.0f, ny: 0.0f, nz: 0.0f };
 }
 
-// The first place the ray from (ox, oy, oz) along (dx, dy, dz) enters the box within `max_t` (the point is origin + direction * t). A ray that
-// starts inside the box hits at t = 0 with a zero normal.
 pub fn ray_aabb(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, b: &Aabb, max_t: Float) -> RayHit {
     var t_near = 0.0f - 1000000000.0f;
     var t_far = 1000000000.0f;
     var nx = 0.0f; var ny = 0.0f; var nz = 0.0f;
-    // one slab per axis: the ray is inside the box exactly while it is inside all three
+    
     if dx == 0.0f {
         if ox < b.min_x || ox > b.max_x { return no_hit(); }
     } else {
@@ -231,7 +203,7 @@ pub fn ray_sphere(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Flo
     if a == 0.0f { return no_hit(); }
     let b = mx * dx + my * dy + mz * dz;
     let c = mx * mx + my * my + mz * mz - s.r * s.r;
-    if c > 0.0f && b > 0.0f { return no_hit(); }      // outside and pointing away
+    if c > 0.0f && b > 0.0f { return no_hit(); }      
     let disc = b * b - a * c;
     if disc < 0.0f { return no_hit(); }
     var t = (0.0f - b - (__ColMath::sqrt(disc as Double) as Float)) / a;
@@ -250,14 +222,6 @@ fn col_min(a: Float, b: Float) -> Float {
     return b;
 }
 
-// ---- broad phase ----
-
-// A uniform grid over the ground plane (x and z; height is ignored), for finding the objects near a box without testing every pair. Cells are
-// squares of `cell` units starting at (origin_x, origin_z), `cols` wide and `rows` deep; anything outside is treated as if it were in the nearest
-// edge cell. Pick `cell` about the size of the typical object, or a little more.
-//
-// Each frame: `clear()`, `insert(id, &box)` for every object, then `query(&box, &mut out)` for whoever needs neighbours. `id`s are small
-// non-negative whole numbers you choose (an entity index works).
 pub struct Grid {
     origin_x: Float,
     origin_z: Float,
@@ -291,7 +255,6 @@ impl Grid {
         };
     }
 
-    // Forgets every inserted box (keeps the memory).
     fn clear(&mut self) {
         var i = 0;
         while i < self.heads.length() {
@@ -316,7 +279,6 @@ impl Grid {
         return c;
     }
 
-    // The box inserted for `id` (all zero for an id that was never inserted): so a neighbour found by `query` can be tested exactly.
     fn box_of(&self, id: Int) -> Aabb {
         if id < 0 || id >= self.boxes.length() {
             return Aabb { min_x: 0.0f, min_y: 0.0f, min_z: 0.0f, max_x: 0.0f, max_y: 0.0f, max_z: 0.0f };
@@ -325,7 +287,6 @@ impl Grid {
         return Aabb { min_x: b.min_x, min_y: b.min_y, min_z: b.min_z, max_x: b.max_x, max_y: b.max_y, max_z: b.max_z };
     }
 
-    // Registers `id` in every cell the box touches.
     fn insert(&mut self, id: Int, shape: &Aabb) {
         while self.boxes.length() <= id {
             self.boxes.push(Aabb { min_x: 0.0f, min_y: 0.0f, min_z: 0.0f, max_x: 0.0f, max_y: 0.0f, max_z: 0.0f });
@@ -349,7 +310,6 @@ impl Grid {
         }
     }
 
-    // Appends to `out` the id of every inserted box that shares a cell with `box`, each id once. These are candidates: run the exact test on them.
     fn query(&mut self, shape: &Aabb, out: &mut Vec<Int>) {
         self.generation = self.generation + 1;
         let x0 = self.cell_x(shape.min_x);
@@ -377,16 +337,6 @@ impl Grid {
     }
 }
 
-// ---- a walker ----
-//
-// A box that walks and falls among other boxes: the movement of a player in a scene, in a few lines. Each step it takes the sideways speed it is
-// given (it stops the moment the speed is 0), falls under `gravity`, jumps with `jump_speed` when asked and standing on something, and is
-// pushed back out of every box in `solids` axis by axis, so it slides along walls and stands on floors.
-//
-//     var me = walker_new(0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f);
-//     walker_step(&mut me, 1.0f / 60.0f, 3.0f, 0.0f, false, 18.0f, 8.0f, &solids);     // walking east at 3 units a second
-//
-// `grounded` is true after a step that ended standing on something.
 pub struct Walker {
     x: Float,
     y: Float,
@@ -447,12 +397,6 @@ pub fn walker_step(w: &mut Walker, dt: Float, vx: Float, vz: Float, jump: Bool, 
     }
 }
 
-// ---- ground made of heights ----
-
-// Ground as a grid of heights over the x-z plane: `cols` by `rows` sample points, `cell` units apart, the first at (origin_x, origin_z). Between the points the
-// height is blended, and outside the grid it stays as at the nearest edge. Fill it with `set(i, j, height)` (i along x, j along z), then ask `height_at(x, z)`
-// or stand things on it (`Body::collide_heightfield`, `heightfield_sphere_contact`, `ray_heightfield`). Made for hills and gentle slopes: a very steep slope
-// is treated as if it were a bit gentler.
 pub struct Heightfield {
     origin_x: Float,
     origin_z: Float,
@@ -463,7 +407,7 @@ pub struct Heightfield {
 }
 
 impl Heightfield {
-    // A flat field at height 0 (at least 2 by 2 points).
+    
     static fn new(origin_x: Float, origin_z: Float, cell: Float, cols: Int, rows: Int) -> Heightfield {
         var c = cols;
         if c < 2 { c = 2; }
@@ -483,7 +427,6 @@ impl Heightfield {
         self.heights.set(j * self.cols + i, height);
     }
 
-    // The height at a sample point (the nearest one inside the grid when i or j is outside).
     fn get(&self, i: Int, j: Int) -> Float {
         var ii = i;
         if ii < 0 { ii = 0; }
@@ -494,7 +437,6 @@ impl Heightfield {
         return self.heights.get(jj * self.cols + ii);
     }
 
-    // The height of the ground at (x, z).
     fn height_at(&self, x: Float, z: Float) -> Float {
         var gx = (x - self.origin_x) / self.cell;
         var gz = (z - self.origin_z) / self.cell;
@@ -515,7 +457,6 @@ impl Heightfield {
         return a * (1.0f - tz) + b * tz;
     }
 
-    // How fast the ground rises going along +x (rise over run) at (x, z).
     fn slope_x(&self, x: Float, z: Float) -> Float {
         let d = self.cell * 0.5f;
         return (self.height_at(x + d, z) - self.height_at(x - d, z)) / (2.0f * d);
@@ -526,7 +467,6 @@ impl Heightfield {
         return (self.height_at(x, z + d) - self.height_at(x, z - d)) / (2.0f * d);
     }
 
-    // The y part of the surface normal (1 on flat ground, towards 0 as it steepens); the full normal is (-slope_x * ny, ny, -slope_z * ny).
     fn normal_y(&self, x: Float, z: Float) -> Float {
         let sx = self.slope_x(x, z);
         let sz = self.slope_z(x, z);
@@ -534,7 +474,6 @@ impl Heightfield {
     }
 }
 
-// How a ball must move to stand on the ground: the normal points out of the ground, and `depth` is how far the ball is inside.
 pub fn heightfield_sphere_contact(field: &Heightfield, s: &Sphere) -> Contact {
     let h = field.height_at(s.x, s.z);
     let ny = field.normal_y(s.x, s.z);
@@ -543,8 +482,6 @@ pub fn heightfield_sphere_contact(field: &Heightfield, s: &Sphere) -> Contact {
     return Contact { hit: true, nx: 0.0f - field.slope_x(s.x, s.z) * ny, ny: ny, nz: 0.0f - field.slope_z(s.x, s.z) * ny, depth: s.r - signed };
 }
 
-// The first place a ray from (ox, oy, oz) along (dx, dy, dz) goes under the ground within `max_t` (point = origin + direction * t); the normal is the ground's.
-// A ray that starts under the ground hits at t = 0 with a zero normal.
 pub fn ray_heightfield(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, field: &Heightfield, max_t: Float) -> RayHit {
     let len = __ColMath::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float;
     if len == 0.0f { return no_hit(); }

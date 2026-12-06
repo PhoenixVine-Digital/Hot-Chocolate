@@ -1,4 +1,4 @@
-// `use ui;` -- the number parser the text fields use (the rest of the toolkit needs a window). Every line should print true.
+
 use ui;
 
 fn main() {

@@ -1,5 +1,5 @@
-// Comprehensions need no declared type: the result type comes from the result expression. They work as a `let` without an
-// annotation, as a call argument, in an assignment, as a returned value and as an operand.
+
+
 use vec;
 
 fn total(v: Vec<Int>) -> Int {
@@ -16,35 +16,35 @@ fn evens(xs: [Int]) -> Vec<Int> {
 fn main() {
     let xs = [1, 2, 3, 4, 5];
 
-    let squares = [x * x for x in xs];                 // no annotation
+    let squares = [x * x for x in xs];                 
     print(squares.length());
     print(squares.get(4));
 
-    print(total([x * 10 for x in xs]));                // call argument
-    print(total([x for x in xs if x > 100]));          // no match: still an empty Vec<Int>
+    print(total([x * 10 for x in xs]));                
+    print(total([x for x in xs if x > 100]));          
 
-    var acc: Vec<Int> = [x for x in xs if x == 1];     // assignment target
+    var acc: Vec<Int> = [x for x in xs if x == 1];     
     acc = [x + 1 for x in xs];
     print(acc.get(0));
 
-    let halves = [x as Double / 2.0 for x in xs];      // Double results
+    let halves = [x as Double / 2.0 for x in xs];      
     print(halves.get(3));
 
     let names = ["a", "b"];
-    let shout = [n + "!" for n in names];              // String results
+    let shout = [n + "!" for n in names];              
     print(shout.get(1));
 
-    let flags = [x > 2 for x in xs];                   // Bool results
+    let flags = [x > 2 for x in xs];                   
     print(flags.get(2));
 
     let ys = [10, 20];
-    let sums = [x + y for x in xs for y in ys];        // several clauses
+    let sums = [x + y for x in xs for y in ys];        
     print(sums.length());
-    let grid = [[x * y for y in ys] for x in xs];      // nested, a Vec<Vec<Int>>
+    let grid = [[x * y for y in ys] for x in xs];      
     print(grid.get(4).get(1));
     let none = [[y for y in ys if y > 99] for x in xs];
     print(none.get(0).length());
 
     print(evens([1, 2, 3, 4, 6]).length());
-    print([x for x in xs if x > 3].length());          // as a method receiver
+    print([x for x in xs if x > 3].length());          
 }

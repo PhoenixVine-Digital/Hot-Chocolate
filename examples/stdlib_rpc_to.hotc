@@ -1,5 +1,5 @@
-// The server calling a client: `rpc_to(id)` before an `@rpc` call makes it a message for that client (`rpc_take_for(id)`) instead of running it here.
-// One program plays both sides, with the messages carried by hand. Every line should print true.
+
+
 use vec;
 
 static SHOWN: String = "";
@@ -10,7 +10,7 @@ fn show_message(text: String) {
 }
 
 fn main() {
-    // the server: this is not a client, so a plain call would run here -- but rpc_to sends it
+    
     rpc_to(3);
     show_message("hello three");
     rpc_to(4);
@@ -19,18 +19,16 @@ fn main() {
     show_message("again three");
     print(SHOWN == "");
 
-    show_message("local");                    // no target: runs here, as before
+    show_message("local");                    
     print(SHOWN == "local;");
-    print(rpc_take().length() == 0);          // not for the server's own outbox
+    print(rpc_take().length() == 0);          
 
-    // each client's messages are separate
     let for4 = rpc_take_for(4);
     print(for4.length() == 1);
     let for3 = rpc_take_for(3);
     print(for3.length() == 2);
     print(rpc_take_for(3).length() == 0);
 
-    // a client runs what it received
     SHOWN = "";
     var i = 0;
     while i < for3.length() {

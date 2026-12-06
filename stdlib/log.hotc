@@ -1,14 +1,4 @@
-// Logging -- `use log;`. See stdlib/README.md. Depends on `time`, `fs`, `vec`, `option`, `result` and `strings`.
-//
-//     var log = Logger::new("game");
-//     log.set_level(LOG_INFO());                  // hide debug lines (LOG_DEBUG shows everything, LOG_ERROR only errors)
-//     log.to_file("game.log");                    // also append every line to a file (the console always gets it too unless `quiet()`)
-//     log.info("loaded level 3");                 // 2026-12-03 14:02:11 INFO  [game] loaded level 3
-//     log.warn("low on memory");
-//     log.error("could not open save");
-//     log.debug("not shown at INFO");
-//
-// `last_line()` and `count(level)` let a test see what was logged without reading the console. A line is one string, so put numbers in with `{x}`.
+
 
 pub fn LOG_DEBUG() -> Int {
     return 0;
@@ -54,27 +44,22 @@ impl Logger {
         return Logger { name: name, level: 0, stamp: true, loud: true, file: "", last: "", counts: counts, file_problem: "" };
     }
 
-    // Lines below this level are dropped (LOG_DEBUG 0, LOG_INFO 1, LOG_WARN 2, LOG_ERROR 3).
     fn set_level(&mut self, level: Int) {
         self.level = level;
     }
 
-    // Also appends every line to this file.
     fn to_file(&mut self, path: String) {
         self.file = path;
     }
 
-    // Turns the date and time at the start of each line off (or back on).
     fn set_timestamps(&mut self, on: Bool) {
         self.stamp = on;
     }
 
-    // Stops writing to the console (the file, if any, still gets lines).
     fn quiet(&mut self) {
         self.loud = false;
     }
 
-    // Why the last write to the file failed ("" when it did not).
     fn file_problem(&self) -> String {
         return self.file_problem;
     }
@@ -114,12 +99,10 @@ impl Logger {
         self.write(3, message);
     }
 
-    // The last line that was written (after the level filter).
     fn last_line(&self) -> String {
         return self.last;
     }
 
-    // How many lines of this level were written.
     fn count(&self, level: Int) -> Int {
         if level < 0 || level > 3 { return 0; }
         return self.counts.get(level);

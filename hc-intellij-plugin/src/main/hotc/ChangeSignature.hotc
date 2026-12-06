@@ -1,11 +1,5 @@
 module hc.intellij.front;
 
-// --- Change Signature: the text it works out ---
-//
-// What the refactoring writes is worked out here; `HCChangeSignatureHandler.kt` keeps what needs the IDE (the dialog, `RenameProcessor`, the reference search, the document edit).
-// Everything is plain strings and offsets in, strings out, so it can be tested without an editor. Names start with `cs_` (one flat namespace, see `PsiTree.hotc`).
-
-// the function's parameters, without `self` (a call never supplies it)
 fn cs_params_of(fn_decl: &TiElem) -> Vec<TiElem> {
     var out = Vec<TiElem> { data: [], len: 0 };
     let lists = ti_first_of(fn_decl, Et::PARAM_LIST);
@@ -19,7 +13,6 @@ fn cs_params_of(fn_decl: &TiElem) -> Vec<TiElem> {
     return out;
 }
 
-// the type written after `->`, if any
 fn cs_return_type_ref(fn_decl: &TiElem) -> Vec<TiElem> {
     var out = Vec<TiElem> { data: [], len: 0 };
     let kids = ti_kids(fn_decl);
@@ -33,7 +26,6 @@ fn cs_return_type_ref(fn_decl: &TiElem) -> Vec<TiElem> {
     return out;
 }
 
-// The function as the dialog first shows it: its name, its return type ("" when none), then each parameter's name and type, one after the other.
 pub fn cs_initial_model(fn_decl: TiElem) -> TiArrayList {
     let out = TiArrayList::new();
     ti_add_str(&out, ti_name(&fn_decl));
@@ -50,15 +42,12 @@ pub fn cs_initial_model(fn_decl: TiElem) -> TiArrayList {
     return out;
 }
 
-// The parameter (without `self`) at `index`, for renaming it: its name, or null.
 pub fn cs_param_name(fn_decl: TiElem, index: Int) -> TiElem? {
     let params = cs_params_of(&fn_decl);
     if index < 0 || index >= params.length() { return null; }
     return TiRefs::declaredName(params.get(index));
 }
 
-// The edit for the declaration's own signature: where the parameter list (and the return type, if there is one) starts and ends, and what replaces it.
-// `names`/`types` hold the new parameters (`count` of them); `self`, if the function has one, is kept as written.
 pub fn cs_signature_edit(fn_decl: TiElem, names: [String], types: [String], count: Int, return_type: String) -> TiArrayList {
     let out = TiArrayList::new();
     let lists = ti_first_of(&fn_decl, Et::PARAM_LIST);
@@ -94,8 +83,6 @@ pub fn cs_signature_edit(fn_decl: TiElem, names: [String], types: [String], coun
     return out;
 }
 
-// The call's `ARG_LIST` for a reference to the function (null if the reference is not in a call). A plain function's name is a `REF_EXPR` inside a `CALL_EXPR`;
-// a method or static call's reference is on the call node itself, which holds the `ARG_LIST`.
 pub fn cs_arg_list(ref_element: TiElem) -> TiElem? {
     var host = cs_none();
     if ti_is(&ref_element, Et::REF_EXPR) {
@@ -111,8 +98,6 @@ pub fn cs_arg_list(ref_element: TiElem) -> TiElem? {
 
 fn cs_none() -> Vec<TiElem> { return Vec<TiElem> { data: [], len: 0 }; }
 
-// The text between the parentheses of a call after the change: for each new parameter, the old argument it came from (`old_index`), or a `/* TODO */` placeholder
-// when it is new (-1) or the call never had that many arguments.
 pub fn cs_call_args(arg_list: TiElem, old_indexes: [Int], count: Int) -> String {
     var args = Vec<TiElem> { data: [], len: 0 };
     let kids = ti_kids(&arg_list);

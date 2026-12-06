@@ -1,12 +1,4 @@
-// settings: a game's options (volume, fullscreen, key bindings...) kept in a file -- `use settings;` (needs `save`, which writes the file safely).
-//
-//     var settings = Settings::load("settings.json", "my-game");       // empty (and fine) when there is no file yet
-//     let volume = settings.get_float("volume", 0.8f);                 // the value, or the default when it was never set
-//     settings.set_bool("fullscreen", true);
-//     settings.save();                                                  // when something changed (`settings.dirty` says so)
-//
-// Values are looked up by name and can be numbers, true/false or text. The engine can apply them to itself and write itself back into them:
-// `eng.apply_settings(&settings)` and `eng.capture_settings(&mut settings)` (volume, fullscreen, vsync, anti-aliasing and the key bindings).
+
 
 use json;
 use save;
@@ -15,12 +7,12 @@ pub struct Settings {
     path: String,
     game: String,
     values: Json,
-    // something was set since the file was loaded or saved
+    
     dirty: Bool,
 }
 
 impl Settings {
-    // Reads the settings file. A file that is missing or cannot be read gives empty settings (every `get` then gives its default).
+    
     static fn load(path: String, game: String) -> Settings {
         let doc = save_read(path, game);
         if doc.ok {
@@ -69,13 +61,11 @@ impl Settings {
         json_set(&self.values, key, json_str(value));
     }
 
-    // Forgets a setting (its `get` gives the default again).
     fn remove(&mut self, key: String) {
         if self.has(key) { self.dirty = true; }
         json_remove(&self.values, key);
     }
 
-    // Writes the file (safely: see `save_write`). Returns whether it worked.
     fn save(&mut self) -> Bool {
         let ok = save_write(self.path, self.game, 1, &self.values, 1);
         if ok { self.dirty = false; }

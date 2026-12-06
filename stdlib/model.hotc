@@ -1,34 +1,5 @@
-// Models -- 3D meshes loaded from files. `use model;`
-//
-//     let tree = model_load("assets/models/tree.obj");
-//     if !tree.ok { print("no tree"); }
-//     print("{tree.triangles} triangles, {tree.size_y} tall");
-//     ... with the engine shell:  eng.draw_model(&tree, x, y, z, 2.5f, yaw, 0.6f, 0.8f, 0.5f);      // 2.5 units tall, standing on y, turned by yaw
-//
-// Wavefront OBJ files are read (the plain text format every modelling tool exports): `v` positions, `vt` texture coordinates, `vn` normals, and `f` faces with
-// any number of corners (cut into triangles), indices counted from 1 or backwards from the end with negative numbers. A face with no normals gets a flat one.
-// A model can carry a picture: the first `map_Kd` of the file's `mtllib` (a .mtl file beside it, with the image path relative to it) is loaded as the model's
-// `texture` (`textured` says whether there is one), and `eng.draw_model` wraps it round the mesh by the file's texture coordinates, multiplied by the colour
-// given. Everything else about materials (`usemtl` groups, other colours) is skipped: a model is one mesh with one texture. Each triangle gets its own three
-// vertices, so a hard edge (a cube) and a smooth surface (a vase) both come out right from the file's own normals.
-//
-// Animation (glTF): a model keeps its node tree, its animations (translation, rotation and scale tracks, linear / step / cubic-spline keys) and its skins.
-// `model.pose(animation, seconds)` works out where every node is at that time (the animation loops; -1 is the rest pose), and `eng.draw_model_pose` draws
-// the model in that pose: parts hung on moving nodes move with them, and skinned meshes (a character's body on its bones) bend with up to 48 joints.
-//
-// Blockbench files (`.bbmodel`, what Blockbench saves: the low-poly, pixel-art side of things) are read directly too: the cubes with their face pictures
-// (a cube is 16 pixels to a unit, so a model drawn on the usual 16-pixel grid is as tall as the blocks it is made of), the groups and their rotations (each
-// group is a node: its pivot is where it turns from), and the textures stored inside the file, drawn with crisp pixels. Mesh elements, animation and
-// every other Blockbench feature are skipped: for an animated Blockbench model, export it from Blockbench as glTF (File, Export) and load that.
-//
-// glTF files (`.gltf` with its `.bin` and images beside it, or a single `.glb`) are read too: every mesh of the default scene, placed by its node's matrix or
-// translation / rotation / scale (nodes inside nodes work), each primitive with its material's base colour and base colour picture. Pictures may be files
-// beside the model, inside a `.glb`, or embedded as base64. Where a material's picture has transparency, pixels more than half see-through are cut out (leaves,
-// fences, glass panes; no blending). Cameras, lights, morph targets, vertex colours, normal maps and every other material setting are skipped.
-//
-// The meshes are in the layout of `Mesh::from_indexed_lit` (position, normal, texture coordinate), so they draw with `lit_shader()` and cast shadows.
 
-// One piece of a model: a mesh with its picture, its base colour and where it sits in the model (`local`; the identity for an OBJ).
+
 pub struct ModelPart {
     mesh: Mesh,
     texture: Texture,
@@ -37,27 +8,23 @@ pub struct ModelPart {
     tint_g: Float,
     tint_b: Float,
     local: Mat4,
-    // the glTF node the part hangs on (-1 for an OBJ) and the skin that bends it (-1 for none)
+    
     node: Int,
     skin: Int,
-    // what `model_parse` read, until `model_finish` makes the mesh and the texture from it (on the thread with the graphics context): the corners and triangles
-    // (`skinned`: 16 numbers a corner instead of 8), the picture and which of the model's pictures it is (-1 for none), whether it is sampled crisply
+
     verts: [Float],
     idx: [Int],
     skinned: Bool,
     pixels: ImagePixels,
     pixel_id: Int,
     nearest: Bool,
-    // see-through parts: `alpha` is the material's opacity (0 clear, 1 solid) and `blend` is true when the model file asks for it to be blended (glTF `alphaMode`
-    // `BLEND`, or an alpha under 1): such a part is drawn only inside `Engine::begin_blend` ... `end_blend`, after everything solid. `cx`, `cy`, `cz` is the middle of
-    // the part (in the model's space), which is what blended parts are sorted by
+
     alpha: Float,
     blend: Bool,
     cx: Float,
     cy: Float,
     cz: Float,
-    // a normal map (glTF `normalTexture`): a picture whose colours are directions to tilt the surface by, which makes flat faces look carved or bumpy in the light.
-    // `normal_scale` is how strong (1 as made); `normal_pixels` / `normal_pixel_id` are what `model_parse` read until `model_finish` makes `normal_texture`
+
     has_normal: Bool,
     normal_scale: Float,
     normal_texture: Texture,
@@ -65,7 +32,6 @@ pub struct ModelPart {
     normal_pixel_id: Int,
 }
 
-// A node of a glTF model: its parent (-1 for a root) and its rest place, as a matrix or as translation, rotation (a quaternion) and scale.
 pub struct ModelNode {
     name: String,
     parent: Int,
@@ -76,17 +42,14 @@ pub struct ModelNode {
     sx: Float, sy: Float, sz: Float,
 }
 
-// One animation: tracks ("channels"), each moving one part (translation 0, rotation 1, scale 2) of one node by keys at times. All the keys of all the tracks
-// are in `times` and `vals`, each track knowing where its own start and how many.
 pub struct ModelAnim {
     name: String,
     duration: Float,
-    // for a walk or a run: how far, in the model's own units, the character travels in one loop of the animation, when the feet stay planted (0 when not
-    // given). It comes from the animation's `extras` (`{"stride": 1.9}`) in the glTF file and is what lets an `Animator` match the cadence to the real speed.
+
     stride: Float,
     ch_node: Vec<Int>,
     ch_path: Vec<Int>,
-    // 0 linear, 1 step, 2 cubic spline
+    
     ch_interp: Vec<Int>,
     ch_t_off: Vec<Int>,
     ch_t_len: Vec<Int>,
@@ -95,17 +58,14 @@ pub struct ModelAnim {
     vals: Vec<Float>,
 }
 
-// A skin: the nodes that act as joints, and for each the matrix that takes a vertex from the model's rest shape into that joint's own space.
 pub struct ModelSkin {
     joints: Vec<Int>,
     ibm: Vec<Mat4>,
 }
 
-// Where every node is at one moment of an animation: its matrix in the model's own space.
 pub struct Pose {
     world: Vec<Mat4>,
-    // for each skin of the model, the matrices of its joints (the joint's place in the pose times its inverse bind matrix, as 16 numbers each, row by row): made once with the pose, so
-    // every part and both the shadow pass and the main one use them as they are
+
     skin_mats: Vec<Vec<Float>>,
 }
 
@@ -118,12 +78,12 @@ pub struct Model {
     nodes: Vec<ModelNode>,
     anims: Vec<ModelAnim>,
     skins: Vec<ModelSkin>,
-    // whether any part has a picture
+    
     textured: Bool,
-    // false when the file could not be read or held no triangles
+    
     ok: Bool,
     triangles: Int,
-    // the box round the model, as the file has it
+    
     min_x: Float,
     min_y: Float,
     min_z: Float,
@@ -142,7 +102,6 @@ fn model_float(s: String) -> Float {
     }
 }
 
-// The cell number of an OBJ index (1 based, or negative from the end) among `count` entries, or -1 when it is missing or out of range.
 fn model_index(token: String, count: Int) -> Int {
     if token.length() == 0 { return 0 - 1; }
     match str_parse_int(token) {
@@ -156,7 +115,6 @@ fn model_index(token: String, count: Int) -> Int {
     }
 }
 
-// Appends one vertex (position, normal, texture coordinate) of a triangle.
 fn model_vertex(verts: &mut Vec<Float>, pos: &Vec<Float>, uvs: &Vec<Float>, nrm: &Vec<Float>, vi: Int, ti: Int, ni: Int, fx: Float, fy: Float, fz: Float) {
     verts.push(pos.get(vi * 3)); verts.push(pos.get(vi * 3 + 1)); verts.push(pos.get(vi * 3 + 2));
     if ni >= 0 {
@@ -165,14 +123,13 @@ fn model_vertex(verts: &mut Vec<Float>, pos: &Vec<Float>, uvs: &Vec<Float>, nrm:
         verts.push(fx); verts.push(fy); verts.push(fz);
     }
     if ti >= 0 {
-        // (an OBJ counts texture coordinates up from the bottom of the picture, an image is read down from the top)
+        
         verts.push(uvs.get(ti * 2)); verts.push(1.0f - uvs.get(ti * 2 + 1));
     } else {
         verts.push(0.0f); verts.push(0.0f);
     }
 }
 
-// The words of a line, split at spaces.
 fn model_words(line: String) -> Vec<String> {
     let t = str_split(line, " ");
     var w = Vec<String> { data: [], len: 0 };
@@ -184,12 +141,10 @@ fn model_words(line: String) -> Vec<String> {
     return w;
 }
 
-// The pixels of the bytes of a PNG or JPEG.
 fn model_pixels(bytes: [Byte]) -> ImagePixels {
     return image_pixels(ImageIOGl::read(JByteArrayInGl::new(bytes) as JInputStreamGl));
 }
 
-// The folder part of a path, with its closing slash ("" for a bare file name).
 fn model_dir(path: String) -> String {
     var cut = 0 - 1;
     var i = 0;
@@ -201,7 +156,6 @@ fn model_dir(path: String) -> String {
     return path.substring(0, cut + 1);
 }
 
-// The path of the first image a material file names (`map_Kd`), or "".
 fn model_find_texture(dir: String, mtl_name: String) -> String {
     match fs_read_lines(dir + mtl_name) {
         Some { value: lines } => {
@@ -220,23 +174,18 @@ fn model_find_texture(dir: String, mtl_name: String) -> String {
     }
 }
 
-// Loads a model: a Blockbench file (`.bbmodel`), a glTF file (`.gltf`, `.glb`) or a Wavefront OBJ. Check `ok` on what comes back. (It reads the file and then
-// makes the meshes and textures on the graphics card, so it must be called on the thread that owns the graphics context; to load without stopping the frame loop,
-// use `Assets`: `model_parse` on a worker and `model_finish` here.)
 pub fn model_load(path: String) -> Model {
     var m = model_parse(path);
     model_finish(&mut m);
     return m;
 }
 
-// Reads a model file into memory: everything except the meshes and textures on the graphics card, so it can run on any thread. `model_finish` completes it.
 pub fn model_parse(path: String) -> Model {
     if model_ends(path, ".gltf") || model_ends(path, ".glb") { return model_load_gltf(path); }
     if model_ends(path, ".bbmodel") { return model_load_bbmodel(path); }
     return model_load_obj(path);
 }
 
-// Makes the meshes and textures of a parsed model on the graphics card (this thread must own the graphics context). A pictue used by several parts is uploaded once.
 pub fn model_finish(m: &mut Model) {
     var ids = Vec<Int> { data: [], len: 0 };
     var made = Vec<Texture> { data: [], len: 0 };
@@ -244,7 +193,7 @@ pub fn model_finish(m: &mut Model) {
     while i < m.parts.length() {
         var part = m.parts.get(i);
         if part.verts.length > 0 {
-            // the middle of the part's box (the corners are 8 numbers each, or 16 when skinned; the position is the first three)
+            
             var stride = 8;
             if part.skinned { stride = 16; }
             var lo_x = 1000000.0f; var lo_y = 1000000.0f; var lo_z = 1000000.0f;
@@ -303,7 +252,6 @@ fn model_ends(path: String, suffix: String) -> Bool {
     return path.substring(path.length() - n, path.length()).toLowerCase() == suffix;
 }
 
-// Loads an OBJ file.
 pub fn model_load_obj(path: String) -> Model {
     var empty = Model {
         parts: Vec<ModelPart> { data: [], len: 0 }, nodes: Vec<ModelNode> { data: [], len: 0 }, anims: Vec<ModelAnim> { data: [], len: 0 }, skins: Vec<ModelSkin> { data: [], len: 0 }, textured: false, ok: false, triangles: 0,
@@ -334,7 +282,7 @@ pub fn model_load_obj(path: String) -> Model {
                 } else if kind == "vn" && w.length() >= 4 {
                     nrm.push(model_float(w.get(1))); nrm.push(model_float(w.get(2))); nrm.push(model_float(w.get(3)));
                 } else if kind == "f" && w.length() >= 4 {
-                    // the corners of the face: position, texture coordinate and normal numbers
+                    
                     var vi = Vec<Int> { data: [], len: 0 };
                     var ti = Vec<Int> { data: [], len: 0 };
                     var ni = Vec<Int> { data: [], len: 0 };
@@ -352,7 +300,7 @@ pub fn model_load_obj(path: String) -> Model {
                         let b = f;
                         let d = f + 1;
                         if vi.get(a) >= 0 && vi.get(b) >= 0 && vi.get(d) >= 0 {
-                            // a flat normal from the triangle itself, for corners that have none
+                            
                             let ax = pos.get(vi.get(a) * 3); let ay = pos.get(vi.get(a) * 3 + 1); let az = pos.get(vi.get(a) * 3 + 2);
                             let e1x = pos.get(vi.get(b) * 3) - ax; let e1y = pos.get(vi.get(b) * 3 + 1) - ay; let e1z = pos.get(vi.get(b) * 3 + 2) - az;
                             let e2x = pos.get(vi.get(d) * 3) - ax; let e2y = pos.get(vi.get(d) * 3 + 1) - ay; let e2z = pos.get(vi.get(d) * 3 + 2) - az;
@@ -421,8 +369,7 @@ pub fn model_load_obj(path: String) -> Model {
 }
 
 impl Model {
-    // Draws every part as the file has it (the shader's `uMVP` and `uModel` are the caller's to set; a part's own place in the model, `local`, is not applied:
-    // `eng.draw_model` does that). Binds each part's picture, if it has one.
+
     fn draw(&self) {
         var i = 0;
         while i < self.parts.length() {
@@ -433,7 +380,6 @@ impl Model {
         }
     }
 
-    // The number of the animation with this name, or -1.
     fn animation(&self, name: String) -> Int {
         var i = 0;
         while i < self.anims.length() {
@@ -443,14 +389,11 @@ impl Model {
         return 0 - 1;
     }
 
-    // How long animation `a` lasts, in seconds (0 for none).
     fn animation_length(&self, a: Int) -> Float {
         if a < 0 || a >= self.anims.length() { return 0.0f; }
         return self.anims.get(a).duration;
     }
 
-    // The place of every node `seconds` into animation `anim` (it repeats; -1 or a number with no animation is the rest pose), as 10 numbers a node:
-    // translation, rotation (a quaternion), scale. `pose_from` turns them into matrices; blending works on these.
     fn trs_at(&self, anim: Int, seconds: Float) -> Vec<Float> {
         let n = self.nodes.length();
         var trs = Vec<Float> { data: [], len: 0 };
@@ -475,7 +418,6 @@ impl Model {
         return trs;
     }
 
-    // The matrices of a pose from the numbers of `trs_at` (or of a blend of two).
     fn pose_from(&self, trs: &Vec<Float>) -> Pose {
         let n = self.nodes.length();
         var locals = Vec<Mat4> { data: [], len: 0 };
@@ -501,14 +443,12 @@ impl Model {
         return Pose { world: world, skin_mats: skin_mats };
     }
 
-    // The joint matrices of every skin for node places `world` (each joint's place times its inverse bind matrix, as 16 numbers each, row by row). `pose_from` makes
-    // them with the pose; call it again (`pose.skin_mats = model.pack_skins(&pose.world)`) after changing `pose.world` by hand, which is what `ik_two_bone` does.
     fn pack_skins(&self, world: &Vec<Mat4>) -> Vec<Vec<Float>> {
         var skin_mats = Vec<Vec<Float>> { data: [], len: 0 };
         var sk = 0;
         while sk < self.skins.length() {
             let skin = self.skins.get(sk);
-            // (the number of joints is known, so the numbers go straight into an array of the right size)
+            
             var joints = skin.joints.length();
             if joints > 96 { joints = 96; }
             var packed = [0.0f; joints * 16];
@@ -529,23 +469,18 @@ impl Model {
         return skin_mats;
     }
 
-    // Where every node is `seconds` into animation `anim` (it repeats; -1 or a number with no animation is the rest pose).
     fn pose(&self, anim: Int, seconds: Float) -> Pose {
         return self.pose_from(&self.trs_at(anim, seconds));
     }
 
-    // The places of the nodes in a mix of two animations: animation `a` at `ta` seconds and animation `b` at `tb`, `weight` of the way from the first to the
-    // second (0 is all `a`, 1 all `b`).
     fn trs_blend(&self, a: Int, ta: Float, b: Int, tb: Float, weight: Float) -> Vec<Float> {
         return model_mix(&self.trs_at(a, ta), &self.trs_at(b, tb), &Vec<Float> { data: [], len: 0 }, weight);
     }
 
-    // The same as a pose. For a smooth change from one animation to another over time, use an `Animator`, which does this for you.
     fn pose_blend(&self, a: Int, ta: Float, b: Int, tb: Float, weight: Float) -> Pose {
         return self.pose_from(&self.trs_blend(a, ta, b, tb, weight));
     }
 
-    // The number of the node with this name, or -1.
     fn node(&self, name: String) -> Int {
         var i = 0;
         while i < self.nodes.length() {
@@ -555,14 +490,12 @@ impl Model {
         return 0 - 1;
     }
 
-    // A mask for layers: 1 for the node with this name and every node under it (an arm and its hand, the whole upper body), 0 for the rest. All 0 when there is
-    // no such node.
     fn mask_below(&self, name: String) -> Vec<Float> {
         var mask = Vec<Float> { data: [], len: 0 };
         let root = self.node(name);
         var i = 0;
         while i < self.nodes.length() {
-            // is `root` this node or one of its ancestors?
+            
             var at = i;
             var hit = 0.0f;
             var guard = 0;
@@ -577,7 +510,6 @@ impl Model {
         return mask;
     }
 
-    // The mask that adds two masks: 1 where either is (a left arm and a right arm).
     fn mask_union(&self, a: &Vec<Float>, b: &Vec<Float>) -> Vec<Float> {
         var out = Vec<Float> { data: [], len: 0 };
         var i = 0;
@@ -590,8 +522,6 @@ impl Model {
         return out;
     }
 
-    // The pose of a character whose body plays `base` (an `Animator`) with `layers` on top of it, each moving only the joints in its own mask, as strongly as
-    // its weight says.
     fn pose_layers(&self, base: &Animator, layers: &Vec<Layer>) -> Pose {
         var trs = base.trs(self);
         var i = 0;
@@ -603,20 +533,16 @@ impl Model {
         return self.pose_from(&trs);
     }
 
-    // How much `placement` scales the model to stand `height` units tall (1 when drawn at the size it was made).
     fn scale_for(&self, height: Float) -> Float {
         if self.size_y > 0.000001f { return height / self.size_y; }
         return 1.0f;
     }
 
-    // The place of node `node` in the pose, in the model's own space.
     fn node_position(&self, pose: &Pose, node: Int) -> Vec3 {
         let m = pose.world.get(node);
         return Vec3 { x: m.m03, y: m.m13, z: m.m23 };
     }
 
-    // The matrix that undoes `placement` with the same numbers: it takes a point of the world into the model's own space (to say where a foot should go in a
-    // pose, which is worked out in model space).
     fn placement_inverse(&self, x: Float, y: Float, z: Float, height: Float, yaw: Float) -> Mat4 {
         var s = 1.0f;
         if self.size_y > 0.000001f { s = height / self.size_y; }
@@ -625,10 +551,6 @@ impl Model {
         return Mat4::translation(centre_x, self.min_y, centre_z).multiply(&Mat4::scaling(1.0f / s, 1.0f / s, 1.0f / s)).multiply(&Mat4::rotation_y(0.0f - yaw)).multiply(&Mat4::translation(0.0f - x, 0.0f - y, 0.0f - z));
     }
 
-    // Two-bone inverse kinematics, in model space: bends the chain `root` -> `mid` -> `end` (a hip, a knee and an ankle; a shoulder, an elbow and a hand) so
-    // that `end` reaches the point (tx, ty, tz), with the middle joint bending toward the point (px, py, pz) (so a knee bends forward, not backward).
-    // `weight` is how far the end goes from where the animation has it to the target (0 leaves the pose alone, 1 reaches it). Out of reach, the leg
-    // stretches straight toward it as far as it can. The joints below `end` and the other bones follow along.
     fn ik_two_bone(&self, pose: &mut Pose, root: Int, mid: Int, end: Int, tx: Float, ty: Float, tz: Float, px: Float, py: Float, pz: Float, weight: Float) {
         let p0 = self.node_position(pose, root);
         let p1 = self.node_position(pose, mid);
@@ -636,13 +558,13 @@ impl Model {
         let l1 = p1.sub(&p0).length();
         let l2 = p2.sub(&p1).length();
         if l1 < 0.000001f || l2 < 0.000001f { return; }
-        // where the end should go: from where it is toward the target
+        
         let want = p2.lerp(&Vec3 { x: tx, y: ty, z: tz }, weight);
         var to_target = want.sub(&p0);
         var dist = to_target.length();
         if dist < 0.000001f { return; }
         let dir = to_target.scale(1.0f / dist);
-        // reachable distances: not past a straight leg, not folded flat
+        
         var d = dist;
         let max_reach = l1 + l2 - 0.001f;
         let min_reach = (l1 - l2) * (l1 - l2) / (l1 + l2) + 0.001f;
@@ -650,19 +572,19 @@ impl Model {
         if lo + 0.001f > min_reach { min_reach = lo + 0.001f; }
         if d > max_reach { d = max_reach; }
         if d < min_reach { d = min_reach; }
-        // the law of cosines: how far along the line the knee's foot of the perpendicular is, and how far out it sits
+        
         let along = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
         var out_sq = l1 * l1 - along * along;
         if out_sq < 0.0f { out_sq = 0.0f; }
         let out = Math::sqrt(out_sq as Double) as Float;
-        // the bend direction: the pole's side of the line, at right angles to it
+        
         let pole = Vec3 { x: px, y: py, z: pz }.sub(&p0);
         var side = pole.sub(&dir.scale(pole.dot(&dir)));
         if side.length_sq() < 0.000001f { side = Vec3 { x: 0.0f, y: 0.0f, z: 1.0f }.sub(&dir.scale(dir.z)); }
         side = side.normalize();
         let knee = p0.add(&dir.scale(along)).add(&side.scale(out));
         let reach = p0.add(&dir.scale(d));
-        // turn the upper bone (and everything under it) about the root so it points at the new knee
+        
         let turn1 = model_rotation_between(&p1.sub(&p0), &knee.sub(&p0));
         let spin1 = Mat4::translation(p0.x, p0.y, p0.z).multiply(&turn1).multiply(&Mat4::translation(0.0f - p0.x, 0.0f - p0.y, 0.0f - p0.z));
         var i = 0;
@@ -670,7 +592,7 @@ impl Model {
             if model_is_under(&self.nodes, i, root) { pose.world.set(i, spin1.multiply(&pose.world.get(i))); }
             i = i + 1;
         }
-        // then the lower bone, about the knee, so the end lands on the reach point
+        
         let end_now = self.node_position(pose, end);
         let turn2 = model_rotation_between(&end_now.sub(&knee), &reach.sub(&knee));
         let spin2 = Mat4::translation(knee.x, knee.y, knee.z).multiply(&turn2).multiply(&Mat4::translation(0.0f - knee.x, 0.0f - knee.y, 0.0f - knee.z));
@@ -679,20 +601,16 @@ impl Model {
             if model_is_under(&self.nodes, i, mid) { pose.world.set(i, spin2.multiply(&pose.world.get(i))); }
             i = i + 1;
         }
-        // (the matrices a skinned part is drawn with were made from the places before the bend)
+        
         pose.skin_mats = self.pack_skins(&pose.world);
     }
 
-    // Where node `node` of the pose is in the world, with the model drawn by `placement(x, y, z, height, yaw)` (the numbers given to `draw_model_pose`).
     fn world_point(&self, pose: &Pose, node: Int, x: Float, y: Float, z: Float, height: Float, yaw: Float) -> Vec3 {
         let m = self.placement(x, y, z, height, yaw);
         let p = self.node_position(pose, node);
         return Vec3 { x: m.m00 * p.x + m.m01 * p.y + m.m02 * p.z + m.m03, y: m.m10 * p.x + m.m11 * p.y + m.m12 * p.z + m.m13, z: m.m20 * p.x + m.m21 * p.y + m.m22 * p.z + m.m23 };
     }
 
-    // `ik_two_bone` with the target given in the world (for a model drawn by `placement(x, y, z, height, yaw)`): `end` is brought to (tx, ty, tz), and the middle
-    // joint bends toward the model's front (its +z: knees forward). The usual use is planting feet: ask `world_point` where an ankle is, look up the ground
-    // under it, and aim the ankle at that height plus how high the animation holds it.
     fn ik_world(&self, pose: &mut Pose, root: Int, mid: Int, end: Int, tx: Float, ty: Float, tz: Float, weight: Float, x: Float, y: Float, z: Float, height: Float, yaw: Float) {
         let inv = self.placement_inverse(x, y, z, height, yaw);
         let mx = inv.m00 * tx + inv.m01 * ty + inv.m02 * tz + inv.m03;
@@ -702,7 +620,6 @@ impl Model {
         self.ik_two_bone(pose, root, mid, end, mx, my, mz, knee.x, knee.y, knee.z + 1.0f, weight);
     }
 
-    // The matrix that stands the model on y with its middle over (x, z), `height` units tall, turned by `yaw` radians about the vertical.
     fn placement(&self, x: Float, y: Float, z: Float, height: Float, yaw: Float) -> Mat4 {
         var s = 1.0f;
         if self.size_y > 0.000001f { s = height / self.size_y; }
@@ -712,8 +629,6 @@ impl Model {
         return Mat4::translation(x, y, z).multiply(&Mat4::rotation_y(yaw)).multiply(&Mat4::scaling(s, s, s)).multiply(&to_origin);
     }
 }
-
-// ---- glTF ----
 
 extern class JFileInGl = "java.io.FileInputStream" {
     fn new(path: String) -> Self;
@@ -756,20 +671,18 @@ extern class ImageIOGl = "javax.imageio.ImageIO" {
     static fn read(input: JInputStreamGl) -> JBufferedImageTex;
 }
 
-// One binary buffer of the file: its bytes, and where its data starts (a .glb keeps its buffer after the JSON).
 pub struct GlBuf {
     data: JByteBufferGl,
     bytes: [Byte],
     base: Int,
 }
 
-// What a model is being built from.
 pub struct GlLoad {
     doc: Json,
     dir: String,
     bufs: Vec<GlBuf>,
     parts: Vec<ModelPart>,
-    // textures already made, by the glTF texture number (-1 none), so a picture used twice is loaded once
+    
     tex_made: Vec<Int>,
     tex_list: Vec<ImagePixels>,
     tex_nearest: Vec<Bool>,
@@ -778,7 +691,6 @@ pub struct GlLoad {
     max_x: Float, max_y: Float, max_z: Float,
 }
 
-// One element source: where `count` elements of `ncomp` numbers of type `comp` start in a buffer, and how far apart they are.
 pub struct GlAcc {
     ok: Bool,
     buf: Int,
@@ -822,7 +734,6 @@ fn gl_type_count(kind: String) -> Int {
     return 0;
 }
 
-// The accessor with this number: its view into a buffer, resolved.
 fn gl_accessor(g: &GlLoad, index: Int) -> GlAcc {
     let none = GlAcc { ok: false, buf: 0, at: 0, count: 0, comp: 0, ncomp: 0, stride: 0 };
     if index < 0 { return none; }
@@ -837,7 +748,6 @@ fn gl_accessor(g: &GlLoad, index: Int) -> GlAcc {
     return GlAcc { ok: ncomp > 0, buf: gl_int(&view, "buffer", 0), at: gl_int(&view, "byteOffset", 0) + gl_int(&acc, "byteOffset", 0), count: gl_int(&acc, "count", 0), comp: comp, ncomp: ncomp, stride: stride };
 }
 
-// Number `c` of element `i` of an accessor, as a Float.
 fn gl_read(g: &GlLoad, a: &GlAcc, i: Int, c: Int) -> Float {
     let b = g.bufs.get(a.buf);
     let at = b.base + a.at + i * a.stride + c * gl_comp_size(a.comp);
@@ -862,7 +772,6 @@ fn gl_bytes_of_uri(g: &GlLoad, uri: String) -> [Byte] {
     return bytes;
 }
 
-// The texture for glTF texture number `index` (a picture beside the file, embedded in it, or inline), made once.
 fn gl_texture(g: &mut GlLoad, index: Int) -> Int {
     var k = 0;
     while k < g.tex_made.length() {
@@ -884,7 +793,7 @@ fn gl_texture(g: &mut GlLoad, index: Int) -> Int {
         var i = 0;
         while i < len { bytes[i] = b.bytes[start + i]; i = i + 1; }
     }
-    // a sampler asking for nearest filtering (Blockbench and other pixel-art tools do) keeps the pixels crisp
+    
     var nearest = false;
     if json_has(&tex, "sampler") {
         let sampler = gl_item(&g.doc, "samplers", gl_int(&tex, "sampler", 0));
@@ -897,7 +806,6 @@ fn gl_texture(g: &mut GlLoad, index: Int) -> Int {
     return g.tex_made.length() - 1;
 }
 
-// A glTF `matrix` (16 numbers, column by column) as a Mat4.
 fn gl_matrix(m: &Json) -> Mat4 {
     var r = Mat4::identity();
     r.m00 = gl_num(m, 0, 1.0f); r.m10 = gl_num(m, 1, 0.0f); r.m20 = gl_num(m, 2, 0.0f); r.m30 = gl_num(m, 3, 0.0f);
@@ -907,7 +815,6 @@ fn gl_matrix(m: &Json) -> Mat4 {
     return r;
 }
 
-// The matrix of a node: its `matrix`, or translation * rotation * scale.
 fn gl_node_matrix(node: &Json) -> Mat4 {
     if json_has(node, "matrix") { return gl_matrix(&json_get_or_null(node, "matrix")); }
     let t = json_get_or_null(node, "translation");
@@ -917,7 +824,6 @@ fn gl_node_matrix(node: &Json) -> Mat4 {
     return Mat4::translation(gl_num(&t, 0, 0.0f), gl_num(&t, 1, 0.0f), gl_num(&t, 2, 0.0f)).multiply(&rot.to_mat4()).multiply(&Mat4::scaling(gl_num(&sc, 0, 1.0f), gl_num(&sc, 1, 1.0f), gl_num(&sc, 2, 1.0f)));
 }
 
-// Makes one primitive of a mesh into a part, placed by `world`.
 fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin_index: Int) {
     let attrs = json_get_or_null(prim, "attributes");
     let pos = gl_accessor(g, gl_int(&attrs, "POSITION", -1));
@@ -928,7 +834,7 @@ fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin
     let joints = gl_accessor(g, gl_int(&attrs, "JOINTS_0", -1));
     let weights = gl_accessor(g, gl_int(&attrs, "WEIGHTS_0", -1));
     let skinned = skin_index >= 0 && joints.ok && weights.ok;
-    // 8 numbers a vertex (position, normal, texture coordinate), or 16 for a skinned one (then four joints and four weights)
+    
     var vs = 8;
     if skinned { vs = 16; }
     var verts = [0.0f; pos.count * vs];
@@ -957,7 +863,7 @@ fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin
                 while jc < 4 { verts[v * vs + 12 + jc] = verts[v * vs + 12 + jc] / total; jc = jc + 1; }
             }
         }
-        // the model's box, with this part where it sits
+        
         let wx = world.m00 * x + world.m01 * y + world.m02 * z + world.m03;
         let wy = world.m10 * x + world.m11 * y + world.m12 * z + world.m13;
         let wz = world.m20 * x + world.m21 * y + world.m22 * z + world.m23;
@@ -968,7 +874,7 @@ fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin
     }
     var n = pos.count;
     if ind.ok { n = ind.count; }
-    // (a strip or a fan is not handled: only triangle lists, the usual mode)
+    
     n = n - n % 3;
     var idx = [0; n];
     var k = 0;
@@ -976,7 +882,7 @@ fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin
         if ind.ok { idx[k] = gl_read_int(g, &ind, k); } else { idx[k] = k; }
         k = k + 1;
     }
-    // a primitive with no normals gets flat ones, one triangle at a time (its vertices are shared, so the last triangle to touch one wins)
+    
     if !nrm.ok {
         var t = 0;
         while t + 2 < n {
@@ -995,7 +901,7 @@ fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin
             t = t + 3;
         }
     }
-    // the material: base colour and base colour picture
+    
     var tint_r = 1.0f; var tint_g = 1.0f; var tint_b = 1.0f;
     var part_alpha = 1.0f;
     var part_blend = false;
@@ -1039,7 +945,6 @@ fn gl_primitive(g: &mut GlLoad, prim: &Json, world: &Mat4, node_index: Int, skin
     g.triangles = g.triangles + n / 3;
 }
 
-// A node and everything under it.
 fn gl_node(g: &mut GlLoad, index: Int, parent: &Mat4, depth: Int) {
     if depth > 32 { return; }
     let node = gl_item(&g.doc, "nodes", index);
@@ -1062,7 +967,6 @@ fn gl_node(g: &mut GlLoad, index: Int, parent: &Mat4, depth: Int) {
     }
 }
 
-// Loads a glTF file (`.gltf` or `.glb`). Check `ok` on what comes back.
 pub fn model_load_gltf(path: String) -> Model {
     let empty = Model {
         parts: Vec<ModelPart> { data: [], len: 0 }, nodes: Vec<ModelNode> { data: [], len: 0 }, anims: Vec<ModelAnim> { data: [], len: 0 }, skins: Vec<ModelSkin> { data: [], len: 0 }, textured: false, ok: false, triangles: 0,
@@ -1081,7 +985,7 @@ pub fn model_load_gltf(path: String) -> Model {
     var glb_bin_start = 0 - 1;
     var glb_bin_len = 0;
     if model_ends(path, ".glb") {
-        // header (12 bytes), then chunks: length, type, data. The first is the JSON, the next the binary buffer.
+        
         var at = 12;
         while at + 8 <= bytes.length {
             let len = file.getInt(at);
@@ -1110,12 +1014,12 @@ pub fn model_load_gltf(path: String) -> Model {
                     let data = gl_bytes_of_uri(&g, uri);
                     g.bufs.push(GlBuf { data: JByteBufferGl::wrap(data).order(JByteOrderGl::LITTLE_ENDIAN), bytes: data, base: 0 });
                 } else {
-                    // the .glb's own buffer: the bytes of the file, from where its chunk starts
+                    
                     g.bufs.push(GlBuf { data: file, bytes: bytes, base: glb_bin_start });
                 }
                 b = b + 1;
             }
-            // the default scene's nodes (or the first scene, or every node nothing else holds)
+            
             var scene_nodes = json_get_or_null(&gl_item(&g.doc, "scenes", gl_int(&g.doc, "scene", 0)), "nodes");
             var n = 0;
             while n < json_len(&scene_nodes) {
@@ -1148,7 +1052,6 @@ pub fn model_load_gltf(path: String) -> Model {
     }
 }
 
-// Every node of the file with its parent and rest place.
 fn gl_build_nodes(doc: &Json) -> Vec<ModelNode> {
     var out = Vec<ModelNode> { data: [], len: 0 };
     let count = json_len(&json_get_or_null(doc, "nodes"));
@@ -1169,7 +1072,7 @@ fn gl_build_nodes(doc: &Json) -> Vec<ModelNode> {
         });
         i = i + 1;
     }
-    // parents, from the children lists
+    
     i = 0;
     while i < count {
         let kids = json_get_or_null(&gl_item(doc, "nodes", i), "children");
@@ -1203,7 +1106,7 @@ fn gl_build_skins(g: &GlLoad) -> Vec<ModelSkin> {
             joints.push(json_as_int(&gl_item(&skin, "joints", j), 0));
             var m = Mat4::identity();
             if acc.ok && j < acc.count {
-                // 16 numbers, column by column
+                
                 m.m00 = gl_read(g, &acc, j, 0); m.m10 = gl_read(g, &acc, j, 1); m.m20 = gl_read(g, &acc, j, 2); m.m30 = gl_read(g, &acc, j, 3);
                 m.m01 = gl_read(g, &acc, j, 4); m.m11 = gl_read(g, &acc, j, 5); m.m21 = gl_read(g, &acc, j, 6); m.m31 = gl_read(g, &acc, j, 7);
                 m.m02 = gl_read(g, &acc, j, 8); m.m12 = gl_read(g, &acc, j, 9); m.m22 = gl_read(g, &acc, j, 10); m.m32 = gl_read(g, &acc, j, 11);
@@ -1277,7 +1180,6 @@ fn gl_build_anims(g: &GlLoad) -> Vec<ModelAnim> {
     return out;
 }
 
-// Sets the part of node `n` that track `ch` of `a` moves, at time `t`, in `trs` (10 numbers a node: translation, rotation, scale).
 fn model_apply_channel(a: &ModelAnim, ch: Int, t: Float, trs: &mut Vec<Float>) {
     let off = a.ch_t_off.get(ch);
     let len = a.ch_t_len.get(ch);
@@ -1287,7 +1189,7 @@ fn model_apply_channel(a: &ModelAnim, ch: Int, t: Float, trs: &mut Vec<Float>) {
     if path == 1 { ncomp = 4; }
     let interp = a.ch_interp.get(ch);
     let voff = a.ch_v_off.get(ch);
-    // the keys either side of t
+    
     var k = 0;
     while k + 2 < len && a.times.get(off + k + 1) <= t { k = k + 1; }
     var k1 = k + 1;
@@ -1299,7 +1201,7 @@ fn model_apply_channel(a: &ModelAnim, ch: Int, t: Float, trs: &mut Vec<Float>) {
     if f < 0.0f { f = 0.0f; }
     if f > 1.0f { f = 1.0f; }
     if interp == 1 { f = 0.0f; }
-    // a cubic spline key is (in tangent, value, out tangent): the value is the middle one
+    
     var stride = ncomp;
     var shift = 0;
     if interp == 2 { stride = ncomp * 3; shift = ncomp; }
@@ -1333,8 +1235,6 @@ fn model_apply_channel(a: &ModelAnim, ch: Int, t: Float, trs: &mut Vec<Float>) {
     }
 }
 
-// Mixes two sets of node places (`trs_at` numbers): node i takes `mask[i] * scale` of the way from `x` to `y` (0 stays `x`, 1 becomes `y`). Positions and sizes mix
-// in a straight line, turns along the short way round.
 fn model_mix(x: &Vec<Float>, y: &Vec<Float>, mask: &Vec<Float>, scale: Float) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
     let n = x.length() / 10;
@@ -1366,7 +1266,6 @@ fn model_mix(x: &Vec<Float>, y: &Vec<Float>, mask: &Vec<Float>, scale: Float) ->
     return out;
 }
 
-// The rotation that turns direction `a` into direction `b` (both of any length), as a matrix; the identity when they already agree.
 fn model_rotation_between(a: &Vec3, b: &Vec3) -> Mat4 {
     let u = a.normalize();
     let v = b.normalize();
@@ -1375,7 +1274,7 @@ fn model_rotation_between(a: &Vec3, b: &Vec3) -> Mat4 {
     let c = u.dot(&v);
     if s2 < 0.0000001f {
         if c > 0.0f { return Mat4::identity(); }
-        // exactly opposite: half a turn about any direction at right angles
+        
         var perp = Vec3 { x: 1.0f, y: 0.0f, z: 0.0f }.cross(&u);
         if perp.length_sq() < 0.01f { perp = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }.cross(&u); }
         let p = perp.normalize();
@@ -1385,7 +1284,7 @@ fn model_rotation_between(a: &Vec3, b: &Vec3) -> Mat4 {
         r.m20 = 2.0f * p.z * p.x; r.m21 = 2.0f * p.z * p.y; r.m22 = 2.0f * p.z * p.z - 1.0f;
         return r;
     }
-    // Rodrigues: R = I + K + K * K * (1 - c) / |axis|^2, with K the cross product matrix of the (unnormalised) axis
+    
     let k = (1.0f - c) / s2;
     var r = Mat4::identity();
     r.m00 = 1.0f + k * (0.0f - axis.z * axis.z - axis.y * axis.y);
@@ -1400,7 +1299,6 @@ fn model_rotation_between(a: &Vec3, b: &Vec3) -> Mat4 {
     return r;
 }
 
-// Whether node `i` is `ancestor` or hangs below it.
 fn model_is_under(nodes: &Vec<ModelNode>, i: Int, ancestor: Int) -> Bool {
     var at = i;
     var guard = 0;
@@ -1412,7 +1310,6 @@ fn model_is_under(nodes: &Vec<ModelNode>, i: Int, ancestor: Int) -> Bool {
     return false;
 }
 
-// The matrix of node `i` in the model's space: its own, then its parent's, and so on up.
 fn model_world(i: Int, locals: &Vec<Mat4>, nodes: &Vec<ModelNode>, depth: Int) -> Mat4 {
     let here = locals.get(i);
     let parent = nodes.get(i).parent;
@@ -1420,37 +1317,25 @@ fn model_world(i: Int, locals: &Vec<Mat4>, nodes: &Vec<ModelNode>, depth: Int) -
     return model_world(parent, locals, nodes, depth + 1).multiply(&here);
 }
 
-// The number of the n-th root node of the default scene.
 fn gl_scene_node(g: &GlLoad, n: Int) -> Int {
     let scene = gl_item(&g.doc, "scenes", gl_int(&g.doc, "scene", 0));
     return json_as_int(&gl_item(&scene, "nodes", n), 0);
 }
 
-// ---- the animator ----
-
-// Plays a model's animations and changes between them smoothly: `play` an animation and it fades in over a moment while the one before fades out, both
-// carrying on. Keep one per character.
-//
-//     var mover = Animator::new();
-//     ...each frame:
-//     if moving { mover.play(walk, 0.25f); } else { mover.play(idle, 0.25f); }       // does nothing when it is already the one playing
-//     mover.update(dt);
-//     eng.draw_model_pose(&puppet, &mover.pose(&puppet), x, y, z, height, yaw, 1.0f, 1.0f, 1.0f);
 pub struct Animator {
-    // the animation playing and how far into it, in seconds
+    
     current: Int,
     time: Float,
-    // the one fading out (-2 for none), how far into it, and how far the fade has got
+    
     previous: Int,
     previous_time: Float,
-    // how fast time runs for the animation fading out
+    
     previous_speed: Float,
     fade_length: Float,
     fade_time: Float,
-    // how fast time runs for the animation playing (1 as made; 2 twice as fast)
+    
     speed: Float,
-    // the most loops a second `match_speed` will let a walk or a run play, however fast the character goes (0 for no limit): a cap on how frantic the legs get.
-    // Over it the feet slide a little instead.
+
     max_cadence: Float,
 }
 
@@ -1459,7 +1344,6 @@ impl Animator {
         return Animator { current: 0 - 1, time: 0.0f, previous: 0 - 2, previous_time: 0.0f, previous_speed: 1.0f, fade_length: 0.0f, fade_time: 0.0f, speed: 1.0f, max_cadence: 0.0f };
     }
 
-    // Changes to animation `anim` (-1 for the rest pose), fading over `fade` seconds (0 for a hard cut). Playing the one already playing does nothing.
     fn play(&mut self, anim: Int, fade: Float) {
         if anim == self.current { return; }
         if fade > 0.0f && self.current != 0 - 1 {
@@ -1475,8 +1359,6 @@ impl Animator {
         self.time = 0.0f;
     }
 
-    // `play`, for a character that walks and runs: when both the animation playing and the new one have a stride, the new one starts at the same point of the
-    // step (left foot forward stays left foot forward), so a change from walk to run does not pop and the feet keep their rhythm.
     fn play_in(&mut self, model: &Model, anim: Int, fade: Float) {
         if anim == self.current { return; }
         var start = 0.0f;
@@ -1492,9 +1374,6 @@ impl Animator {
         self.time = start;
     }
 
-    // Sets how fast the animations run so the feet stay planted on the ground as the character moves at `ground_speed` (world units a second), drawn
-    // `height` tall (`draw_model` scales the model to that): the cadence of the animation playing, and of the one fading out, follows the speed. Animations
-    // without a stride (an idle) run at normal speed. Call it each frame, after `play` and before `update`.
     fn match_speed(&mut self, model: &Model, ground_speed: Float, height: Float) {
         let scale = model.scale_for(height);
         var speed = 1.0f;
@@ -1517,7 +1396,6 @@ impl Animator {
         }
     }
 
-    // Moves time on by `dt` seconds (everything keeps playing while it fades).
     fn update(&mut self, dt: Float) {
         self.time = self.time + dt * self.speed;
         if self.previous != 0 - 2 {
@@ -1527,12 +1405,10 @@ impl Animator {
         }
     }
 
-    // Whether a change is still fading.
     fn fading(&self) -> Bool {
         return self.previous != 0 - 2;
     }
 
-    // The places of the nodes of `model` now: the animation playing, or the mix while a change is fading (eased, so the change starts and ends gently).
     fn trs(&self, model: &Model) -> Vec<Float> {
         if self.previous == 0 - 2 { return model.trs_at(self.current, self.time); }
         var f = self.fade_time / self.fade_length;
@@ -1541,28 +1417,15 @@ impl Animator {
         return model.trs_blend(self.previous, self.previous_time, self.current, self.time, f);
     }
 
-    // The pose of `model` now.
     fn pose(&self, model: &Model) -> Pose {
         return model.pose_from(&self.trs(model));
     }
 }
 
-// ---- layers ----
-
-// An animation played over part of a character: a wave of one arm over a walk, a head turn, a hit that shakes the upper body. A layer has its own `Animator`,
-// a mask saying which joints it moves (`model.mask_below("arm right")`) and a weight that fades in when it starts and out when it stops. Joints outside the
-// mask ignore it, whatever the animation does to them.
-//
-//     var wave = Layer::new(model.mask_below("arm right"));
-//     ...
-//     if key_pressed { wave.start(model.animation("wave"), 0.15f); }          // fades in over 0.15 s
-//     if wave_over { wave.stop(0.25f); }                                       // fades out
-//     wave.update(dt);
-//     eng.draw_model_pose(&model, &model.pose_layers(&mover, &layers), ...);   // `layers` is a Vec<Layer> holding it
 pub struct Layer {
     animator: Animator,
     mask: Vec<Float>,
-    // how much of the layer shows now (0 to 1) and where it is heading, and how fast (per second)
+    
     weight: Float,
     goal: Float,
     rate: Float,
@@ -1573,22 +1436,19 @@ impl Layer {
         return Layer { animator: Animator::new(), mask: mask, weight: 0.0f, goal: 0.0f, rate: 1.0f };
     }
 
-    // Plays animation `anim` on this layer, fading the layer in over `fade` seconds (0 for at once).
     fn start(&mut self, anim: Int, fade: Float) {
-        // (a layer that was fully faded out starts the animation from its beginning)
+        
         if self.weight <= 0.0f { self.animator = Animator::new(); }
         self.animator.play(anim, 0.15f);
         self.goal = 1.0f;
         if fade > 0.0f { self.rate = 1.0f / fade; } else { self.rate = 1000.0f; }
     }
 
-    // Fades the layer out over `fade` seconds.
     fn stop(&mut self, fade: Float) {
         self.goal = 0.0f;
         if fade > 0.0f { self.rate = 1.0f / fade; } else { self.rate = 1000.0f; }
     }
 
-    // Moves time on by `dt` seconds.
     fn update(&mut self, dt: Float) {
         if self.weight < self.goal {
             self.weight = self.weight + self.rate * dt;
@@ -1600,18 +1460,14 @@ impl Layer {
         if self.weight > 0.0f { self.animator.update(dt); }
     }
 
-    // Whether the layer shows at all.
     fn active(&self) -> Bool {
         return self.weight > 0.0f;
     }
 }
 
-// ---- Blockbench ----
-
-// What a .bbmodel is being built from.
 pub struct BbLoad {
     doc: Json,
-    // the pictures stored in the file, and how many pixels wide and high the UV rectangles count on each
+    
     tex_list: Vec<ImagePixels>,
     tex_w: Vec<Float>,
     tex_h: Vec<Float>,
@@ -1623,7 +1479,6 @@ pub struct BbLoad {
     max_x: Float, max_y: Float, max_z: Float,
 }
 
-// Blockbench rotates by Euler angles in degrees, about X then Y then Z (the matrix is Rz * Ry * Rx).
 fn bb_quat(x: Float, y: Float, z: Float) -> Quaternion {
     let hx = x * 0.0087266463f;
     let hy = y * 0.0087266463f;
@@ -1634,21 +1489,19 @@ fn bb_quat(x: Float, y: Float, z: Float) -> Quaternion {
     return qz.multiply(&qy).multiply(&qx).normalize();
 }
 
-// The six faces of a cube, each as the four corners (top left, top right, bottom right, bottom left, seen from outside) in terms of which of the cube's two
-// ends on each axis they are (0 the low end, 1 the high end: x, y, z for each corner), then the outward normal.
 fn bb_face_table() -> [Int] {
     return [
-        // north: z low
+        
         1, 1, 0,  0, 1, 0,  0, 0, 0,  1, 0, 0,   0, 0, -1,
-        // east: x high
+        
         1, 1, 1,  1, 1, 0,  1, 0, 0,  1, 0, 1,   1, 0, 0,
-        // south: z high
+        
         0, 1, 1,  1, 1, 1,  1, 0, 1,  0, 0, 1,   0, 0, 1,
-        // west: x low
+        
         0, 1, 0,  0, 1, 1,  0, 0, 1,  0, 0, 0,   -1, 0, 0,
-        // up: y high
+        
         0, 1, 0,  1, 1, 0,  1, 1, 1,  0, 1, 1,   0, 1, 0,
-        // down: y low
+        
         0, 0, 1,  1, 0, 1,  1, 0, 0,  0, 0, 0,   0, -1, 0,
     ];
 }
@@ -1662,7 +1515,6 @@ fn bb_face_name(f: Int) -> String {
     return "down";
 }
 
-// The element with this uuid, or a null Json.
 fn bb_element(b: &BbLoad, uuid: String) -> Json {
     let list = json_get_or_null(&b.doc, "elements");
     var i = 0;
@@ -1674,8 +1526,6 @@ fn bb_element(b: &BbLoad, uuid: String) -> Json {
     return json_get_or_null(&b.doc, "no such element");
 }
 
-// Adds the faces of a cube element to a batch: positions in the space of the group it is in (`gx`, `gy`, `gz` is that group's pivot, in Blockbench pixels),
-// and the bounds of the model, with the group sitting at `world`. Returns which picture the cube uses (-1 for none).
 fn bb_cube(b: &mut BbLoad, e: &Json, gx: Float, gy: Float, gz: Float, world: &Mat4, verts: &mut Vec<Float>, idx: &mut Vec<Int>) {
     let from = json_get_or_null(e, "from");
     let to = json_get_or_null(e, "to");
@@ -1698,11 +1548,11 @@ fn bb_cube(b: &mut BbLoad, e: &Json, gx: Float, gy: Float, gz: Float, world: &Ma
             if tex >= 0 && tex < b.tex_w.length() { tw = b.tex_w.get(tex); th = b.tex_h.get(tex); }
             let u0 = gl_num(&uv, 0, 0.0f) / tw; let v0 = gl_num(&uv, 1, 0.0f) / th;
             let u1 = gl_num(&uv, 2, 0.0f) / tw; let v1 = gl_num(&uv, 3, 0.0f) / th;
-            // the picture's own turn (a quarter turns): the corners take the next corner's place
+            
             let quarter = (gl_int(&face, "rotation", 0) / 90) % 4;
             let base = f * 15;
             let first = verts.length() / 8;
-            // the face's normal, turned with the cube
+            
             let nx0 = table[base + 12] as Float; let ny0 = table[base + 13] as Float; let nz0 = table[base + 14] as Float;
             let nx = spin.m00 * nx0 + spin.m01 * ny0 + spin.m02 * nz0;
             let ny = spin.m10 * nx0 + spin.m11 * ny0 + spin.m12 * nz0;
@@ -1712,12 +1562,12 @@ fn bb_cube(b: &mut BbLoad, e: &Json, gx: Float, gy: Float, gz: Float, world: &Ma
                 var px = lo_x; if table[base + k * 3] == 1 { px = hi_x; }
                 var py = lo_y; if table[base + k * 3 + 1] == 1 { py = hi_y; }
                 var pz = lo_z; if table[base + k * 3 + 2] == 1 { pz = hi_z; }
-                // the cube's own rotation about its own pivot
+                
                 let dx = px - ox; let dy = py - oy; let dz = pz - oz;
                 let rx = ox + spin.m00 * dx + spin.m01 * dy + spin.m02 * dz;
                 let ry = oy + spin.m10 * dx + spin.m11 * dy + spin.m12 * dz;
                 let rz = oz + spin.m20 * dx + spin.m21 * dy + spin.m22 * dz;
-                // into the group's space, in units
+                
                 let lx = (rx - gx) / 16.0f; let ly = (ry - gy) / 16.0f; let lz = (rz - gz) / 16.0f;
                 verts.push(lx); verts.push(ly); verts.push(lz);
                 verts.push(nx); verts.push(ny); verts.push(nz);
@@ -1741,8 +1591,6 @@ fn bb_cube(b: &mut BbLoad, e: &Json, gx: Float, gy: Float, gz: Float, world: &Ma
     }
 }
 
-// A group (or the whole model, for the elements that are in no group): its own node, its cubes (merged into one part for each picture they use) and then the
-// groups inside it.
 fn bb_group(b: &mut BbLoad, items: &Json, parent: Int, parent_origin_x: Float, parent_origin_y: Float, parent_origin_z: Float, parent_world: &Mat4, depth: Int, group: &Json, is_root: Bool) {
     if depth > 24 { return; }
     var ox = 0.0f; var oy = 0.0f; var oz = 0.0f;
@@ -1762,7 +1610,7 @@ fn bb_group(b: &mut BbLoad, items: &Json, parent: Int, parent_origin_x: Float, p
         node_index = b.nodes.length() - 1;
         world = parent_world.multiply(&Mat4::translation(tx, ty, tz)).multiply(&q.to_mat4());
     }
-    // the cubes directly in this group, batched by the picture they use
+    
     var batch_tex = Vec<Int> { data: [], len: 0 };
     var batch_verts = Vec<Vec<Float>> { data: [], len: 0 };
     var batch_idx = Vec<Vec<Int>> { data: [], len: 0 };
@@ -1773,7 +1621,7 @@ fn bb_group(b: &mut BbLoad, items: &Json, parent: Int, parent_origin_x: Float, p
         if uuid.length() > 0 {
             let e = bb_element(b, uuid);
             if json_as_string(&json_get_or_null(&e, "type"), "cube") == "cube" {
-                // which picture: the first face that has one
+                
                 var tex = 0 - 1;
                 var f = 0;
                 while f < 6 && tex < 0 {
@@ -1821,7 +1669,7 @@ fn bb_group(b: &mut BbLoad, items: &Json, parent: Int, parent_origin_x: Float, p
         }
         p = p + 1;
     }
-    // the groups inside
+    
     i = 0;
     while i < json_len(items) {
         let item = gl_item_of(items, i);
@@ -1839,8 +1687,6 @@ fn gl_item_of(list: &Json, index: Int) -> Json {
     }
 }
 
-// Loads a Blockbench model (`.bbmodel`). Check `ok` on what comes back.
-// A model that is nothing (what a load that failed gives back).
 pub fn model_empty() -> Model {
     return Model {
         parts: Vec<ModelPart> { data: [], len: 0 }, nodes: Vec<ModelNode> { data: [], len: 0 }, anims: Vec<ModelAnim> { data: [], len: 0 }, skins: Vec<ModelSkin> { data: [], len: 0 }, textured: false, ok: false, triangles: 0,
@@ -1858,7 +1704,7 @@ pub fn model_load_bbmodel(path: String) -> Model {
                         nodes: Vec<ModelNode> { data: [], len: 0 }, parts: Vec<ModelPart> { data: [], len: 0 }, triangles: 0, skipped: 0,
                         min_x: 1000000000.0f, min_y: 1000000000.0f, min_z: 1000000000.0f, max_x: -1000000000.0f, max_y: -1000000000.0f, max_z: -1000000000.0f,
                     };
-                    // the pictures (stored in the file as data addresses) and the size the UVs count on
+                    
                     let res = json_get_or_null(&b.doc, "resolution");
                     let res_w = json_as_double(&json_get_or_null(&res, "width"), 16.0) as Float;
                     let res_h = json_as_double(&json_get_or_null(&res, "height"), 16.0) as Float;
@@ -1883,8 +1729,7 @@ pub fn model_load_bbmodel(path: String) -> Model {
                         b.tex_h.push(th);
                         t = t + 1;
                     }
-                    // the root node, then everything in the outliner under it
-                    // (Blockbench draws a model's front to the north, -z; glTF and this engine put the front at +z: the root node turns the model half way round)
+
                     b.nodes.push(ModelNode {
                         name: "root", parent: 0 - 1, has_matrix: false, matrix: Mat4::identity(), tx: 0.0f, ty: 0.0f, tz: 0.0f, rx: 0.0f, ry: 1.0f, rz: 0.0f, rw: 0.0f, sx: 1.0f, sy: 1.0f, sz: 1.0f });
                     let outliner = json_get_or_null(&b.doc, "outliner");
@@ -1900,7 +1745,7 @@ pub fn model_load_bbmodel(path: String) -> Model {
                         min_x: b.min_x, min_y: b.min_y, min_z: b.min_z, max_x: b.max_x, max_y: b.max_y, max_z: b.max_z,
                         size_x: b.max_x - b.min_x, size_y: b.max_y - b.min_y, size_z: b.max_z - b.min_z,
                     };
-                    // each part's place in the rest pose, from where its node sits
+                    
                     let rest = model.pose(0 - 1, 0.0f);
                     var pi = 0;
                     while pi < model.parts.length() {

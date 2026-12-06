@@ -1,18 +1,4 @@
-// save: save files that survive crashes, bad disks and new versions of the game -- `use save;` (needs `json` and `fs`).
-//
-//     save_write("saves/world1.json", "harmonic-foundry", 3, &data, 3);     // game name, the version of the layout of `data`, how many older saves to keep
-//     let doc = save_read("saves/world1.json", "harmonic-foundry");
-//     if doc.ok { ... doc.version, doc.data ... }
-//
-// What it does for a game:
-//   * a save is written to a temporary file first and moved into place when it is complete, so a crash or a full disk while saving leaves the old save as it was;
-//   * the save before it is kept as `world1.json.bak1`, the one before that as `.bak2`, and so on up to the number asked for;
-//   * a file has a header line (the game's name, the version, the time, the length of the data and a checksum of it), so a file that is cut short or changed by
-//     accident is noticed when it is read, and `save_read` falls back to the newest backup that is good (`doc.from_backup` says so);
-//   * the version number is the game's own: when the layout of the data changes the game raises it and brings older saves up to date with its own migration steps
-//     (`while doc.version < 3 { ... doc.version = doc.version + 1; }`). A file written before this existed (plain JSON with no header) reads as version 0 with
-//     `doc.legacy` true, and the next `save_write` gives it a header.
-//   * a save made by a different game (or a newer version of this one: `doc.version` above what the game knows) is left for the game to refuse.
+
 
 use vec;
 use option;
@@ -31,9 +17,6 @@ extern class JSystemSave = "java.lang.System" {
     static fn currentTimeMillis() -> Long;
 }
 
-// One save read back. `ok` is false when no usable file was found (`error` says why); `version` is the game's own number for the layout of `data`; `legacy` means it
-// was an old plain-JSON file with no header; `from_backup` means the newest file was bad and this is an older one; `saved_at` is the time it was written
-// (milliseconds since 1970).
 pub struct SaveDoc {
     ok: Bool,
     version: Int,
@@ -49,7 +32,6 @@ fn save_failed(why: String) -> SaveDoc {
     return SaveDoc { ok: false, version: 0, game: "", saved_at: 0L, data: json_null(), legacy: false, from_backup: false, error: why };
 }
 
-// A checksum of a text (a polynomial hash over its characters).
 pub fn save_checksum(text: String) -> Int {
     var h = 7;
     var i = 0;
@@ -65,7 +47,6 @@ fn save_backup_path(path: String, n: Int) -> String {
     return "{path}.bak{n}";
 }
 
-// Writes `data` as the save at `path`, keeping `keep` older saves as backups. Returns false (and leaves what was there alone) if it could not be written.
 pub fn save_write(path: String, game: String, version: Int, data: &Json, keep: Int) -> Bool {
     let body = json_to_string(data);
     var header = json_object();
@@ -85,7 +66,7 @@ pub fn save_write(path: String, game: String, version: Int, data: &Json, keep: I
             return false;
         }
     }
-    // what was written must read back whole before it replaces anything
+    
     match fs_read_file(tmp) {
         Ok { value: back } => {
             if back != text {
@@ -99,7 +80,7 @@ pub fn save_write(path: String, game: String, version: Int, data: &Json, keep: I
             return false;
         }
     }
-    // the older saves move up one place: bak(keep) is dropped, bak(keep-1) becomes bak(keep) ..., the current one becomes bak1
+    
     if keep > 0 && fs_is_file(path) {
         fs_delete(save_backup_path(path, keep));
         var n = keep - 1;
@@ -120,7 +101,6 @@ pub fn save_write(path: String, game: String, version: Int, data: &Json, keep: I
     return true;
 }
 
-// Reads one file: a good new-format save, a legacy plain-JSON one, or a failure.
 fn save_read_file(path: String, game: String) -> SaveDoc {
     if !fs_is_file(path) { return save_failed("no file {path}"); }
     var text = "";
@@ -156,7 +136,7 @@ fn save_read_file(path: String, game: String) -> SaveDoc {
             Err { error: why } => {}
         }
     }
-    // no header: a plain JSON file from before saves had one
+    
     match json_parse(text) {
         Ok { value: data } => {
             return SaveDoc { ok: true, version: 0, game: game, saved_at: 0L, data: data, legacy: true, from_backup: false, error: "" };
@@ -165,7 +145,6 @@ fn save_read_file(path: String, game: String) -> SaveDoc {
     }
 }
 
-// Reads the save at `path` (pass the game's name, or "" to accept any): the file itself if it is good, otherwise the newest backup that is.
 pub fn save_read(path: String, game: String) -> SaveDoc {
     let first = save_read_file(path, game);
     if first.ok { return first; }
@@ -187,12 +166,10 @@ pub fn save_read(path: String, game: String) -> SaveDoc {
     return save_failed(why);
 }
 
-// Whether any save (or backup of one) exists at `path`.
 pub fn save_exists(path: String) -> Bool {
     return fs_is_file(path) || fs_is_file(save_backup_path(path, 1));
 }
 
-// Deletes a save and its backups.
 pub fn save_delete(path: String) {
     fs_delete(path);
     fs_delete("{path}.tmp");

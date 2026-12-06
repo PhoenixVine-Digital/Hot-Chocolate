@@ -1,4 +1,4 @@
-// Generic declarations with any number of type parameters: structs, enums, functions, interfaces and methods.
+
 use vec;
 
 struct Triple<A, B, C> {
@@ -56,18 +56,18 @@ fn describe(e: &Either3<Int, String, Bool>) -> String {
 
 fn main() {
     let t = triple_of(1, "two", true);
-    print("{t.first} {t.second} {t.third}");                            // 1 two true
+    print("{t.first} {t.second} {t.third}");                            
     let r = t.rotate();
-    print("{r.first} {r.second} {r.third}");                            // two true 1
+    print("{r.first} {r.second} {r.third}");                            
     let q = t.with_extra(2.5);
-    print("{q.a} {q.b} {q.c} {q.d}");                                   // 1 two true 2.5
-    print(t.describe());                                                // triple
+    print("{q.a} {q.b} {q.c} {q.d}");                                   
+    print(t.describe());                                                
 
     let words: Either3<Int, String, Bool> = Either3<Int, String, Bool>::Second { value: "hi" };
-    print(describe(&words));                                            // string hi
+    print(describe(&words));                                            
 
     let total = apply3(&|a, b, c| a + b + c, 1, 2, 3);
-    print(total);                                                       // 6
+    print(total);                                                       
     let label = apply3(&|a, b, c| "{a}-{b}-{c}", 1, "x", true);
-    print(label);                                                       // 1-x-true
+    print(label);                                                       
 }

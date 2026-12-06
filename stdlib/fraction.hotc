@@ -1,14 +1,4 @@
-// Exact fractions -- `use fraction;`. See stdlib/README.md. Depends on `result`.
-//
-//     let half = fraction(1, 2);
-//     let third = fraction(1, 3);
-//     print(half.add(&third).text());                // 5/6
-//     print(fraction(6, 8).text());                 // 3/4  (always in lowest terms, the bottom always above zero)
-//     print(half.mul(&third).to_float());            // 0.16666667
-//     print(half.lt(&third));                        // false
-//
-// Numbers are `Long`s, so there is room for numerators and denominators up to about 9 quintillion; a sum that grows past that wraps around (use `bigint` for unlimited size).
-// A fraction never changes: `add` and the rest give a new one. A zero bottom is not a number, so `fraction(1, 0)` gives 0/1, and dividing by a zero fraction gives 0/1 too.
+
 
 pub struct Fraction {
     num: Long,
@@ -28,7 +18,6 @@ fn fr_gcd(a: Long, b: Long) -> Long {
     return x;
 }
 
-// top/bottom in lowest terms (0/1 when the bottom is 0).
 pub fn fraction_long(top: Long, bottom: Long) -> Fraction {
     if bottom == 0L { return Fraction { num: 0L, den: 1L }; }
     var n = top;
@@ -49,12 +38,10 @@ pub fn fraction(top: Int, bottom: Int) -> Fraction {
     return fraction_long(top as Long, bottom as Long);
 }
 
-// A whole number as a fraction (n/1).
 pub fn fraction_whole(n: Int) -> Fraction {
     return Fraction { num: n as Long, den: 1L };
 }
 
-// Reads `3/4`, `-3/4` or a plain whole number like `5`.
 pub fn fraction_parse(text: String) -> Result<Fraction, String> {
     let s = text.trim();
     let slash = s.indexOf("/");
@@ -104,13 +91,11 @@ impl Fraction {
         return Fraction { num: self.num, den: self.den };
     }
 
-    // 1/x (0/1 for zero).
     fn inverse(&self) -> Fraction {
         if self.num == 0L { return Fraction { num: 0L, den: 1L }; }
         return fraction_long(self.den, self.num);
     }
 
-    // -1, 0 or 1.
     fn cmp(&self, o: &Fraction) -> Int {
         let a = self.num * o.den;
         let b = o.num * self.den;
@@ -135,7 +120,6 @@ impl Fraction {
         return self.den == 1L;
     }
 
-    // The whole number just below (or equal to) it: floor of 7/2 is 3, of -7/2 is -4.
     fn floor(&self) -> Long {
         var q = self.num / self.den;
         if self.num % self.den < 0L { q = q - 1L; }

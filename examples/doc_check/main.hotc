@@ -1,14 +1,11 @@
-// Sample for `hc doc --check examples/doc_check`: two of the three functions and one of the two structs are documented.
 
-/// A point on the grid.
+
 struct Point { x: Int, y: Int }
 
 struct Undocumented { id: Int }
 
-/// Adds two numbers.
 fn add(a: Int, b: Int) -> Int { return a + b; }
 
-/// Entry point.
 pub fn main() {
     print(add(1, 2));
 }

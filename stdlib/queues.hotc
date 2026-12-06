@@ -1,18 +1,4 @@
-// A queue you can take from the front and a priority queue -- `use queues;`. See stdlib/README.md. Depends on `vec`.
-//
-//     var line = deque_new::<String>();
-//     line.push_back("a");
-//     line.push_back("b");
-//     print(line.pop_front());                  // a   (first in, first out: taking from the front costs next to nothing, unlike `Vec::remove(0)`)
-//
-//     var todo = heap_new::<String>();            // a min-heap: the smallest priority comes out first
-//     todo.push("sleep", 9.0f);
-//     todo.push("eat", 2.0f);
-//     todo.push("work", 5.0f);
-//     print(todo.pop());                        // eat
-//     print(todo.peek_priority());              // 5.0 (work is next)
-//
-// Taking from an empty one is a mistake that is not checked (like `Vec::pop`): ask `is_empty()` first.
+
 
 pub struct Deque<T> {
     items: Vec<T>,
@@ -36,7 +22,6 @@ impl Deque<T> {
         self.items.push(value);
     }
 
-    // Puts `value` at the front (cheap while there is room left by earlier `pop_front`s, otherwise it shifts the rest along).
     fn push_front(&mut self, value: T) {
         if self.head > 0 {
             self.head = self.head - 1;
@@ -46,11 +31,10 @@ impl Deque<T> {
         }
     }
 
-    // Takes and returns the front item.
     fn pop_front(&mut self) -> T {
         let value = self.items.get(self.head);
         self.head = self.head + 1;
-        // now and then drop the used part so a long-lived queue does not grow for ever
+        
         if self.head >= 64 && self.head * 2 >= self.items.length() {
             var i = 0;
             while i < self.items.length() - self.head {
@@ -63,7 +47,6 @@ impl Deque<T> {
         return value;
     }
 
-    // Takes and returns the back item.
     fn pop_back(&mut self) -> T {
         return self.items.pop();
     }
@@ -76,7 +59,6 @@ impl Deque<T> {
         return self.items.get(self.items.length() - 1);
     }
 
-    // The item `i` places from the front (0 is the front).
     fn get(&self, i: Int) -> T {
         return self.items.get(self.head + i);
     }
@@ -114,7 +96,6 @@ impl Heap<T> {
         self.keys.set(b, key);
     }
 
-    // Adds `item` with a priority (smaller comes out sooner; equal ones come out in no particular order).
     fn push(&mut self, item: T, priority: Float) {
         self.items.push(item);
         self.keys.push(priority);
@@ -127,7 +108,6 @@ impl Heap<T> {
         }
     }
 
-    // The item with the smallest priority, left in place.
     fn peek(&self) -> T {
         return self.items.get(0);
     }
@@ -136,7 +116,6 @@ impl Heap<T> {
         return self.keys.get(0);
     }
 
-    // Takes out and returns the item with the smallest priority.
     fn pop(&mut self) -> T {
         let top = self.items.get(0);
         let last = self.keys.length() - 1;
@@ -164,7 +143,6 @@ impl Heap<T> {
     }
 }
 
-// Free-function ways to make one, with the item type named: `deque_new::<Int>()`, `heap_new::<String>()` (the same as `Deque::<Int>::new()`).
 pub fn deque_new<T>() -> Deque<T> {
     return Deque<T> { items: Vec<T> { data: [], len: 0 }, head: 0 };
 }

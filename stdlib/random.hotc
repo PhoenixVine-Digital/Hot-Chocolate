@@ -1,31 +1,5 @@
-// Explicit, seeded RNG -- see `IDEAS.md`'s own "Explicit, seeded RNG as a real type" entry. Not a
-// standalone feature so much as the concrete foundation `@deterministic` (a separate, still-
-// deferred, real-design-cost item) would eventually need: today's only RNG access is a hidden,
-// implicit global (`Math::random()`, `java.util.Random`'s own static-feeling defaults) -- two runs
-// calling it in a different order get silently different results, with no way for a caller to see
-// that coming. An explicit `rng: Random` value, threaded through a fn's own params like any other
-// `&mut` state, makes "this function's randomness is part of its declared inputs" a checkable fact.
-// Opt-in via `use random;`. No new compiler machinery at all -- a plain `extern class` binding over
-// `java.util.Random` plus a handful of convenience methods already expressible with what's shipped.
-//
-// ```
-// use random;
-//
-// fn main() {
-//     var rng = random_new(42 as Long);
-//     let dmg = rng.int(5, 10);      // inclusive both ends
-//     let crit = rng.boolean();
-//     let spread = rng.float();
-// }
-// ```
-//
-// Real, disclosed scope cut: no `choose(items)` over an arbitrary `Vec<T>`/array this pass (the
-// doc's own sketch mentions it) -- that needs a real generic METHOD on a non-generic struct (`T`
-// introduced fresh by the method itself, not the receiver's own already-resolved type param), a
-// shape this compiler's generic-instantiation machinery has never been proven to support (every
-// existing generic method -- `Vec<T>::push`, `HashMap<V>::register`, ... -- gets its own type
-// param from the RECEIVER's own concrete type, never fresh per call). Worth a real, separate try
-// once there's an actual caller who needs it.
+
+
 extern class JRandomHc = "java.util.Random" {
     fn new(seed: Long) -> Self;
     fn nextInt(&self, bound: Int) -> Int;
@@ -44,11 +18,7 @@ pub fn random_new(seed: Long) -> Random {
 }
 
 impl Random {
-    // Real INCLUSIVE range on both ends (`rng.int(5, 10)` can return 5 OR 10), matching the doc's
-    // own `rng.int(5..=10)` sketch in spirit -- written as two plain `Int` params rather than a
-    // real range literal, since a range's own bounds aren't otherwise exposed as read-able values
-    // from an `Expr::Range` this pass (a real, narrower cut, not a design objection to the nicer
-    // syntax).
+
     fn int(&self, lo: Int, hi_inclusive: Int) -> Int {
         return lo + self.inner.nextInt(hi_inclusive - lo + 1);
     }
@@ -65,25 +35,19 @@ impl Random {
         return self.inner.nextBoolean();
     }
 
-    // A float from `lo` up to (not including) `hi`.
     fn float_range(&self, lo: Float, hi: Float) -> Float {
         return lo + self.inner.nextFloat() * (hi - lo);
     }
 
-    // True with probability `p` (0.0 never, 1.0 always): `if rng.chance(0.25f) { drop_loot(); }`.
     fn chance(&self, p: Float) -> Bool {
         return self.inner.nextFloat() < p;
     }
 
-    // A bell-curve number: mean 0, standard deviation 1 (scale and shift it: `mean + rng.gaussian() * spread`).
     fn gaussian(&self) -> Float {
         return self.inner.nextGaussian() as Float;
     }
 }
 
-// A generator whose whole state is one number you can read, save and put back: `rng.state()` into a save file, `Rng::from_state(n)` after loading, and the numbers go on exactly
-// where they left off. `copy()` makes an independent one that will repeat what this one is about to say (replays, "what if" lookahead). The same generator Java's own uses
-// (48 bits of state), so it is plenty for games and not for security.
 pub struct Rng {
     seed_state: Long,
 }
@@ -101,7 +65,6 @@ impl Rng {
         return Rng { seed_state: (seed ^ rng_mul()) & rng_mask() };
     }
 
-    // Takes a number that `state()` gave.
     static fn from_state(state: Long) -> Rng {
         return Rng { seed_state: state & rng_mask() };
     }
@@ -114,18 +77,15 @@ impl Rng {
         return Rng { seed_state: self.seed_state };
     }
 
-    // The next 31 random bits (0 up to 2147483647).
     fn next_bits(&mut self) -> Int {
         self.seed_state = (self.seed_state * rng_mul() + (11 as Long)) & rng_mask();
         return (self.seed_state >> 17) as Int;
     }
 
-    // 0.0 up to (not including) 1.0.
     fn next_float(&mut self) -> Float {
         return (self.next_bits() as Float) / 2147483648.0f;
     }
 
-    // From `lo` to `hi`, both included.
     fn range(&mut self, lo: Int, hi: Int) -> Int {
         if hi <= lo { return lo; }
         return lo + self.next_bits() % (hi - lo + 1);
@@ -135,7 +95,6 @@ impl Rng {
         return self.next_float() < p;
     }
 
-    // A random index below `n` (0 when `n` is 0 or less): `items.get(rng.pick(items.length()))` chooses one.
     fn pick(&mut self, n: Int) -> Int {
         if n <= 0 { return 0; }
         return self.next_bits() % n;

@@ -1,4 +1,4 @@
-// A comprehension over the world: `world.ids(Component)` is a `Vec<Int>`, so it can be the source of one.
+
 use ecs;
 use vec;
 
@@ -23,7 +23,6 @@ fn main() {
     print(names.length());
     print(names.get(0) + names.get(1));
 
-    // The ids of the entities that have a Pos but no Name: filter one id list by another.
     let unnamed: Vec<Int> = [id for id in world.ids(Pos) if name_of(&world, id) == -1];
     print(unnamed.length());
     print(unnamed.get(0) == b);

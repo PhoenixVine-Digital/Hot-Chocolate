@@ -1,10 +1,10 @@
-// `use rigid;` -- boxes that turn -- checked with `use testing;`. A good run prints one line: "rigid: N passed, 0 failed".
+
 use rigid;
 use testing;
 use vec;
 
 fn up_alignment(b: &RigidBody) -> Float {
-    // how much one of the box's own axes points straight up or straight down (1.0 = lying flat on a face)
+    
     let m = b.matrix();
     var best = 0.0f;
     var i = 0;
@@ -20,7 +20,7 @@ fn up_alignment(b: &RigidBody) -> Float {
 fn main() {
     var t = Tests::new("rigid");
     let dt = 1.0f / 60.0f;
-    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        
 
     t.section("turning");
     var spinner = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
@@ -34,7 +34,7 @@ fn main() {
     t.check("half a turn a second: after one second the x axis points the other way", sm[0] < -0.99f && sm[3] < 0.05f && sm[3] > -0.05f);
     t.near("and the box stays the same size (unit quaternion)", spinner.qx * spinner.qx + spinner.qy * spinner.qy + spinner.qz * spinner.qz + spinner.qw * spinner.qw, 1.0f, 0.0001f);
     var hit = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
-    hit.apply_impulse(0.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f);                       // a push up at the right-hand side
+    hit.apply_impulse(0.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f);                       
     t.near("an off-centre push moves it", hit.vy, 1.0f, 0.0001f);
     t.near("and spins it about z (I = 1/6, torque 0.5: 3 a second)", hit.wz, 3.0f, 0.001f);
     var centre = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
@@ -67,7 +67,7 @@ fn main() {
     t.check("apart: no contacts", rb_contacts(&a, &far).length() == 0);
     var d45 = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
     d45.set_axis_angle(0.0f, 1.0f, 0.0f, 3.14159265f / 4.0f);
-    var block = RigidBody::new(1.1f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       // its near face is at x = 0.6, the diamond's corner at 0.707
+    var block = RigidBody::new(1.1f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       
     let cd = rb_contacts(&d45, &block);
     t.check("a corner against a face: contacts at the corner, pushing the diamond back", cd.length() >= 1 && cd.get(0).nx < -0.9f && cd.get(0).depth > 0.09f && cd.get(0).depth < 0.12f);
     var d2 = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
@@ -88,7 +88,7 @@ fn main() {
     heavy.collide_body(&mut light, 0.0f, 0.0f);
     t.check("a plastic hit shares momentum like Body (1.8 each)", rb_abs(heavy.vx - 1.8f) < 0.05f && rb_abs(light.vx - 1.8f) < 0.05f);
     var off = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
-    var target = RigidBody::new(0.9f, 0.6f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       // overlaps only the upper part of off's right face
+    var target = RigidBody::new(0.9f, 0.6f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       
     off.vx = 3.0f;
     off.collide_body(&mut target, 0.0f, 0.0f);
     t.check("a hit off-centre sets the other box turning", rb_abs(target.wz) > 0.3f);
@@ -217,7 +217,7 @@ fn main() {
     t.check("a box comes to rest on a heightfield, flat", up_alignment(&onfield) > 0.99f && rb_abs(onfield.py - 1.5f) < 0.06f);
 
     t.section("joints");
-    // a bar hanging from a pin at its end: a pendulum
+    
     var bar = RigidBody::new(1.0f, 5.0f, 0.0f, 1.0f, 0.1f, 0.1f, 1.0f);
     let pin = BallJoint::pinned(&bar, 0.0f, 5.0f, 0.0f);
     var worst = 0.0f;
@@ -234,7 +234,7 @@ fn main() {
     }
     t.check("a pinned bar stays pinned at its end", worst < 0.08f);
     t.check("and swings down (its centre goes to a metre below the pin)", lowest < 4.1f && lowest > 3.9f);
-    // two boxes joined end to end by a ball joint
+    
     var c1 = RigidBody::new(0.0f, 5.0f, 0.0f, 0.5f, 0.1f, 0.1f, 1.0f);
     var c2 = RigidBody::new(1.0f, 5.0f, 0.0f, 0.5f, 0.1f, 0.1f, 1.0f);
     let link = BallJoint::between(&c1, &c2, 0.5f, 5.0f, 0.0f);
@@ -253,7 +253,7 @@ fn main() {
         steps = steps + 1;
     }
     t.check("a two-link chain holds together", gap < 0.15f);
-    // a door on a vertical hinge: pushing it turns it about y only
+    
     var door = RigidBody::new(0.5f, 1.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f);
     let hinge = HingeJoint::pinned(&door, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
     door.apply_impulse(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f);

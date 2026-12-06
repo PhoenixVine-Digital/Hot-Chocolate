@@ -1,4 +1,4 @@
-// `[] as [T]` is an empty array whose element type is stated by the cast.
+
 fn count(items: [String]) -> Int { return items.length; }
 fn main() {
     let none = [] as [String];

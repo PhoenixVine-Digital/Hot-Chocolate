@@ -1,5 +1,5 @@
-// `@server let x = ..;` declares `x` only in the server build. Code that uses it has to be marked @server too (a client build leaves it out, and says so if unmarked code still uses `x`).
-// Run with `--side server` or `--side client`. A later `let seed` is a new name, so it is fine.
+
+
 fn main() {
     @server let seed = 7;
     @server var n = seed + 1;

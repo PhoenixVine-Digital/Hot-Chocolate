@@ -1,19 +1,4 @@
-// Whole numbers of any size -- `use bigint;`. See stdlib/README.md. Depends on `result`.
-//
-//     var f = bigint_from_int(1);
-//     var i = 2;
-//     while i <= 30 {
-//         f = f.mul(&bigint_from_int(i));
-//         i = i + 1;
-//     }
-//     print(f.text());                              // 265252859812191058636308480000000  (30!, far past what a Long holds)
-//     match bigint_parse("123456789012345678901234567890") {
-//         Ok { value: big } => print(big.add(&bigint_from_int(1)).text()),
-//         Err { error: why } => print(why),         // "not a whole number: ..."
-//     }
-//
-// A `BigInt` never changes: `add`, `sub`, `mul` and the rest give a new one. Dividing by zero gives 0 (rather than stopping the program), so check `is_zero()` first when it matters.
-// `div` rounds toward zero and `rem` has the sign of the left number (like `/` and `%` on an Int); `modulo` is never negative.
+
 
 extern class __BigJ = "java.math.BigInteger" {
     fn new(s: String) -> Self;
@@ -58,7 +43,6 @@ pub fn bigint_zero() -> BigInt {
     return bigint_from_int(0);
 }
 
-// Reads digits (with an optional leading - or +).
 pub fn bigint_parse(text: String) -> Result<BigInt, String> {
     try {
         return Ok { value: BigInt { v: __BigJ::new(text.trim()) } };
@@ -67,7 +51,6 @@ pub fn bigint_parse(text: String) -> Result<BigInt, String> {
     }
 }
 
-// n! -- grows fast: 1000! has 2568 digits.
 pub fn bigint_factorial(n: Int) -> BigInt {
     var f = bigint_from_int(1);
     var i = 2;
@@ -101,7 +84,6 @@ impl BigInt {
         return BigInt { v: self.v.remainder(o.v) };
     }
 
-    // The remainder that is never negative (the divisor must be above zero; otherwise 0).
     fn modulo(&self, m: &BigInt) -> BigInt {
         if m.v.signum() <= 0 { return bigint_zero(); }
         return BigInt { v: self.v.mod(m.v) };
@@ -112,7 +94,6 @@ impl BigInt {
         return BigInt { v: self.v.pow(e) };
     }
 
-    // self^e mod m, worked out without ever building the huge power (m above zero, e not negative; otherwise 0).
     fn mod_pow(&self, e: &BigInt, m: &BigInt) -> BigInt {
         if m.v.signum() <= 0 || e.v.signum() < 0 { return bigint_zero(); }
         return BigInt { v: self.v.modPow(e.v, m.v) };
@@ -130,13 +111,11 @@ impl BigInt {
         return BigInt { v: self.v.abs() };
     }
 
-    // The whole-number square root, rounded down (0 for a negative number).
     fn sqrt(&self) -> BigInt {
         if self.v.signum() < 0 { return bigint_zero(); }
         return BigInt { v: self.v.sqrt() };
     }
 
-    // -1, 0 or 1.
     fn sign(&self) -> Int {
         return self.v.signum();
     }
@@ -145,7 +124,6 @@ impl BigInt {
         return self.v.signum() == 0;
     }
 
-    // -1 if this is smaller than `o`, 0 if equal, 1 if bigger.
     fn cmp(&self, o: &BigInt) -> Int {
         return self.v.compareTo(o.v);
     }
@@ -162,32 +140,26 @@ impl BigInt {
         return self.v.compareTo(o.v) <= 0;
     }
 
-    // Quite sure it is prime (the chance of being wrong is below one in a billion billion).
     fn is_prime(&self) -> Bool {
         return self.v.isProbablePrime(64);
     }
 
-    // How many binary digits it takes.
     fn bit_length(&self) -> Int {
         return self.v.bitLength();
     }
 
-    // The number of decimal digits (not counting a minus sign).
     fn digit_count(&self) -> Int {
         return self.v.abs().toString().length();
     }
 
-    // True when it fits in a Long.
     fn fits_long(&self) -> Bool {
         return self.v.bitLength() < 64;
     }
 
-    // The low 64 bits (only the right number when `fits_long()`).
     fn to_long(&self) -> Long {
         return self.v.longValue();
     }
 
-    // The nearest Double (it loses digits past about 15).
     fn to_double(&self) -> Double {
         return self.v.doubleValue();
     }

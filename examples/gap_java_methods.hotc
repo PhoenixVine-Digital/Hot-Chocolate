@@ -1,7 +1,6 @@
 use vec;
 use vecops;
 
-// What Java sees of a struct's methods: a Bool is a real `boolean`, and a method marked @"java.lang.SafeVarargs" is a varargs method (`a, b, c` from Java or Kotlin).
 extern class JClassX = "java.lang.Class" {
     static fn forName(name: String) -> JClassX;
     fn getDeclaredMethods(&self) -> [JMethodX];
@@ -34,7 +33,7 @@ fn main() {
     print("isOn: {s.isOn()}");
     print("flipped: {s.flipped(false)} {s.flipped(true)}");
     print("total: {s.total([1, 2, 3])}");
-    // reflection lists methods in no particular order: sort what is printed
+    
     let methods = JClassX::forName("Switch").getDeclaredMethods();
     var lines = vec_of("");
     lines.clear();

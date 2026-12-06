@@ -1,44 +1,7 @@
-// --- `hc`'s own live in-process hot-reload agent ---
-//
-// Phase 2 of the hot-reload feature `HOTC_MC_IDEAS.md`'s own "Hot-reload" entry scopes out (Phase
-// 1, `hc --watch`, already ships in `selfhost/Driver.hotc`). This is the OTHER half: something
-// living *inside* an already-running JVM (a Forge/Fabric dev server, or any other long-lived Java
-// process) that notices a `.class` file changed on disk -- the exact files `hc --watch` keeps
-// rewriting -- and calls `java.lang.instrument.Instrumentation.redefineClasses` for it, swapping
-// the running method bodies live. Written in plain HC (dogfooding this compiler's own real `Byte`/
-// `[Byte]` support, shipped 2026-09-16 -- the now-removed `IDEAS.md`'s entry -- which is exactly what
-// `ClassDefinition`'s real constructor needs: `Files.readAllBytes` returns a real `byte[]`, bound
-// here as `[Byte]` like any other extern array type).
-//
-// **Real, disclosed scope, unchanged from the feature's own plan**: standard JVM class
-// redefinition can swap a METHOD BODY in an already-loaded class, never add/remove a field or
-// change a method's signature. A body-only edit (tweak a calculation, change a string) takes
-// effect live; a shape-changing edit (add a field, add a struct) fails loudly via a caught
-// `UnsupportedOperationException`-shaped `RuntimeException` (logged, not crashed) and needs an
-// ordinary restart -- this agent never pretends otherwise.
-//
-// **How this gets loaded, real JVM mechanics (not this language's concern, pure JAR packaging)**:
-// compile this file (`SelfhostCLI hotreload/HcHotReloadAgent.hotc`, or via `hc build`), jar it up
-// with a `META-INF/MANIFEST.MF` containing `Premain-Class: HcHotReloadAgent`, and add
-// `-javaagent:<that jar>=<path-to-watch>` to the target JVM's own launch args (see this directory's
-// own README for the real end-to-end packaging/wiring steps, including the ForgeGradle
-// `runServer`/`runClient` `jvmArgs` hookup). `premain`'s own `agentArgs: String` param IS that
-// `=<path-to-watch>` suffix -- the one piece of config this agent needs, threaded straight through
-// with no extra parsing.
 
-// Trailing `interface` marker -- `java.lang.instrument.Instrumentation` is a real JVM INTERFACE
-// (the JVM hands `premain` a real implementation, this code never implements it itself), not a
-// class. Real, reproduced bug found running this exact agent standalone: without the marker, every
-// call on `inst` compiled to `INVOKEVIRTUAL` instead of the required `INVOKEINTERFACE`, crashing at
-// runtime with `IncompatibleClassChangeError: Found interface java.lang.instrument.Instrumentation,
-// but class was expected` -- the same `interface` marker `hotc-mc`'s own `render.hc` already uses
-// for `VertexConsumer` (a real Mojang interface handed to HC code the same way).
+
 extern class InstrumentationAgent = "java.lang.instrument.Instrumentation" interface {
-    // Real signature is varargs (`redefineClasses(ClassDefinition... definitions)`) -- erases to
-    // exactly this plain array descriptor at the bytecode level, so a plain `[ClassDefinitionAgent]`
-    // array argument (built as an ordinary array literal below, not real varargs sugar) calls it
-    // correctly, same convention every other array-shaped extern param in this codebase already
-    // relies on (`Codegen.hotc`'s own descriptor-matching, not real overload resolution).
+
     fn redefineClasses(&self, defs: [ClassDefinitionAgent]);
     fn getAllLoadedClasses(&self) -> [JClassAgent];
 }
@@ -82,9 +45,6 @@ pub fn ends_with_class_suffix(name: String) -> Bool {
     return name.substring(n - 6, n) == ".class";
 }
 
-// Same recursive-walk shape `selfhost/Driver.hotc`'s own `collect_hotc_files` already uses, just
-// matching `.class` instead of `.hotc`/`.hc` -- this walks `hc --watch`'s own OUTPUT tree, not HC
-// source at all.
 pub fn collect_class_files(dir_path: String) -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
     let dir = JFileAgent::new(dir_path);
@@ -140,12 +100,6 @@ pub fn slash_to_dot_agent(name: String) -> String {
     return out;
 }
 
-// The real binary name a matching already-loaded `Class`'s own `getName()` would report --
-// `class_path` relative to the watched `root`, backslashes normalized (real `File.getPath()`
-// output on Windows), `.class` stripped, slash-to-dot converted. Mirrors exactly the inverse of
-// `--package`'s own `dot_to_slash_cg(package_name) + "/" + name` (`selfhost/Driver.hotc`'s own
-// `run_cli`) -- directory structure under `root` always matches package/dots exactly for any
-// program `hc --watch` itself produced, which is the only kind of tree this agent ever points at.
 pub fn binary_name_for(root: String, class_path: String) -> String {
     var rel = class_path;
     if rel.length() > root.length() {
@@ -179,9 +133,6 @@ pub fn find_loaded_class(inst: &InstrumentationAgent, binary_name: String) -> Op
     return None;
 }
 
-// The one real fallible step -- a shape change (added/removed field, changed method signature)
-// makes the real JVM throw here, not anywhere else. Caught and logged, never propagated: one
-// incompatible edit shouldn't kill the whole watcher thread.
 pub fn try_redefine(inst: &InstrumentationAgent, root: String, class_path: String) {
     let binary_name = binary_name_for(root, class_path);
     let found = find_loaded_class(inst, binary_name);
@@ -198,10 +149,7 @@ pub fn try_redefine(inst: &InstrumentationAgent, root: String, class_path: Strin
             }
         }
         None => {
-            // Not loaded (yet, or ever) -- nothing to redefine. Real, disclosed scope cut: a
-            // brand-new class written after the target JVM started can't be hot-ADDED to its
-            // running classpath either (see this whole file's own header) -- silently skipped
-            // rather than pretending anything happened.
+
         }
     }
 }
@@ -236,10 +184,7 @@ impl RunAgent for ReloadWatcher {
                     known_times.push(mtime);
                 } else if known_times.get(idx) != mtime {
                     known_times.set(idx, mtime);
-                    // Never on the FIRST scan -- every already-compiled class the target JVM
-                    // loaded at its own startup would otherwise look "changed" the instant this
-                    // agent's watcher thread starts, triggering a pointless redefine-with-
-                    // identical-bytes pass over the whole tree.
+
                     if !first {
                         try_redefine(&self.inst, self.dir, path);
                     }
@@ -252,12 +197,6 @@ impl RunAgent for ReloadWatcher {
     }
 }
 
-// The real, required JVM agent entry point (`Premain-Class` in the jar's own manifest -- see this
-// file's own header). `agentArgs` is the `-javaagent:agent.jar=<agentArgs>` suffix -- here, simply
-// the directory to watch (matching `hc-gradle-plugin`'s own `ext.outputDir`/`hc --watch`'s own
-// target). Spawns the watcher on its own background thread and returns immediately, exactly like
-// every other real Java agent's `premain` -- the JVM that loaded this agent is about to continue
-// its own real startup right after this returns.
 pub fn premain(agentArgs: String, inst: InstrumentationAgent) {
     print("hc-hotreload: watching '" + agentArgs + "' for class changes");
     let w = ReloadWatcher { dir: agentArgs, inst: inst };

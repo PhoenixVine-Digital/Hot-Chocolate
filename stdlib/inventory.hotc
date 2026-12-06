@@ -1,29 +1,14 @@
-// Items in slots, and crafting -- `use inventory;`. See stdlib/README.md. Depends on `vec` and `json`.
-//
-// An item is a number (the game gives them names: 1 wood, 2 stone, 3 plank ...). A `Container` is a row of slots, each holding one kind of item and how many: a player's
-// backpack, a chest, a machine's input hopper. Items stack up to a limit (per container, or per item).
-//
-//     var pack = Container::new(8, 64);          // 8 slots, 64 to a stack
-//     let left = pack.add(WOOD, 100);            // 100 wood in: two stacks (64 + 36); `left` is what did not fit (0 here)
-//     if pack.has(WOOD, 4) { pack.remove(WOOD, 4); }
-//
-//     var plank = CraftRecipe::new(1.0f);        // inputs and outputs of a craft, and how long it takes
-//     plank.needs(WOOD, 1);  plank.makes(PLANK, 4);
-//     if can_craft(&pack, &plank) { craft(&mut pack, &plank); }     // takes the wood, puts the planks in (only when everything fits)
-//
-//     let saved = container_to_json(&pack);      // for a save file; container_from_json(&saved) reads it back
-//
-// Nothing here knows what an item IS: names, pictures and what they do are the game's. A slot with no item has item -1.
+
 
 pub struct Container {
-    item: Vec<Int>,       // per slot: the item, -1 for empty
-    count: Vec<Int>,      // per slot: how many
-    limit: Int,           // the most of one item in a slot, unless the item has its own
-    own_limit: Vec<Int>,  // by item number: its own limit, 0 for none
+    item: Vec<Int>,       
+    count: Vec<Int>,      
+    limit: Int,           
+    own_limit: Vec<Int>,  
 }
 
 impl Container {
-    // `slots` empty slots that each hold up to `stack_limit` of an item.
+    
     static fn new(slots: Int, stack_limit: Int) -> Container {
         var item = Vec<Int> { data: [], len: 0 };
         var count = Vec<Int> { data: [], len: 0 };
@@ -38,7 +23,6 @@ impl Container {
         return Container { item: item, count: count, limit: lim, own_limit: Vec<Int> { data: [], len: 0 } };
     }
 
-    // A copy to try things on.
     fn copy(&self) -> Container {
         var c = Container::new(self.item.length(), self.limit);
         var i = 0;
@@ -55,7 +39,6 @@ impl Container {
         return c;
     }
 
-    // Item `item` stacks up to `limit` in this container (a sword: 1, a coin: 999).
     fn set_stack_limit(&mut self, item: Int, limit: Int) {
         if item < 0 { return; }
         while self.own_limit.length() <= item {
@@ -85,7 +68,6 @@ impl Container {
         return self.count.get(slot);
     }
 
-    // Puts `count` of `item` in the slot, replacing what was there (count 0 empties it). For a game that lets the player drag things about.
     fn set_slot(&mut self, slot: Int, item: Int, count: Int) {
         if slot < 0 || slot >= self.item.length() { return; }
         if count <= 0 || item < 0 {
@@ -99,7 +81,6 @@ impl Container {
         }
     }
 
-    // How many of `item` there are in all.
     fn count_of(&self, item: Int) -> Int {
         var n = 0;
         var i = 0;
@@ -128,7 +109,6 @@ impl Container {
         return self.free_slots() == 0;
     }
 
-    // How many more of `item` would fit (room in its partial stacks plus the empty slots).
     fn room_for(&self, item: Int) -> Int {
         let lim = self.limit_of(item);
         var room = 0;
@@ -142,7 +122,6 @@ impl Container {
         return room;
     }
 
-    // Puts `count` of `item` in, filling its partial stacks first and then the empty slots. Returns how many did NOT fit (0 when all went in).
     fn add(&mut self, item: Int, count: Int) -> Int {
         if item < 0 || count <= 0 { return 0; }
         var left = count;
@@ -171,7 +150,6 @@ impl Container {
         return left;
     }
 
-    // Takes `count` of `item` out, all or nothing: false (and nothing taken) when there are not enough. Takes from the last slots first.
     fn remove(&mut self, item: Int, count: Int) -> Bool {
         if count <= 0 { return true; }
         if !self.has(item, count) { return false; }
@@ -190,7 +168,6 @@ impl Container {
         return true;
     }
 
-    // Takes up to `count` out of one slot; returns how many came out.
     fn take_slot(&mut self, slot: Int, count: Int) -> Int {
         if slot < 0 || slot >= self.item.length() || self.item.get(slot) < 0 || count <= 0 { return 0; }
         var take = self.count.get(slot);
@@ -200,7 +177,6 @@ impl Container {
         return take;
     }
 
-    // Moves up to `count` of what is in `slot` into `other` (as many as fit there). Returns how many moved.
     fn move_to(&mut self, other: &mut Container, slot: Int, count: Int) -> Int {
         if slot < 0 || slot >= self.item.length() || self.item.get(slot) < 0 { return 0; }
         let item = self.item.get(slot);
@@ -224,7 +200,6 @@ impl Container {
     }
 }
 
-// What a craft takes and gives, and how long it takes (the game uses `seconds` with a timer; `craft` is instant).
 pub struct CraftRecipe {
     in_item: Vec<Int>,
     in_count: Vec<Int>,
@@ -250,7 +225,6 @@ impl CraftRecipe {
     }
 }
 
-// Does the container hold every input of the recipe, and room for every output once the inputs are gone?
 pub fn can_craft(c: &Container, r: &CraftRecipe) -> Bool {
     var i = 0;
     while i < r.in_item.length() {
@@ -271,7 +245,6 @@ pub fn can_craft(c: &Container, r: &CraftRecipe) -> Bool {
     return true;
 }
 
-// Takes the inputs and puts the outputs in, when `can_craft` says it works. True when it was done, false (nothing changed) when it was not.
 pub fn craft(c: &mut Container, r: &CraftRecipe) -> Bool {
     if !can_craft(c, r) { return false; }
     var i = 0;
@@ -287,8 +260,6 @@ pub fn craft(c: &mut Container, r: &CraftRecipe) -> Bool {
     return true;
 }
 
-// A machine working through a recipe over time. `step` starts a craft when idle (taking the inputs at once, as a furnace takes its ore), and after `seconds` puts the outputs in.
-// If the outputs have no room the machine waits, finished but blocked, until there is. It starts the next craft by itself, so a stocked machine keeps going.
 pub struct Crafter {
     busy: Bool,
     progress: Float,
@@ -303,7 +274,6 @@ impl Crafter {
         return self.busy;
     }
 
-    // 0.0 to 1.0 through the current craft (0.0 when idle).
     fn fraction(&self, r: &CraftRecipe) -> Float {
         if !self.busy { return 0.0f; }
         if r.seconds <= 0.0f { return 1.0f; }
@@ -312,7 +282,6 @@ impl Crafter {
         return f;
     }
 
-    // Moves the machine on by `dt` seconds. Returns how many crafts finished in this step (more than one when `dt` is long or the recipe instant).
     fn step(&mut self, c: &mut Container, r: &CraftRecipe, dt: Float) -> Int {
         var done = 0;
         var budget = dt;
@@ -334,7 +303,7 @@ impl Crafter {
                 self.progress = self.progress + budget;
                 return done;
             }
-            // the craft is ready: it needs room for everything it makes
+            
             var test = c.copy();
             var fits = true;
             var k = 0;
@@ -360,9 +329,6 @@ impl Crafter {
     }
 }
 
-// ---- saving ----
-
-// { "limit": 64, "slots": [ { "item": 1, "count": 36 }, ... ] } (empty slots are written as `{ }`; per-item limits are the game's to set again).
 pub fn container_to_json(c: &Container) -> Json {
     var slots = json_array();
     var i = 0;

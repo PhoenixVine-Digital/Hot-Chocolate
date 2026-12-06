@@ -1,5 +1,5 @@
-// `@rpc` functions with a result. The call gives back a request number; the answer is read with `rpc_ready(n)` / `rpc_result_int(n)` (.._long, .._float, .._double, .._bool, .._string).
-// One program plays the client and the server, carrying the messages by hand. Every line should print true.
+
+
 use vec;
 
 static GOLD: Int = 250;
@@ -21,11 +21,10 @@ fn can_afford(price: Int) -> Bool {
 }
 
 fn main() {
-    // as made (the server, single player): the body runs at once and the answer is there at once
+    
     let local = get_gold("steve");
     print(rpc_ready(local) && rpc_result_int(local) == 250);
 
-    // a client: nothing runs, the answer is not there yet
     rpc_set_remote(true);
     let g = get_gold("steve");
     let d = describe("orc", 12);
@@ -34,7 +33,6 @@ fn main() {
     let requests = rpc_take();
     print(requests.length() == 3);
 
-    // the server runs them, answers go to client 5
     rpc_set_remote(false);
     var i = 0;
     while i < requests.length() {
@@ -43,9 +41,8 @@ fn main() {
     }
     let answers = rpc_take_for(5);
     print(answers.length() == 3);
-    print(!rpc_ready(g));                  // still not here: the answers have not reached the client yet
+    print(!rpc_ready(g));                  
 
-    // the client receives them
     var k = 0;
     while k < answers.length() {
         rpc_dispatch(answers.get(k));
@@ -55,6 +52,5 @@ fn main() {
     print(rpc_result_string(d) == "orc has" + NL + "12 hp");
     print(rpc_result_bool(a) == false);
 
-    // a message that does not fit is refused, and no answer appears
     print(!rpc_dispatch("get_gold"));
 }

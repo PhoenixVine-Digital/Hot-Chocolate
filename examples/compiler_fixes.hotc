@@ -1,6 +1,5 @@
-// Language conveniences added 2026-12: String ordering with `<` `<=` `>` `>=`, the regex-flavoured and trimming String methods, `Type<Args>::method()` static calls,
-// escaped quotes in strings, and Long literals. A good run prints one line: "compiler fixes: N passed, 0 failed".
-// (A whole number past 2147483647 with no `L`, like `3000000000`, is a compile error that says to write `3000000000L`.)
+
+
 use queues;
 use testing;
 use vec;

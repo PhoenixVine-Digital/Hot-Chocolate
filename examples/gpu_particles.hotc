@@ -1,12 +1,4 @@
-// `@gpu` -- GPU compute functions. See ARCHITECTURE.md's own "`@gpu` GPU compute functions"
-// entry and IDEAS.md's own "`@gpu` -- GPU compute functions" entry (its "Scoping pass" note has
-// the full design this implements).
-//
-// **Real, disclosed limitation**: this COMPILES cleanly (checked, validated against the v1
-// subset, and translated to real GLSL -- all verified) but has never been RUN end-to-end in this
-// repo's own dev environment, which has no LWJGL jar on its classpath and no display/GPU at all.
-// A real consumer project (with LWJGL on its classpath, a real `Window::new` call establishing
-// the GL 4.3+ context first, and an actual GPU) is needed to exercise the real dispatch.
+
 
 use gpu;
 
@@ -27,10 +19,6 @@ fn main() {
     vel.push(2.0f);
     vel.push(-1.0f);
 
-    // Real, disclosed precondition (not enforced at compile time -- see `stdlib/gpu.hotc`'s own
-    // header): a real GL 4.3+ context must already be current on this thread before this call
-    // (`Window::new(...)` from `stdlib/window.hotc`) -- omitted here since this file only proves
-    // the compile-time half (parsing/validation/GLSL emission), not a real windowed run.
     update_particles(pos, vel, 0.5f);
 
     print(pos.get(0));

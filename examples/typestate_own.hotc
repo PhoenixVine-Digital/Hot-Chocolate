@@ -1,5 +1,5 @@
-// `own self`: a typestate transition consumes the old state. `loading.poll()` uses `loading` up, so a second use of it is a compile error
-// (uncomment the last line of main to see "use of moved value 'loading'"). `&self` methods only borrow and can be called any number of times.
+
+
 typestate Texture {
     state TextureLoading {
         path: String,
@@ -32,5 +32,5 @@ fn main() {
     let ready = loading.poll();
     print(ready.width());
     print(ready.width());
-    // print(loading.describe());  // use of moved value 'loading'
+    
 }

@@ -1,19 +1,14 @@
 module hc.intellij.front;
 
-// Declarations: the top-level dispatch and every item form (struct, enum, impl, interface, extern, ECS ...).
-// See PsiParserCore.hotc for what this parser is and how it is checked.
-
-// Consumes zero or more `@name(...)` / `@"binary.Name"(...)` leading markers (not individually validated).
 fn pp_leading_annotations(b: &PbBuilder) {
     while pp_at(b, Tk::AT) {
         pp_one_annotation(b);
     }
 }
 
-// One `@name(...)`; a NESTED annotation value (`@Inject(at: @At("HEAD"))`) recurses into this from `primary`.
 fn pp_one_annotation(b: &PbBuilder) {
     let m = b.mark();
-    b.advanceLexer(); // @
+    b.advanceLexer(); 
     if pp_at(b, Tk::STRING) || pp_at(b, Tk::IDENT) || pp_at(b, Tk::KEYWORD) {
         b.advanceLexer();
     } else {
@@ -45,7 +40,7 @@ fn pp_top_level_item(b: &PbBuilder) {
     pp_leading_annotations(b);
     if pp_at_kw(b, "pub") { b.advanceLexer(); }
     if pp_at_kw(b, "open") { b.advanceLexer(); }
-    // `priv struct` / `priv enum` / `priv interface` -- a bare visibility modifier, no node of its own.
+    
     if pp_at_kw(b, "priv") { b.advanceLexer(); }
     if pp_at_kw(b, "use") { pp_use_decl(b); return; }
     if pp_at_ident(b, "import") { pp_import_decl(b); return; }
@@ -57,14 +52,13 @@ fn pp_top_level_item(b: &PbBuilder) {
     if pp_at_kw(b, "system") { pp_system_decl(b); return; }
     if pp_at_kw(b, "unit") { pp_unit_decl(b); return; }
     if pp_at_kw(b, "typestate") { pp_typestate_decl(b); return; }
-    // Top-level `state Name { ... }` is a state MACHINE, a different grammar from `typestate`'s nested
-    // `state S { fields }` blocks (those are only reached from inside `pp_typestate_decl`).
+
     if pp_at_kw(b, "state") { pp_state_machine_decl(b); return; }
     if pp_at_kw(b, "event") { pp_event_decl(b); return; }
     if pp_at_kw(b, "handle") { pp_handle_decl(b); return; }
     if pp_at_kw(b, "const") { pp_const_decl(b); return; }
     if pp_at_kw(b, "macro") { pp_macro_decl(b); return; }
-    // `name!(args);` -- an ITEM macro invocation.
+    
     if pp_at(b, Tk::IDENT) && pp_la_is_op(b, 1, "!") && pp_la(b, 2, Tk::LPAREN) {
         pp_macro_invocation(b);
         pp_expect(b, Tk::SEMI, "';'");
@@ -86,7 +80,7 @@ fn pp_top_level_item(b: &PbBuilder) {
         b.advanceLexer();
         return;
     }
-    // anything else: the caller's zero-progress guard turns it into one error token
+    
 }
 
 fn pp_use_decl(b: &PbBuilder) {
@@ -97,7 +91,6 @@ fn pp_use_decl(b: &PbBuilder) {
     m.done(El::USE_DECL);
 }
 
-// `import a.b.Name as Alias;` or `import a.b.*;` (an ordinary identifier at the start of a top-level item, not a keyword)
 fn pp_import_decl(b: &PbBuilder) {
     let m = b.mark();
     b.advanceLexer();
@@ -130,7 +123,6 @@ fn pp_resource_decl(b: &PbBuilder) {
     m.done(El::RESOURCE_DECL);
 }
 
-// `system Name { fn run(a: &mut A, b: &B) { ... } }`
 fn pp_system_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "system");
@@ -148,7 +140,7 @@ fn pp_unit_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "unit");
     pp_expect(b, Tk::IDENT, "a unit name");
-    if pp_at_op(b, "=") {                 // `unit Speed = Meters / Seconds;`
+    if pp_at_op(b, "=") {                 
         b.advanceLexer();
         pp_expect(b, Tk::IDENT, "a unit name");
         if pp_at_op(b, "*") || pp_at_op(b, "/") { b.advanceLexer(); } else { b.error("expected '*' or '/'"); }
@@ -160,7 +152,7 @@ fn pp_unit_decl(b: &PbBuilder) {
     pp_expect(b, Tk::LPAREN, "'('");
     pp_expect(b, Tk::IDENT, "a base type name");
     pp_expect(b, Tk::RPAREN, "')'");
-    if pp_at_op(b, "=") {                 // `unit Feet(Float) = Meters * 3.28084f;`
+    if pp_at_op(b, "=") {                 
         b.advanceLexer();
         pp_expect(b, Tk::IDENT, "a unit name");
         if pp_at_op(b, "*") || pp_at_op(b, "/") { b.advanceLexer(); } else { b.error("expected '*' or '/'"); }
@@ -170,7 +162,6 @@ fn pp_unit_decl(b: &PbBuilder) {
     m.done(El::UNIT_DECL);
 }
 
-// `typestate Name { state S1 { fields } state S2 { fields } impl S1 { ... } }`
 fn pp_typestate_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "typestate");
@@ -197,7 +188,6 @@ fn pp_typestate_decl(b: &PbBuilder) {
     m.done(El::TYPESTATE_DECL);
 }
 
-// `event Name(field: Type, ...);`
 fn pp_event_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "event");
@@ -208,7 +198,6 @@ fn pp_event_decl(b: &PbBuilder) {
     m.done(El::EVENT_DECL);
 }
 
-// `handle Name(bind1, bind2) [priority N] [named label] { body }`
 fn pp_handle_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "handle");
@@ -235,7 +224,6 @@ fn pp_handle_decl(b: &PbBuilder) {
     m.done(El::HANDLE_DECL);
 }
 
-// Top-level `state Name { State1 { Event1 -> Target1; ... } ... }` -- a state machine.
 fn pp_state_machine_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "state");
@@ -264,7 +252,6 @@ fn pp_state_machine_decl(b: &PbBuilder) {
     m.done(El::STATE_MACHINE_DECL);
 }
 
-// `const fn name(...) -> Ret { ... }` / `const NAME: Type = expr;`
 fn pp_const_decl(b: &PbBuilder) {
     if pp_la_is_kw(b, 1, "fn") {
         let m = b.mark();
@@ -292,8 +279,6 @@ fn pp_const_decl(b: &PbBuilder) {
     }
 }
 
-// `macro name(p1, p2, ...) { <body> }` -- an `fn` body is an item macro, a body with a top-level `;` is a
-// statement list, anything else a single expression.
 fn pp_macro_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "macro");
@@ -309,7 +294,7 @@ fn pp_macro_decl(b: &PbBuilder) {
     pp_expect(b, Tk::RPAREN, "')'");
     pp_expect(b, Tk::LBRACE, "'\{'");
     if pp_at(b, Tk::RBRACE) {
-        // empty body
+        
     } else {
         if pp_at_kw(b, "fn") {
             pp_fn_decl(b);
@@ -329,7 +314,6 @@ fn pp_macro_decl(b: &PbBuilder) {
     m.done(El::MACRO_DECL);
 }
 
-// Non-consuming: from the first body token, is there a top-level `;` before the macro's closing `}`?
 fn pp_looks_like_stmt_macro_body(b: &PbBuilder) -> Bool {
     let m = b.mark();
     var depth = 0;
@@ -342,7 +326,7 @@ fn pp_looks_like_stmt_macro_body(b: &PbBuilder) -> Bool {
             if pp_at(b, Tk::RBRACE) || pp_at(b, Tk::RPAREN) || pp_at(b, Tk::RBRACKET) {
                 if depth == 0 {
                     m.rollbackTo();
-                    return false; // the macro's own closing '}'
+                    return false; 
                 }
                 depth = depth - 1;
             } else {
@@ -360,7 +344,7 @@ fn pp_looks_like_stmt_macro_body(b: &PbBuilder) -> Bool {
 
 fn pp_macro_invocation(b: &PbBuilder) {
     let m = b.mark();
-    b.advanceLexer(); // name
+    b.advanceLexer(); 
     pp_expect_op(b, "!");
     pp_arg_list(b);
     m.done(El::MACRO_INVOCATION);
@@ -378,13 +362,10 @@ fn pp_module_decl(b: &PbBuilder) {
     m.done(El::MODULE_DECL);
 }
 
-// `<T: A + B, U>`
-// `<Int, String>` after an impl's first name: type ARGUMENTS (`impl Fn1<Vec<Int>, String> for S`) or, for a plain `impl Box<T>`,
-// a parameter name -- both parse as types. Shaped like a type parameter list so existing consumers see the same node.
 fn pp_type_arg_list(b: &PbBuilder) {
     if !pp_at_op(b, "<") { return; }
     let m = b.mark();
-    b.advanceLexer(); // <
+    b.advanceLexer(); 
     var going = true;
     while going && pp_text(b) != ">" && !b.eof() {
         pp_type_ref(b);
@@ -403,7 +384,7 @@ fn pp_type_arg_list(b: &PbBuilder) {
 fn pp_type_param_list(b: &PbBuilder) {
     if !pp_at_op(b, "<") { return; }
     let m = b.mark();
-    b.advanceLexer(); // <
+    b.advanceLexer(); 
     var going = true;
     while going && pp_text(b) != ">" && !b.eof() {
         pp_expect(b, Tk::IDENT, "a type parameter name");
@@ -427,17 +408,16 @@ fn pp_type_param_list(b: &PbBuilder) {
     m.done(El::TYPE_PARAM_LIST);
 }
 
-// `{ field: Type, ... }`
 fn pp_field_list(b: &PbBuilder) {
     pp_expect(b, Tk::LBRACE, "'\{'");
     while !pp_at(b, Tk::RBRACE) && !b.eof() {
         let before = b.getCurrentOffset();
-        pp_leading_annotations(b);       // `@server secret: Int,` (a side marker)
+        pp_leading_annotations(b);       
         let fm = b.mark();
         pp_expect(b, Tk::IDENT, "a field name");
         pp_expect(b, Tk::COLON, "':'");
         pp_type_ref(b);
-        if pp_at_op(b, "=") {              // `health: Int = 77`, a `@hot_reload` default
+        if pp_at_op(b, "=") {              
             b.advanceLexer();
             pp_expression(b);
         }
@@ -484,7 +464,6 @@ fn pp_static_decl(b: &PbBuilder) {
     m.done(El::STATIC_DECL);
 }
 
-// `(a: Int, &self, &mut self, own self, ...)`
 fn pp_param_list(b: &PbBuilder) {
     let m = b.mark();
     pp_expect(b, Tk::LPAREN, "'('");
@@ -496,7 +475,7 @@ fn pp_param_list(b: &PbBuilder) {
             if pp_at_kw(b, "mut") { b.advanceLexer(); }
             if pp_at_ident(b, "self") { b.advanceLexer(); } else { b.error("expected 'self'"); }
         } else {
-            // `own self`: the method consumes its receiver (`own` is an ordinary identifier, special only right before `self`)
+            
             if pp_at_ident(b, "own") && pp_la(b, 1, Tk::IDENT) { b.advanceLexer(); }
             if pp_at_ident(b, "self") {
                 b.advanceLexer();
@@ -516,7 +495,6 @@ fn pp_param_list(b: &PbBuilder) {
     m.done(El::PARAM_LIST);
 }
 
-// `&mut Name<Args>?`, `[T]`, `dyn Name`, `Int<0..=100>`
 fn pp_type_ref(b: &PbBuilder) {
     let m = b.mark();
     if pp_at_op(b, "&") {
@@ -532,7 +510,7 @@ fn pp_type_ref(b: &PbBuilder) {
         let base_name = pp_text(b);
         pp_expect(b, Tk::IDENT, "a type name");
         if base_name == "Int" && pp_at_op(b, "<") && pp_looks_like_int_range(b) {
-            b.advanceLexer(); // '<'
+            b.advanceLexer(); 
             if pp_at_op(b, "-") { b.advanceLexer(); }
             pp_expect(b, Tk::INT, "a range bound");
             if pp_at(b, Tk::DOTDOT) || pp_at(b, Tk::DOTDOTEQ) { b.advanceLexer(); } else { b.error("expected '..' or '..='"); }
@@ -561,11 +539,10 @@ fn pp_type_ref(b: &PbBuilder) {
     m.done(El::TYPE_REF);
 }
 
-// At `<`: is this `<-5..=5>` (a ranged-Int type) rather than a generic argument list?
 fn pp_looks_like_int_range(b: &PbBuilder) -> Bool {
     let m = b.mark();
     var ok = true;
-    b.advanceLexer(); // '<'
+    b.advanceLexer(); 
     if pp_at_op(b, "-") { b.advanceLexer(); }
     if pp_at(b, Tk::INT) { b.advanceLexer(); } else { ok = false; }
     if ok && (pp_at(b, Tk::DOTDOT) || pp_at(b, Tk::DOTDOTEQ)) { b.advanceLexer(); } else { ok = false; }
@@ -655,7 +632,6 @@ fn pp_enum_decl(b: &PbBuilder) {
     m.done(El::ENUM_DECL);
 }
 
-// `fn name(params) -> Ret;` (required) or `fn name(params) -> Ret { body }` (default implementation)
 fn pp_interface_method_sig(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "fn");
@@ -697,7 +673,6 @@ fn pp_interface_decl(b: &PbBuilder) {
     m.done(El::INTERFACE_DECL);
 }
 
-// `extern interface X = "a.B" { fn m(...); }` or `extern class X = "a.B" [interface] { members }`
 fn pp_extern_decl(b: &PbBuilder) {
     if pp_la_is_kw(b, 1, "interface") {
         let m = b.mark();
@@ -743,9 +718,8 @@ fn pp_extern_decl(b: &PbBuilder) {
     m.done(El::EXTERN_CLASS_DECL);
 }
 
-// A member name after `fn` / `.` / `::` -- an identifier, or a keyword (`use`, `open`, `is`, ... are real Java method names).
 fn pp_member_name(b: &PbBuilder, what: String) {
-    // an identifier or ANY keyword (the compiler reads every word as a name in these positions)
+    
     if pp_at(b, Tk::IDENT) || pp_at(b, Tk::KEYWORD) {
         b.advanceLexer();
     } else {

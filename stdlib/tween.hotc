@@ -1,53 +1,32 @@
-// Tweens, damping and key tracks on easing curves -- `use tween;`. See stdlib/README.md. Depends on `ease` and `vec`.
-//
-//     let t = ease_out_back(0.3f);                        // one curve at one point: 0.0 to 1.0 in, a number (a little past 1.0 for some) out
-//     var pop = Tween::new(0.0f, 1.0f, 0.4f, "out_back");  // a value that goes from 0 to 1 in 0.4 s along a curve
-//     let scale = pop.step(eng.dt);                        // every frame: the value now (pop.finished() says when it has arrived)
-//     var cam = Damp::new(0.0f);                           // a number that chases a target and settles without a jolt
-//     let x = cam.step(player_x, 0.25f, eng.dt);           // about 0.25 s to catch up
-//
-// A curve takes how far along something is (0.0 at the start, 1.0 at the end) and says how far along it LOOKS: `ease_in_*` starts slow, `ease_out_*` ends slow,
-// `ease_in_out_*` does both. The families are quad, cubic, quart, sine, expo, circ, back (pulls back first / overshoots), elastic (wobbles) and bounce.
-// Curves are chosen by name (`ease_id("in_out_cubic")`, "linear") or number, so a scene file or a kind's choice field can name one; `ease(id, t)` runs it.
-// Every curve is a pure function of its arguments. In/out/in-out of a family are built from the "in" curve, mirrored, so in-out is symmetric (it is 0.5 at the middle).
+
 
 extern class __TwFloor = "java.lang.Math" {
     static fn floor(x: Double) -> Double;
 }
 
-// ---- plain helpers ----
-
-// `a` at 0.0, `b` at 1.0, and the straight line between (and beyond).
 pub fn lerp(a: Float, b: Float, t: Float) -> Float {
     return a + (b - a) * t;
 }
 
-// How far along `v` is between `a` (0.0) and `b` (1.0); 0.0 when `a == b`.
 pub fn inverse_lerp(a: Float, b: Float, v: Float) -> Float {
     if a == b { return 0.0f; }
     return (v - a) / (b - a);
 }
 
-// `v` moved from the range [from_lo, from_hi] to the same place in [to_lo, to_hi].
 pub fn remap(v: Float, from_lo: Float, from_hi: Float, to_lo: Float, to_hi: Float) -> Float {
     return lerp(to_lo, to_hi, inverse_lerp(from_lo, from_hi, v));
 }
 
-// 0 below `lo`, 1 above `hi`, a smooth S-curve between.
 pub fn smoothstep(lo: Float, hi: Float, v: Float) -> Float {
     let t = tween_clamp01(inverse_lerp(lo, hi, v));
     return t * t * (3.0f - 2.0f * t);
 }
 
-// The same with an even gentler start and end.
 pub fn smootherstep(lo: Float, hi: Float, v: Float) -> Float {
     let t = tween_clamp01(inverse_lerp(lo, hi, v));
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
-// ---- a value moving over time ----
-
-// A number that goes from `from` to `to` in `duration` seconds along a curve. `mode`: 0 once, 1 loop (jumps back), 2 ping-pong (there and back).
 pub struct Tween {
     from: Float,
     to: Float,
@@ -59,12 +38,11 @@ pub struct Tween {
 }
 
 impl Tween {
-    // `curve_name` as for `ease_id` ("linear", "out_back", ...).
+    
     static fn new(from: Float, to: Float, duration: Float, curve_name: String) -> Tween {
         return Tween { from: from, to: to, duration: duration, delay: 0.0f, elapsed: 0.0f, curve: ease_id(curve_name), mode: 0 };
     }
 
-    // Waits this many seconds before starting (the value stays at `from`).
     fn set_delay(&mut self, seconds: Float) {
         self.delay = seconds;
     }
@@ -73,12 +51,10 @@ impl Tween {
         self.mode = mode;
     }
 
-    // Starts again from the beginning.
     fn restart(&mut self) {
         self.elapsed = 0.0f;
     }
 
-    // Swaps the ends, keeping the value where it is now (so a button that grew can shrink back from wherever it got to).
     fn reverse(&mut self) {
         let now = self.value();
         let was = self.from;
@@ -88,7 +64,6 @@ impl Tween {
         self.delay = 0.0f;
     }
 
-    // How far along the curve it is now, 0.0 to 1.0 (after delay, loops and ping-pong are applied).
     fn progress(&self) -> Float {
         if self.duration <= 0.0f { return 1.0f; }
         let p = (self.elapsed - self.delay) / self.duration;
@@ -97,7 +72,7 @@ impl Tween {
         let whole = __TwFloor::floor(p as Double) as Float;
         let frac = p - whole;
         if self.mode == 1 { return frac; }
-        // ping-pong: 0 to 1, then 1 to 0
+        
         var cycles = whole;
         let two = __TwFloor::floor((whole / 2.0f) as Double) as Float;
         cycles = whole - two * 2.0f;
@@ -105,27 +80,21 @@ impl Tween {
         return frac;
     }
 
-    // The value now.
     fn value(&self) -> Float {
         return lerp(self.from, self.to, ease(self.curve, self.progress()));
     }
 
-    // Moves time on by `dt` seconds and returns the value.
     fn step(&mut self, dt: Float) -> Float {
         self.elapsed = self.elapsed + dt;
         return self.value();
     }
 
-    // True once a one-shot tween has reached its end (loops and ping-pongs never finish).
     fn finished(&self) -> Bool {
         if self.mode != 0 { return false; }
         return self.elapsed - self.delay >= self.duration;
     }
 }
 
-// ---- a value that chases a target ----
-
-// A number that follows a moving target smoothly, with no overshoot and no sudden start, whatever the frame rate (a critically damped spring).
 pub struct Damp {
     value: Float,
     velocity: Float,
@@ -136,7 +105,6 @@ impl Damp {
         return Damp { value: start, velocity: 0.0f };
     }
 
-    // Moves toward `target`; `smooth_time` is roughly how long it takes to get there (seconds). Returns the new value.
     fn step(&mut self, target: Float, smooth_time: Float, dt: Float) -> Float {
         var st = smooth_time;
         if st < 0.0001f { st = 0.0001f; }
@@ -147,7 +115,7 @@ impl Damp {
         let temp = (self.velocity + omega * change) * dt;
         self.velocity = (self.velocity - omega * temp) * damp;
         var out = target + (change + temp) * damp;
-        // never carry on past the target
+        
         if (target - self.value > 0.0f) == (out > target) {
             out = target;
             self.velocity = 0.0f;
@@ -157,10 +125,6 @@ impl Damp {
     }
 }
 
-// ---- keys ----
-
-// The value at time `t` of a track of keys: `times` (rising) and `values`, blended along the curve between the two keys either side (before the first key it is the
-// first value, after the last the last value). Empty lists give 0.
 pub fn track_sample(times: &Vec<Float>, values: &Vec<Float>, t: Float, curve: Int) -> Float {
     let n = times.length();
     if n == 0 || values.length() == 0 { return 0.0f; }

@@ -1,8 +1,4 @@
-// Clock, durations and calendar dates -- `use time;`. See stdlib/README.md. No dependencies.
-//
-// Times are milliseconds since 1970-01-01T00:00:00Z (`Long`). The calendar is the proleptic Gregorian one in UTC; there
-// are no time zones or daylight saving. Everything is plain Hot Chocolate arithmetic (no `java.time`), so it behaves the
-// same on every JVM.
+
 
 extern class __TimeSystem = "java.lang.System" {
     static fn currentTimeMillis() -> Long;
@@ -12,24 +8,18 @@ extern class __TimeThread = "java.lang.Thread" {
     static fn sleep(ms: Long);
 }
 
-// --- clock ---
-
-// The current time, in milliseconds since the epoch.
 pub fn time_now_ms() -> Long {
     return __TimeSystem::currentTimeMillis();
 }
 
-// A monotonic clock in nanoseconds: only differences between two readings mean anything. Use it to time code.
 pub fn time_now_ns() -> Long {
     return __TimeSystem::nanoTime();
 }
 
-// Pauses the current thread.
 pub fn time_sleep_ms(ms: Long) {
     __TimeThread::sleep(ms);
 }
 
-// Measures how long something takes: `let w = stopwatch_start(); ... print(w.elapsed_ms());`.
 pub struct Stopwatch {
     started_ns: Long,
 }
@@ -52,10 +42,6 @@ impl Stopwatch {
     }
 }
 
-// --- durations ---
-
-// A duration as text: `"350ms"`, `"7s"`, `"2m 05s"`, `"1h 02m 03s"`, `"3d 04h 00m 00s"`. Sub-second parts are dropped once
-// it reaches a whole second; negative durations get a leading minus.
 pub fn time_format_duration(ms: Long) -> String {
     var total = ms;
     var sign = "";
@@ -80,9 +66,6 @@ fn time_two(n: Long) -> String {
     return "{n}";
 }
 
-// --- calendar (UTC) ---
-
-// Floor division and modulus for a positive divisor, correct for negative dividends (times before 1970).
 fn time_floor_div(a: Long, b: Long) -> Long {
     var q = a / b;
     if (a % b) < 0L { q = q - 1L; }
@@ -93,7 +76,6 @@ fn time_floor_mod(a: Long, b: Long) -> Long {
     return a - time_floor_div(a, b) * b;
 }
 
-// Year, month (1-12) and day (1-31) of the day containing `ms`, via the days-from-civil algorithm.
 pub struct CivilDate {
     year: Int,
     month: Int,
@@ -144,12 +126,10 @@ pub fn time_millisecond(ms: Long) -> Int {
     return time_floor_mod(ms, 1000L) as Int;
 }
 
-// 0 = Sunday ... 6 = Saturday.
 pub fn time_weekday(ms: Long) -> Int {
     return time_floor_mod(time_floor_div(ms, 86400000L) + 4L, 7L) as Int;
 }
 
-// Milliseconds since the epoch of 00:00:00.000 UTC on the given date (month 1-12, day 1-31).
 pub fn time_from_civil(year: Int, month: Int, day: Int) -> Long {
     var y = year as Long;
     let m = month as Long;
@@ -172,9 +152,6 @@ fn time_pad(n: Int, width: Int) -> String {
     return s;
 }
 
-// Formats `ms` (UTC) by `pattern`, in which these runs of letters are replaced and everything else is copied as is:
-// `yyyy` year, `MM` month, `dd` day, `HH` hour (00-23), `mm` minute, `ss` second, `SSS` millisecond.
-// `time_format_utc(ms, "yyyy-MM-dd HH:mm:ss")` is `"2026-10-14 09:05:03"`.
 pub fn time_format_utc(ms: Long, pattern: String) -> String {
     let date = time_civil_date(ms);
     var out = "";
@@ -215,23 +192,9 @@ fn time_starts(s: String, prefix: String) -> Bool {
     return s.substring(0, prefix.length()) == prefix;
 }
 
-// `"2026-10-14T09:05:03Z"`.
 pub fn time_iso_utc(ms: Long) -> String {
     return time_format_utc(ms, "yyyy-MM-dd") + "T" + time_format_utc(ms, "HH:mm:ss") + "Z";
 }
-
-// --- Duration and Instant: time with units ---
-//
-// A bare `Long` of milliseconds invites mixing it up with seconds. These two types keep the unit in the type: a `Duration` is a
-// length of time, an `Instant` a point on the millisecond clock above, and the operators combine them the only ways that make
-// sense -- `instant - instant` is a `Duration`, `instant + duration` an `Instant`, durations add, subtract, scale by a number and
-// compare (`<`, `<=`, `>`, `>=`, `==`), while `instant + instant` or `duration + 5` are compile errors.
-//
-//     let start = instant_now();
-//     ... work ...
-//     let took = instant_now() - start;                  // Duration
-//     if took > duration_seconds(2L) { print("slow: " + took.format()); }
-//     let deadline = start + duration_minutes(5L);       // Instant
 
 pub struct Duration {
     ms: Long,
@@ -260,7 +223,7 @@ pub fn duration_days(d: Long) -> Duration {
 impl Duration {
     fn add(&self, other: &Duration) -> Duration { return Duration { ms: self.ms + other.ms }; }
     fn sub(&self, other: &Duration) -> Duration { return Duration { ms: self.ms - other.ms }; }
-    // scaled by a plain number: `duration_seconds(2L) * 3L`
+    
     fn mul(&self, k: Long) -> Duration { return Duration { ms: self.ms * k }; }
     fn div(&self, k: Long) -> Duration { return Duration { ms: self.ms / k }; }
     fn eq(&self, other: &Duration) -> Bool { return self.ms == other.ms; }
@@ -269,14 +232,12 @@ impl Duration {
     fn gt(&self, other: &Duration) -> Bool { return self.ms > other.ms; }
     fn ge(&self, other: &Duration) -> Bool { return self.ms >= other.ms; }
 
-    // The length as a bare number, for the rare API that wants one.
     fn milliseconds(&self) -> Long { return self.ms; }
     fn whole_seconds(&self) -> Long { return self.ms / 1000L; }
     fn seconds(&self) -> Double { return (self.ms as Double) / 1000.0; }
     fn minutes(&self) -> Double { return (self.ms as Double) / 60000.0; }
     fn is_negative(&self) -> Bool { return self.ms < 0L; }
 
-    // `"1h 02m 03s"`, see `time_format_duration`.
     fn format(&self) -> String { return time_format_duration(self.ms); }
 }
 
@@ -284,20 +245,18 @@ pub struct Instant {
     ms: Long,
 }
 
-// The current time.
 pub fn instant_now() -> Instant {
     return Instant { ms: __TimeSystem::currentTimeMillis() };
 }
 
-// The instant `ms` milliseconds after 1970-01-01T00:00:00Z.
 pub fn instant_from_ms(ms: Long) -> Instant {
     return Instant { ms: ms };
 }
 
 impl Instant {
-    // `later - earlier` is how long it took
+    
     fn sub(&self, other: &Instant) -> Duration { return Duration { ms: self.ms - other.ms }; }
-    // `start + duration_seconds(30L)`
+    
     fn add(&self, d: &Duration) -> Instant { return Instant { ms: self.ms + d.ms }; }
     fn minus(&self, d: &Duration) -> Instant { return Instant { ms: self.ms - d.ms }; }
     fn eq(&self, other: &Instant) -> Bool { return self.ms == other.ms; }
@@ -306,24 +265,12 @@ impl Instant {
     fn gt(&self, other: &Instant) -> Bool { return self.ms > other.ms; }
     fn ge(&self, other: &Instant) -> Bool { return self.ms >= other.ms; }
 
-    // Milliseconds since the epoch, for the rare API that wants a bare number.
     fn epoch_ms(&self) -> Long { return self.ms; }
-    // How long ago this instant was.
+    
     fn elapsed(&self) -> Duration { return Duration { ms: __TimeSystem::currentTimeMillis() - self.ms }; }
-    // `"2026-10-14T09:05:03Z"`
+    
     fn iso(&self) -> String { return time_iso_utc(self.ms); }
 }
-
-// --- Date: a calendar day without a time of day ---
-//
-// `Date` is a year, month (1-12) and day (1-31) in the same proleptic Gregorian calendar, for things that happen on a day rather than at a moment: birthdays,
-// deadlines, "30 days from now", which weekday a date is.
-//
-//     let due = date_new(2026, 1, 31);
-//     print(due.add_months(1).format());               // 2026-02-28 (a day that does not exist is brought back to the month's last)
-//     print(due.weekday_name());                        // "Saturday"
-//     print(date_today().days_until(&due));             // days left (negative once it has passed)
-//     let d = date_parse("2026-10-14");                 // check d.is_valid() -- text that is not a real date gives an invalid Date (year 0, month 0, day 0)
 
 pub struct Date {
     year: Int,
@@ -348,19 +295,16 @@ pub fn date_new(year: Int, month: Int, day: Int) -> Date {
     return Date { year: year, month: month, day: day };
 }
 
-// The day with this many days since 1970-01-01 (negative before it).
 pub fn date_from_days(days: Long) -> Date {
     let c = time_civil_date(days * 86400000L);
     return Date { year: c.year, month: c.month, day: c.day };
 }
 
-// The day (UTC) containing this time.
 pub fn date_from_ms(ms: Long) -> Date {
     let c = time_civil_date(ms);
     return Date { year: c.year, month: c.month, day: c.day };
 }
 
-// Today in UTC.
 pub fn date_today() -> Date {
     return date_from_ms(time_now_ms());
 }
@@ -374,7 +318,6 @@ fn date_digit(ch: String) -> Int {
     return -1;
 }
 
-// A number from `n` digits of `text` starting at `from`, or -1 when one of them is not a digit.
 fn date_digits(text: String, from: Int, n: Int) -> Int {
     var value = 0;
     var i = 0;
@@ -387,7 +330,6 @@ fn date_digits(text: String, from: Int, n: Int) -> Int {
     return value;
 }
 
-// Reads `yyyy-MM-dd`. Anything else, or a day that does not exist (February 30th), gives an invalid Date (all zeros).
 pub fn date_parse(text: String) -> Date {
     let none = Date { year: 0, month: 0, day: 0 };
     if text.length() != 10 { return none; }
@@ -402,23 +344,20 @@ pub fn date_parse(text: String) -> Date {
 }
 
 impl Date {
-    // True when the month is 1-12 and the day exists in it.
+    
     fn is_valid(&self) -> Bool {
         if self.month < 1 || self.month > 12 { return false; }
         return self.day >= 1 && self.day <= date_days_in_month(self.year, self.month);
     }
 
-    // Days since 1970-01-01.
     fn days(&self) -> Long {
         return time_from_civil(self.year, self.month, self.day) / 86400000L;
     }
 
-    // Midnight UTC at the start of this day.
     fn to_ms(&self) -> Long {
         return time_from_civil(self.year, self.month, self.day);
     }
 
-    // 0 = Sunday ... 6 = Saturday.
     fn weekday(&self) -> Int {
         return time_floor_mod(self.days() + 4L, 7L) as Int;
     }
@@ -449,7 +388,6 @@ impl Date {
         return "December";
     }
 
-    // 1 for January 1st ... 365 or 366.
     fn day_of_year(&self) -> Int {
         return (self.days() - time_from_civil(self.year, 1, 1) / 86400000L) as Int + 1;
     }
@@ -458,7 +396,6 @@ impl Date {
         return date_from_days(self.days() + (n as Long));
     }
 
-    // Moves by whole months (negative goes back). A day that the new month does not have becomes its last day (January 31st plus a month is the last of February).
     fn add_months(&self, n: Int) -> Date {
         let total = (self.year as Long) * 12L + ((self.month - 1) as Long) + (n as Long);
         let y = time_floor_div(total, 12L) as Int;
@@ -473,7 +410,6 @@ impl Date {
         return self.add_months(n * 12);
     }
 
-    // How many days from this date to `other` (negative when `other` is earlier).
     fn days_until(&self, other: &Date) -> Long {
         return other.days() - self.days();
     }
@@ -486,7 +422,6 @@ impl Date {
         return Date { year: self.year, month: self.month, day: date_days_in_month(self.year, self.month) };
     }
 
-    // The ISO week number (1-53, weeks start on Monday and week 1 holds the year's first Thursday). Near New Year it can belong to the neighbouring year: see `iso_year`.
     fn iso_week(&self) -> Int {
         let wd = (self.weekday() + 6) % 7 + 1;
         let week = (self.day_of_year() - wd + 10) / 7;
@@ -495,7 +430,6 @@ impl Date {
         return week;
     }
 
-    // The year the ISO week belongs to.
     fn iso_year(&self) -> Int {
         let wd = (self.weekday() + 6) % 7 + 1;
         let week = (self.day_of_year() - wd + 10) / 7;
@@ -510,13 +444,11 @@ impl Date {
     fn gt(&self, other: &Date) -> Bool { return self.days() > other.days(); }
     fn ge(&self, other: &Date) -> Bool { return self.days() >= other.days(); }
 
-    // `yyyy-MM-dd`.
     fn format(&self) -> String {
         return time_pad(self.year, 4) + "-" + time_pad(self.month, 2) + "-" + time_pad(self.day, 2);
     }
 }
 
-// 52 or 53: how many ISO weeks a year has.
 fn date_iso_weeks(year: Int) -> Int {
     let p = (year + year / 4 - year / 100 + year / 400) % 7;
     let q = (year - 1 + (year - 1) / 4 - (year - 1) / 100 + (year - 1) / 400) % 7;

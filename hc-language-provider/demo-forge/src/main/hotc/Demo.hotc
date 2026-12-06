@@ -1,5 +1,4 @@
-// A mod written only in Hot Chocolate: no Java entry class. `modLoader = "hotchocolate"` in mods.toml makes the Hot Chocolate
-// language provider call these functions.
+
 
 extern class Logger = "org.slf4j.Logger" interface {
     fn info(&self, message: String);

@@ -1,12 +1,5 @@
 module hc.intellij.front;
 
-// --- Go to Symbol, code folding and postfix completion: what they pick out of the syntax tree ---
-//
-// `HCGotoSymbolContributor.kt`, `HCFoldingBuilder.kt` and `HCPostfixTemplateProvider.kt` keep the platform side (the contributor, the fold descriptors, the templates); which
-// declarations are symbols, which regions fold and which expressions a postfix template can wrap are decided here. Names start with `nv_` (one flat namespace, see `PsiTree.hotc`).
-
-// ---- Go to Symbol ----
-
 fn nv_symbol_kind(decl: &TiElem) -> String {
     if ti_is(decl, Et::FN_DECL) {
         let p = ti_parent(decl);
@@ -23,8 +16,6 @@ fn nv_symbol_kind(decl: &TiElem) -> String {
     return "";
 }
 
-// The declarations worth jumping to by name in a file (the top-level ones, and impl methods, enum variants and interface method signatures: one pass per kind), as triples:
-// the declaration's name, the declaration, and its kind.
 pub fn nv_symbols(file: TiElem) -> TiArrayList {
     let out = TiArrayList::new();
     let kinds = [Et::FN_DECL, Et::STRUCT_DECL, Et::ENUM_DECL, Et::INTERFACE_DECL, Et::EXTERN_CLASS_DECL, Et::STATIC_DECL, Et::ENUM_VARIANT, Et::INTERFACE_METHOD_SIG];
@@ -45,8 +36,6 @@ pub fn nv_symbols(file: TiElem) -> TiArrayList {
     }
     return out;
 }
-
-// ---- Folding ----
 
 fn nv_brace_folds_in(el: &TiElem, text: &String, out: &TiArrayList) {
     let kids = ti_kids(el);
@@ -76,8 +65,6 @@ fn nv_brace_folds_in(el: &TiElem, text: &String, out: &TiArrayList) {
     }
 }
 
-// Every node with a brace pair that spans more than one line, as triples: the node, and where its `{` starts and its `}` ends. Whatever has a brace-delimited body folds the
-// same way (blocks, struct literals, enum and impl bodies, ...), so no node kind is listed.
 pub fn nv_brace_folds(root: TiElem, text: String) -> TiArrayList {
     let out = TiArrayList::new();
     nv_brace_folds_in(&root, &text, &out);
@@ -96,7 +83,6 @@ fn nv_collect_comments(el: &TiElem, out: &mut Vec<TiElem>) {
     }
 }
 
-// the comment right after this one, with nothing but whitespace without a blank line between them
 fn nv_next_comment(comment: &TiElem) -> Vec<TiElem> {
     var cur = ti_next(comment);
     while cur.length() > 0 && ti_is_ws(&cur.get(0)) {
@@ -114,8 +100,6 @@ fn nv_next_comment(comment: &TiElem) -> Vec<TiElem> {
     return Vec<TiElem> { data: [], len: 0 };
 }
 
-// Runs of two or more consecutive comment lines (no blank line or other content between), as quadruples: the first comment, where the run starts and ends, and the text to show
-// when it is folded.
 pub fn nv_comment_folds(root: TiElem) -> TiArrayList {
     let out = TiArrayList::new();
     var comments = Vec<TiElem> { data: [], len: 0 };
@@ -144,8 +128,6 @@ pub fn nv_comment_folds(root: TiElem) -> TiArrayList {
     return out;
 }
 
-// ---- Postfix completion ----
-
 fn nv_is_postfix_expr(el: &TiElem) -> Bool {
     return ti_is(el, Et::BINARY_EXPR) || ti_is(el, Et::UNARY_EXPR) || ti_is(el, Et::BORROW_EXPR) || ti_is(el, Et::CAST_EXPR)
         || ti_is(el, Et::INSTANCE_OF_EXPR) || ti_is(el, Et::CALL_EXPR) || ti_is(el, Et::STATIC_CALL_EXPR)
@@ -155,8 +137,6 @@ fn nv_is_postfix_expr(el: &TiElem) -> Bool {
         || ti_is(el, Et::LITERAL_EXPR) || ti_is(el, Et::STRING_INTERP_EXPR) || ti_is(el, Et::CLASS_LIT_EXPR);
 }
 
-// The expressions a postfix template can wrap, innermost first: `context` (the leaf before the typed `.`) and every expression around it. The platform keeps those that end at
-// the right offset, so `a + b.if` offers both `b` and `a + b`.
 pub fn nv_postfix_candidates(context: TiElem) -> TiArrayList {
     let out = TiArrayList::new();
     var cur = Vec<TiElem> { data: [], len: 0 };

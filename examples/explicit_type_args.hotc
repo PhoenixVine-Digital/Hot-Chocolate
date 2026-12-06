@@ -1,4 +1,4 @@
-// Explicit type arguments: `f::<Int>(x)` and `recv.method::<Int>(x)`, for when inference has nothing to go on.
+
 use vec;
 use vecops;
 use tuple;
@@ -23,18 +23,18 @@ fn pair<A, B>(a: A, b: B) -> Tuple2<A, B> {
 
 fn main() {
     let xs = empty_list::<Int>();
-    print(xs.length());                                              // 0
+    print(xs.length());                                              
     var names = empty_list::<String>();
     names.push("fig");
-    print(names.get(0));                                             // fig
+    print(names.get(0));                                             
 
     let p = pair::<Int, String>(1, "one");
-    print("{p.item0} {p.item1}");                                    // 1 one
+    print("{p.item0} {p.item1}");                                    
 
     var s = Stack<Int> { items: vec_of(3) };
     s.items.push(4);
     let doubled = s.map_all::<Int>(|x| x * 2);
-    print("{doubled.get(0)} {doubled.get(1)}");                      // 6 8
+    print("{doubled.get(0)} {doubled.get(1)}");                      
     let labels = s.map_all::<String>(|x| "n{x}");
-    print(labels.get(1));                                            // n4
+    print(labels.get(1));                                            
 }

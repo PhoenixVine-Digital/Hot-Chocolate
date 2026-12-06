@@ -1,4 +1,4 @@
-// `use replay;` -- `TextTimeline` stores only the fields that changed between ticks. Every line should print true.
+
 use vec;
 use rpc;
 use replay;
@@ -12,30 +12,26 @@ fn main() {
     var whole = 0;
     var t = 0;
     while t < 40 {
-        w.x = w.x + 1;                       // one field changes every tick
-        if t % 10 == 0 { w.hp = w.hp - 7; }  // another one now and then
+        w.x = w.x + 1;                       
+        if t % 10 == 0 { w.hp = w.hp - 7; }  
         let tick = tl.record(encode_World(&w));
         whole = whole + encode_World(&w).length();
         t = t + 1;
     }
     print(tl.oldest() == 0 && tl.newest() == 39);
 
-    // any tick comes back exactly: tick 25 had x == 26, and hp had dropped at ticks 0, 10, 20
     let at25 = decode_World(tl.text_at(25));
     print(at25.x == 26 && at25.hp == 100 - 7 * 3 && at25.name == w.name && at25.flag);
     print(decode_World(tl.text_at(0)).x == 1 && decode_World(tl.text_at(39)).x == 40);
     print(tl.text_at(40) == "" && !tl.has(-1));
 
-    // it holds a fraction of what a whole copy per tick would
     print(tl.stored_chars() * 4 < whole);
 
-    // rewind to tick 12 and carry on
     print(tl.rewind(12) && tl.newest() == 12 && decode_World(tl.text_at(12)).x == 13);
     w.x = 99;
     let next = tl.record(encode_World(&w));
     print(next == 13 && decode_World(tl.text_at(13)).x == 99 && decode_World(tl.text_at(11)).x == 12);
 
-    // a bounded timeline keeps the newest ticks, and they still read back right after the oldest ones fell off
     var small = text_timeline_new(5, 2);
     var v = World { hp: 1, x: 0, name: "n", gold: 0, depth: 0, flag: false };
     var q = 0;

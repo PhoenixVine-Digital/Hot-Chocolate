@@ -1,29 +1,4 @@
-// `use rpc;` -- remote procedure calls and replicated state for a game with a server and clients. Most of it is written for you by the compiler:
-//
-//     @rpc fn shoot(target: Int, power: Float) { ... }          // a call is a request; the body runs where the request is received
-//     @replicated struct PlayerState { x: Float, hp: Int }       // gets encode_PlayerState(&s) -> String and decode_PlayerState(text) -> PlayerState
-//
-// The model (server-authoritative):
-//   * the server owns the state. A client does not change it: it asks, with an `@rpc` call (`shoot(3, 2.5f)`), and the server's copy of the body does the change;
-//   * the server publishes state to the clients; a client only draws it. `@replicated` gives a struct a text form, and `Replica::changed(key, text)` says whether
-//     a struct's text is different from the one last sent, so only changes go out.
-// This module does not open sockets: it makes and reads the messages (text lines) and leaves moving them to you (`use net;`'s `NetConn::send` / `NetHub::broadcast`,
-// or anything else), so it works with any transport and in a test with no network at all.
-//
-// What an `@rpc` call does:
-//   * as made (`rpc_set_remote(false)`): runs the body right here, as a plain call. This is single player and the server itself.
-//   * after `rpc_set_remote(true)` (a client): puts a message in the outbox. Send what `rpc_take()` gives each frame to the server, which calls `rpc_dispatch(message)`
-//     for each one it gets: the body of the named `@rpc` function runs there with the arguments the client passed.
-// An `@rpc` function takes only Int, Long, Float, Double, Bool and String parameters; it may return one of those too (see "results" below). `rpc_dispatch` only ever runs functions marked `@rpc`
-// (the compiler names their bodies `<name>__rpc`, and nothing else has such a name), so a message cannot make the server call anything else. A message that does not
-// fit (unknown name, wrong number of arguments, a number that is not one) is ignored and `rpc_dispatch` returns false. Beware: any client can send any `@rpc` call, so
-// check in the body that the caller is allowed (who is it? pass the player's id as the first argument, set by the server from the connection, not by the client).
-// `@server` / `@client` (with `hc --side server|client`) leave a side's code out of the other build; `@rpc @server fn` stays callable in a client build with its body removed.
-// `rpc_to(client)` before a call makes it a message for that client instead (the server calling a client; `rpc_take_for(client)` collects them).
-// `Replica::delta(key, text)` sends only the fields that changed (the receiver rebuilds with `rpc_apply_delta`); what to replicate and to whom stays your code.
-// Not done: `@rpc` functions in
-// a game that is hot reloaded where the module's own state matters: `rpc_dispatch` runs the bodies of the version it is in (checked), but the outbox, answers, request
-// numbers and mode are statics that a reload starts empty unless carried over (`HotCode::keep_static("game", "RPC_OUTBOX")`, `RPC_RESULTS`, `RPC_NEXT_ID`, `RPC_REMOTE`; checked for `RPC_OUTBOX`).
+
 
 extern class RpcBuf = "java.lang.StringBuilder" {
     fn new() -> Self;
@@ -89,32 +64,24 @@ extern class RpcFrame = "java.lang.StackTraceElement" {
     fn getClassName(&self) -> String;
 }
 
-// the messages waiting to be sent, one per line
 static RPC_OUTBOX: RpcBuf = RpcBuf::new();
-// 1 on a client: an `@rpc` call is sent instead of run
+
 static RPC_REMOTE: Int = 0;
-// the client the next `@rpc` call is for (`rpc_to`), -1 for none: a call with a target is always sent, never run here
+
 static RPC_TARGET: Int = 0 - 1;
 
-// ---- the outbox and the mode ----
-
-// On a client (true) an `@rpc` call is put in the outbox; otherwise it runs here.
 pub fn rpc_set_remote(on: Bool) {
     if on { RPC_REMOTE = 1; } else { RPC_REMOTE = 0; }
 }
 
-// True when the next `@rpc` call is to be sent rather than run: this is a client, or `rpc_to` named a client for it.
 pub fn rpc_is_remote() -> Bool {
     return RPC_REMOTE == 1 || RPC_TARGET >= 0;
 }
 
-// The server calls an `@rpc` function ON one client: `rpc_to(7); show_message("hi");` The message waits in the outbox for `rpc_take_for(7)`, and the client's
-// `rpc_dispatch` runs `show_message`'s body. Applies to the next `@rpc` call only. Which number is which client is yours to decide (a `NetHub` connection index, say).
 pub fn rpc_to(client: Int) {
     RPC_TARGET = client;
 }
 
-// Called by the code the compiler writes for an `@rpc` function.
 pub fn rpc_send(message: String) {
     RPC_OUTBOX.append("{RPC_TARGET}");
     RPC_OUTBOX.append(RpcChar::toString(30));
@@ -124,7 +91,6 @@ pub fn rpc_send(message: String) {
     RPC_TARGET = 0 - 1;
 }
 
-// the messages (without their target prefix) waiting for `client` (-1: those not for any one client: what a client sends its server); they are taken out of the outbox, oldest first
 fn rpc_take_target(client: Int) -> Vec<String> {
     let text = RPC_OUTBOX.toString();
     var out = vec_of("");
@@ -149,27 +115,17 @@ fn rpc_take_target(client: Int) -> Vec<String> {
     return out;
 }
 
-// Every message made since the last call that is not for one particular client, oldest first; they are taken out of the outbox.
 pub fn rpc_take() -> Vec<String> {
     return rpc_take_target(0 - 1);
 }
 
-// The messages the server made for `client` with `rpc_to(client)`; send each to that client.
 pub fn rpc_take_for(client: Int) -> Vec<String> {
     return rpc_take_target(client);
 }
 
-// ---- results ----
-// An `@rpc` function may return Int, Long, Float, Double, Bool or String. The call then gives back a request number (an Int), not the value:
-//   let n = get_gold(player);          // a client: sent, answered later.  Local (as made): run at once, answered at once.
-//   if rpc_ready(n) { gold = rpc_result_int(n); }     // or in a `sequence`: wait_until(|| rpc_ready(n));
-// The server's `rpc_dispatch(message)` runs the body and queues the answer (`rpc_dispatch_from(client, message)` queues it for that client: `rpc_take_for(client)`);
-// the client gives the answer to its own `rpc_dispatch`, which files it under the request number. An answer that never comes (a message that did not fit) leaves `rpc_ready` false.
-
-// the answers that have arrived, one per line: "<number> <code 29> <text>"
 static RPC_RESULTS: RpcBuf = RpcBuf::new();
 static RPC_NEXT_ID: Int = 1;
-// who an answer made by `rpc_dispatch` goes to (-1: the untargeted outbox)
+
 static RPC_REPLY_TO: Int = 0 - 1;
 
 fn rpc_take_id() -> Int {
@@ -186,21 +142,18 @@ fn rpc_file_result(id: Int, value: String) {
 ");
 }
 
-// Called by the code the compiler writes: send the request `base` (name and arguments) with a new request number added, and return the number.
 pub fn rpc_send_request(base: String) -> Int {
     let id = rpc_take_id();
     rpc_send(rpc_add(base, "{id}"));
     return id;
 }
 
-// Called by the code the compiler writes for a call that ran here: file the answer, return its number.
 pub fn rpc_local_result(encoded: String) -> Int {
     let id = rpc_take_id();
     rpc_file_result(id, encoded);
     return id;
 }
 
-// what `rpc_find_result` gives when there is no answer yet (a text no answer can be: it starts with code 29)
 fn rpc_none() -> String {
     return RpcChar::toString(29) + "none";
 }
@@ -217,7 +170,6 @@ fn rpc_find_result(id: Int) -> String {
     return rpc_none();
 }
 
-// Has the answer to request `id` arrived?
 pub fn rpc_ready(id: Int) -> Bool {
     return rpc_find_result(id) != rpc_none();
 }
@@ -229,12 +181,9 @@ pub fn rpc_result_double(id: Int) -> Double { return rpc_dec_double(rpc_find_res
 pub fn rpc_result_bool(id: Int) -> Bool { return rpc_dec_bool(rpc_find_result(id)); }
 pub fn rpc_result_string(id: Int) -> String { return rpc_dec_string(rpc_find_result(id)); }
 
-// Forget the answers filed so far (they are kept until you do this).
 pub fn rpc_clear_results() {
     RPC_RESULTS.setLength(0);
 }
-
-// ---- messages: the text of a call or a struct is its parts joined with an unprintable separator (code 31) ----
 
 fn rpc_sep() -> String {
     return RpcChar::toString(31);
@@ -248,7 +197,6 @@ pub fn rpc_add(message: String, part: String) -> String {
     return message + rpc_sep() + part;
 }
 
-// part number `index` (from 0) of a message, "" when there is no such part
 pub fn rpc_field(message: String, index: Int) -> String {
     let parts = message.split(rpc_sep());
     if index < 0 || index >= parts.length { return ""; }
@@ -276,7 +224,6 @@ pub fn rpc_enc_bool(v: Bool) -> String {
     return "false";
 }
 
-// Text may contain anything: a backslash, a line break and the separator are written as \\, \n and \u.
 pub fn rpc_enc_string(v: String) -> String {
     var out = "";
     var i = 0;
@@ -332,9 +279,6 @@ pub fn rpc_dec_bool(v: String) -> Bool {
     return v == "true";
 }
 
-// ---- receiving ----
-
-// Like `rpc_dispatch` but an answer to the call (if the function has a result) is queued for `client`: `rpc_take_for(client)`.
 pub fn rpc_dispatch_from(client: Int, message: String) -> Bool {
     RPC_REPLY_TO = client;
     let ok = rpc_dispatch(message);
@@ -342,11 +286,10 @@ pub fn rpc_dispatch_from(client: Int, message: String) -> Bool {
     return ok;
 }
 
-// Runs the `@rpc` function a message names, with its arguments. True if it ran (false: not a call to an `@rpc` function, wrong number of arguments or a bad number).
 pub fn rpc_dispatch(message: String) -> Bool {
     let parts = message.split(rpc_sep());
     if parts.length == 0 { return false; }
-    // an answer to one of our own requests: "__reply", the request number, the value
+    
     if parts[0] == "__reply" {
         if parts.length != 3 { return false; }
         try {
@@ -356,7 +299,7 @@ pub fn rpc_dispatch(message: String) -> Bool {
         }
         return true;
     }
-    // the class that holds the program's top-level functions is the one this function is in
+    
     let frames = RpcThrowable::new().getStackTrace();
     var cls = null as RpcClass;
     try {
@@ -369,7 +312,7 @@ pub fn rpc_dispatch(message: String) -> Bool {
     var i = 0;
     while i < methods.length {
         let m = methods[i];
-        // a function with a result has the request number as the last part, after the arguments
+        
         let ret = m.getReturnType().getName();
         var extra = 1;
         if ret != "void" { extra = 2; }
@@ -408,10 +351,6 @@ pub fn rpc_dispatch(message: String) -> Bool {
     return false;
 }
 
-// ---- sending only what changed ----
-
-// A delta is the struct's text with every field that did not change replaced by a single code 28 (so a delta is as long as the struct's text, but mostly
-// empty markers). `Replica::delta` makes one; `rpc_apply_delta` puts it on the text the receiver already has.
 fn rpc_same_mark() -> String {
     return RpcChar::toString(28);
 }
@@ -430,7 +369,6 @@ pub fn rpc_make_delta(old_text: String, new_text: String) -> String {
     return out;
 }
 
-// The receiver's text after a delta: `base` is the text it had before (use "" if it had none: the first message of a key is always the whole text).
 pub fn rpc_apply_delta(base: String, delta: String) -> String {
     if base == "" { return delta; }
     let a = base.split(rpc_sep());
@@ -446,8 +384,6 @@ pub fn rpc_apply_delta(base: String, delta: String) -> String {
     return out;
 }
 
-
-// Remembers the text last sent for each key (an entity's name, say) so a struct that did not change is not sent again.
 pub struct Replica {
     keys: Vec<String>,
     texts: Vec<String>,
@@ -458,7 +394,7 @@ pub fn replica_new() -> Replica {
 }
 
 impl Replica {
-    // True if `text` is not what was last given for `key` (and remembers it): send it. False: the receivers already have it.
+    
     fn changed(&mut self, key: String, text: String) -> Bool {
         var i = 0;
         while i < self.keys.length() {
@@ -474,8 +410,6 @@ impl Replica {
         return true;
     }
 
-    // Like `changed`, but gives what to send: "" if nothing changed, the whole text the first time (and after `forget`), otherwise a delta (see `rpc_make_delta`)
-    // with only the fields that differ. The receiver keeps the last whole text per key and applies it: `rpc_apply_delta(last, delta)`, then `decode_S`.
     fn delta(&mut self, key: String, text: String) -> String {
         var i = 0;
         while i < self.keys.length() {
@@ -493,7 +427,6 @@ impl Replica {
         return text;
     }
 
-    // Forget a key (the entity is gone, or a client joined and needs everything again: `forget_all`).
     fn forget(&mut self, key: String) {
         var i = 0;
         while i < self.keys.length() {

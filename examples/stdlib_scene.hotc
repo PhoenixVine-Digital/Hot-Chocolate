@@ -1,5 +1,5 @@
-// `use scene;` -- a scene read from a JSON file: entries with a prefab name and settings, spawned by the program's own code.
-// (`assets/scene_demo.json`; run this from the `examples` directory or give the full path.)
+
+
 use scene;
 
 fn describe(e: &SceneEntity) -> String {
@@ -26,7 +26,7 @@ fn describe(e: &SceneEntity) -> String {
 fn main() {
     match scene_load("assets/scene_demo.json") {
         Ok { value } => {
-            print("scene {value.name} with {value.entities.length()} entries");        // scene arena with 4 entries
+            print("scene {value.name} with {value.entities.length()} entries");        
             var i = 0;
             while i < value.entities.length() {
                 print(describe(&value.entities.get(i)));
@@ -36,16 +36,16 @@ fn main() {
             known.push("orbiter");
             known.push("wall");
             let unknown = scene_unknown_prefabs(&value, &known);
-            print("unknown prefabs: {unknown.length()} {unknown.get(0)}");              // unknown prefabs: 1 wll
+            print("unknown prefabs: {unknown.length()} {unknown.get(0)}");              
         }
         Err { error } => { print(error); }
     }
     match scene_load("assets/nope.json") {
         Ok { value } => { print("unexpected"); }
-        Err { error } => { print("missing file reported"); }                              // missing file reported
+        Err { error } => { print("missing file reported"); }                              
     }
     match scene_parse("\{ \"entities\": [ \{ \"x\": 1 \} ] \}") {
         Ok { value } => { print("unexpected"); }
-        Err { error } => { print(error); }                                                // scene entry 0 has no "prefab"
+        Err { error } => { print(error); }                                                
     }
 }

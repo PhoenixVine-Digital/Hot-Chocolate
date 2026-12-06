@@ -1,16 +1,4 @@
-// Building a long string piece by piece -- `use builder;`. See stdlib/README.md. No dependencies.
-//
-//     var sb = StringBuilder::new();
-//     var i = 0;
-//     while i < 1000 {
-//         sb.append("line ");
-//         sb.append_int(i);
-//         sb.append_line("");                  // adds a line break
-//         i = i + 1;
-//     }
-//     let text = sb.to_string();
-//
-// Joining with `+` in a loop copies the whole string every time (1000 pieces cost a million letter copies); a `StringBuilder` adds to the end in place.
+
 
 extern class __SbJava = "java.lang.StringBuilder" {
     fn new() -> Self;
@@ -42,18 +30,15 @@ impl StringBuilder {
         self.sb.append("{x}");
     }
 
-    // The text and then a line break.
     fn append_line(&mut self, text: String) {
         self.sb.append(text);
         self.sb.append("\n");
     }
 
-    // Puts `text` at position `at` (0 is the start).
     fn insert(&mut self, at: Int, text: String) {
         self.sb.insert(at, text);
     }
 
-    // How many letters so far.
     fn length(&self) -> Int {
         return self.sb.length();
     }
@@ -62,12 +47,10 @@ impl StringBuilder {
         return self.sb.length() == 0;
     }
 
-    // Starts again from nothing.
     fn clear(&mut self) {
         self.sb.setLength(0);
     }
 
-    // Cuts the text back to `n` letters.
     fn truncate(&mut self, n: Int) {
         if n < self.sb.length() { self.sb.setLength(n); }
     }

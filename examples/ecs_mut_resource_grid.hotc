@@ -1,5 +1,5 @@
-// A system can take a resource `&mut` and change it: here a collision grid that every entity inserts itself into, after which a second system
-// asks the grid who is nearby. (Systems that share a mutable resource run one after another, never in parallel.)
+
+
 use ecs;
 use vec;
 use collision;
@@ -30,6 +30,6 @@ fn main() {
     world.spawn(Pos { x: 0.4f, z: 0.0f, id: 1 });
     world.spawn(Pos { x: 9.0f, z: 0.0f, id: 2 });
     world.set_resource(Colliders { grid: Grid::new(-20.0f, -20.0f, 2.0f, 20, 20) });
-    world.run_all();                                    // entity 0 shares a cell with 2 (itself and 1), 1 with 2, 2 with 1 (itself)
+    world.run_all();                                    
     world.shutdown();
 }

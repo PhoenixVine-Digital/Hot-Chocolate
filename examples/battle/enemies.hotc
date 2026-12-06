@@ -25,8 +25,6 @@ impl Enemy for Slime {
     fn attackPower(&self) -> Int { return 2; }
 }
 
-// `sealed` lets `match` dispatch by concrete type (instanceof chain), exhaustiveness-checked
-// against every implementer declared anywhere in this compiled directory -- see player.hotc/main.hotc.
 fn taunt(e: &dyn Enemy) -> String {
     match e {
         Goblin { } => { return "the goblin snickers."; }

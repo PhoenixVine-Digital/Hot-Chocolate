@@ -1,8 +1,5 @@
-// Bounded compile-time evaluation -- the now-removed IDEAS.md's "Bounded compile-time evaluation
-// (`const fn`)" entry. `const fn`s are evaluated by the COMPILER itself; a `const NAME: Type =
-// expr;` is replaced by its own literal value everywhere it's referenced -- by the time this
-// program actually runs, LEVEL_COUNT/CLAMPED/GREETING are indistinguishable from having
-// hand-written "5"/"10"/"hi, world" directly. No runtime cost, no static field, no <clinit>.
+
+
 const fn clamp_i(x: Int, lo: Int, hi: Int) -> Int {
     if x < lo {
         return lo;
@@ -18,18 +15,15 @@ const fn double_it(x: Int) -> Int {
 }
 
 const fn compute_level_count(raw: Int) -> Int {
-    // A real const fn calling ANOTHER const fn -- recursion through the call graph, not just a
-    // single flat expression.
+
     return double_it(raw) + 1;
 }
 
-const LEVEL_COUNT: Int = compute_level_count(2);   // double_it(2) + 1 = 5
-const CLAMPED: Int = clamp_i(999, 0, 10);              // 10
-const GREETING: String = "hi, " + "world";           // const fns/inits can use string ops too
-// A LATER const referencing an EARLIER one directly in its own init -- resolved entirely at
-// compile time too (`Driver.hotc`'s own `fold_consts` folds LEVEL_COUNT's literal in before this
-// one is ever evaluated).
-const DOUBLE_LEVEL_COUNT: Int = LEVEL_COUNT * 2;     // 10
+const LEVEL_COUNT: Int = compute_level_count(2);   
+const CLAMPED: Int = clamp_i(999, 0, 10);              
+const GREETING: String = "hi, " + "world";           
+
+const DOUBLE_LEVEL_COUNT: Int = LEVEL_COUNT * 2;     
 
 fn main() {
     print(LEVEL_COUNT);

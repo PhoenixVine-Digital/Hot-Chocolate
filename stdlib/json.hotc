@@ -1,17 +1,4 @@
-// JSON -- `use json;`. See stdlib/README.md. Depends on `vec`, `option` and `result`.
-//
-// A document is a `Json` value: parse text with `json_parse`, read it with `json_get` / `json_at` and the `json_as_*` readers, build
-// one with the `json_*` constructors, and write it back with `json_to_string` / `json_pretty`.
-//
-//     match json_parse("{\"name\": \"Ada\", \"tags\": [1, 2, 3]}") {
-//         Ok { value } => {
-//             let name = json_as_string(&json_get_or_null(&value, "name"), "?");     // Ada
-//         }
-//         Err { error } => { print(error); }
-//     }
-//
-// Numbers are `Double`s (`json_as_int` truncates). Object keys keep their order and a repeated key keeps its last value.
-// Everything is plain Hot Chocolate, so it behaves the same on every JVM.
+
 
 pub enum Json {
     JsonNull {},
@@ -37,8 +24,6 @@ extern class __JsonMath = "java.lang.Math" {
 extern class __JsonException = "java.lang.Exception" {
     fn getMessage(&self) -> String;
 }
-
-// --- constructors ---
 
 pub fn json_null() -> Json {
     return JsonNull {};
@@ -68,7 +53,6 @@ pub fn json_object() -> Json {
     return JsonObject { keys: Vec<String> { data: [], len: 0 }, values: Vec<Json> { data: [], len: 0 } };
 }
 
-// Appends `v` to the array `arr` (ignored when `arr` is not an array).
 pub fn json_push(arr: &Json, v: Json) {
     match arr {
         JsonArray { items } => { items.push(v); }
@@ -76,7 +60,6 @@ pub fn json_push(arr: &Json, v: Json) {
     }
 }
 
-// Sets `key` on the object `obj`, replacing an existing value (ignored when `obj` is not an object).
 pub fn json_set(obj: &Json, key: String, v: Json) {
     match obj {
         JsonObject { keys, values } => {
@@ -95,9 +78,6 @@ pub fn json_set(obj: &Json, key: String, v: Json) {
     }
 }
 
-// --- reading ---
-
-// The value of `key` in an object, or `None` (also `None` when `j` is not an object).
 pub fn json_get(j: &Json, key: String) -> Option<Json> {
     match j {
         JsonObject { keys, values } => {
@@ -112,7 +92,6 @@ pub fn json_get(j: &Json, key: String) -> Option<Json> {
     }
 }
 
-// Like `json_get`, but a missing key gives `null`, so lookups chain: `json_get_or_null(&json_get_or_null(&doc, "a"), "b")`.
 pub fn json_get_or_null(j: &Json, key: String) -> Json {
     match json_get(j, key) {
         Some { value } => { return value; }
@@ -120,7 +99,6 @@ pub fn json_get_or_null(j: &Json, key: String) -> Json {
     }
 }
 
-// The element at `index` of an array, or `None`.
 pub fn json_at(j: &Json, index: Int) -> Option<Json> {
     match j {
         JsonArray { items } => {
@@ -131,7 +109,6 @@ pub fn json_at(j: &Json, index: Int) -> Option<Json> {
     }
 }
 
-// Number of elements of an array, entries of an object, or characters of a string; 0 for anything else.
 pub fn json_len(j: &Json) -> Int {
     match j {
         JsonArray { items } => { return items.length(); }
@@ -141,7 +118,6 @@ pub fn json_len(j: &Json) -> Int {
     }
 }
 
-// The keys of an object, in document order (empty for anything else).
 pub fn json_keys(j: &Json) -> Vec<String> {
     match j {
         JsonObject { keys, values } => {
@@ -157,7 +133,6 @@ pub fn json_keys(j: &Json) -> Vec<String> {
     }
 }
 
-// True when the object `j` has `key` (false for anything that is not an object).
 pub fn json_has(j: &Json, key: String) -> Bool {
     match json_get(j, key) {
         Some { value } => { return true; }
@@ -165,7 +140,6 @@ pub fn json_has(j: &Json, key: String) -> Bool {
     }
 }
 
-// Removes `key` from the object `obj` (nothing happens when it is absent or `obj` is not an object). The other entries keep their order.
 pub fn json_remove(obj: &Json, key: String) {
     match obj {
         JsonObject { keys, values } => {
@@ -192,7 +166,6 @@ pub fn json_remove(obj: &Json, key: String) {
     }
 }
 
-// One step of `json_path`: the array element at a whole-number `part`, or the object member named `part`; `null` when absent.
 fn json_path_step(j: &Json, part: String) -> Json {
     var is_index = part.length() > 0;
     var k = 0;
@@ -210,8 +183,6 @@ fn json_path_step(j: &Json, part: String) -> Json {
     return json_get_or_null(j, part);
 }
 
-// Follows a dotted path through objects and arrays: `json_path(&doc, "servers.0.host")`. A part that is a whole number indexes an array,
-// anything else is an object key. A missing step gives `null`.
 pub fn json_path(j: &Json, path: String) -> Json {
     let dot = path.indexOf(".");
     if dot < 0 { return json_path_step(j, path); }
@@ -219,7 +190,6 @@ pub fn json_path(j: &Json, path: String) -> Json {
     return json_path(&next, path.substring(dot + 1, path.length()));
 }
 
-// Copies every entry of the object `from` into the object `into` (a key already in `into` takes `from` value).
 pub fn json_merge(into: &Json, from: &Json) {
     match from {
         JsonObject { keys, values } => {
@@ -240,7 +210,6 @@ pub fn json_is_null(j: &Json) -> Bool {
     }
 }
 
-// The string, or `default_value` when `j` is not a string.
 pub fn json_as_string(j: &Json, default_value: String) -> String {
     match j {
         JsonString { value } => { return value; }
@@ -255,7 +224,6 @@ pub fn json_as_double(j: &Json, default_value: Double) -> Double {
     }
 }
 
-// The number truncated toward zero, or `default_value` when `j` is not a number.
 pub fn json_as_int(j: &Json, default_value: Int) -> Int {
     match j {
         JsonNumber { value } => { return value as Int; }
@@ -270,8 +238,6 @@ pub fn json_as_bool(j: &Json, default_value: Bool) -> Bool {
     }
 }
 
-// --- writing ---
-
 fn json_hex4(n: Int) -> String {
     let digits = "0123456789abcdef";
     var out = "";
@@ -284,7 +250,6 @@ fn json_hex4(n: Int) -> String {
     return out;
 }
 
-// `s` as a quoted JSON string with the required escapes.
 pub fn json_quote(s: String) -> String {
     var out = "\"";
     var i = 0;
@@ -321,7 +286,6 @@ fn json_number_text(d: Double) -> String {
     return "{d}";
 }
 
-// Compact JSON text.
 pub fn json_to_string(j: &Json) -> String {
     match j {
         JsonNull {} => { return "null"; }
@@ -400,12 +364,10 @@ fn json_pretty_at(j: &Json, indent: Int, level: Int) -> String {
     }
 }
 
-// Indented JSON text, `indent` spaces per level (`json_pretty(&doc, 2)`).
 pub fn json_pretty(j: &Json, indent: Int) -> String {
     return json_pretty_at(j, indent, 0);
 }
 
-// JSON text on one line with spaces inside: `{ "a": 1, "b": [1, 2] }`.
 pub fn json_spaced(j: &Json) -> String {
     match j {
         JsonArray { items } => {
@@ -470,15 +432,10 @@ fn json_compact_at(j: &Json, indent: Int, level: Int, width: Int) -> String {
     }
 }
 
-// Indented JSON text in which every list and object that fits on a line of `width` characters (counting the indent) is kept on one line, so that a table of short entries stays
-// a table: `json_pretty_compact(&doc, 2, 110)`.
 pub fn json_pretty_compact(j: &Json, indent: Int, width: Int) -> String {
     return json_compact_at(j, indent, 0, width);
 }
 
-// ---- changing lists and objects in place ----
-
-// Replaces item `i` of a list (nothing happens for a number outside the list or a value that is not a list).
 pub fn json_set_at(arr: &Json, i: Int, v: Json) {
     match arr {
         JsonArray { items } => { if i >= 0 && i < items.length() { items.set(i, v); } }
@@ -486,7 +443,6 @@ pub fn json_set_at(arr: &Json, i: Int, v: Json) {
     }
 }
 
-// Puts a value into a list so that it becomes item `i` (the end for a number past it).
 pub fn json_insert_at(arr: &Json, i: Int, v: Json) {
     match arr {
         JsonArray { items } => {
@@ -506,7 +462,6 @@ pub fn json_remove_at(arr: &Json, i: Int) {
     }
 }
 
-// Moves item `i` of a list `delta` places (-1 up, 1 down); false when it would leave the list.
 pub fn json_move_item(arr: &Json, i: Int, delta: Int) -> Bool {
     match arr {
         JsonArray { items } => {
@@ -519,7 +474,6 @@ pub fn json_move_item(arr: &Json, i: Int, delta: Int) -> Bool {
     }
 }
 
-// The same for a key of an object: it trades places with its neighbour.
 pub fn json_move_key(obj: &Json, key: String, delta: Int) -> Bool {
     match obj {
         JsonObject { keys, values } => {
@@ -539,7 +493,6 @@ pub fn json_move_key(obj: &Json, key: String, delta: Int) -> Bool {
     }
 }
 
-// Gives a key of an object another name, in the same place. False when there is no such key or the new name is already taken.
 pub fn json_rename_key(obj: &Json, old: String, new_name: String) -> Bool {
     match obj {
         JsonObject { keys, values } => {
@@ -558,15 +511,12 @@ pub fn json_rename_key(obj: &Json, old: String, new_name: String) -> Bool {
     }
 }
 
-// A copy that shares nothing with the original.
 pub fn json_copy(j: &Json) -> Json {
     match json_parse(json_to_string(j)) {
         Ok { value } => { return value; }
         Err { error } => { return JsonNull {}; }
     }
 }
-
-// --- parsing ---
 
 pub struct JsonParser {
     src: String,
@@ -656,7 +606,6 @@ impl JsonParser {
         return JsonNumber { value: __JsonDouble::parseDouble(self.src.substring(start, self.pos)) };
     }
 
-    // At the opening quote; leaves the position after the closing quote.
     fn parse_string(&mut self) -> String {
         self.pos = self.pos + 1;
         var out = "";
@@ -781,7 +730,6 @@ impl JsonParser {
     }
 }
 
-// Parses `text` as one JSON document. `Err` carries a message with the position of the first problem.
 pub fn json_parse(text: String) -> Result<Json, String> {
     var parser = JsonParser { src: text, pos: 0, error: "" };
     let value = parser.parse_value();

@@ -1,20 +1,4 @@
-// Statistics -- `use stats;`. See stdlib/README.md. Depends on `vec`.
-//
-//     var times = vec_of(12.5f);
-//     times.push(9.0f);
-//     times.push(14.0f);
-//     print(stats_mean(&times));                  // 11.833...
-//     print(stats_median(&times));                // 12.5
-//     print(stats_stddev(&times));                // spread around the mean
-//     print(stats_percentile(&times, 90.0f));     // 90% of the numbers are at or below this (between neighbours it is worked out in proportion)
-//
-//     var run = Running::new();                   // numbers that arrive one at a time and are not kept
-//     run.add(3.0f);
-//     run.add(5.0f);
-//     print(run.mean());                          // 4.0
-//
-// All of these work on a `Vec<Float>`. A list with nothing in it gives 0.0 (and a `Running` with nothing added too), so there is no need to check first.
-// `stats_variance` and `stats_stddev` treat the numbers as the whole group; the `_sample` forms divide by one less, for when they are a sample of a bigger group.
+
 
 extern class __StatsMath = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
@@ -57,7 +41,6 @@ pub fn stats_max(v: &Vec<Float>) -> Float {
     return best;
 }
 
-// Sum of squared distances from the mean.
 fn stats_spread(v: &Vec<Float>) -> Float {
     let m = stats_mean(v);
     var total = 0.0f;
@@ -88,7 +71,6 @@ pub fn stats_stddev_sample(v: &Vec<Float>) -> Float {
     return __StatsMath::sqrt(stats_variance_sample(v) as Double) as Float;
 }
 
-// A new list with the same numbers, smallest first (the one you give is not changed).
 pub fn stats_sorted(v: &Vec<Float>) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
     var i = 0;
@@ -96,7 +78,7 @@ pub fn stats_sorted(v: &Vec<Float>) -> Vec<Float> {
         out.push(v.get(i));
         i = i + 1;
     }
-    // heap sort in place on `out`
+    
     let n = out.length();
     var start = n / 2 - 1;
     while start >= 0 {
@@ -128,7 +110,6 @@ fn stats_sift(v: &mut Vec<Float>, from: Int, size: Int) {
     }
 }
 
-// The number a fraction `p` percent of the way up the sorted list (0 is the smallest, 100 the biggest, 50 the median); between two neighbours it is worked out in proportion.
 pub fn stats_percentile(v: &Vec<Float>, p: Float) -> Float {
     if v.length() == 0 { return 0.0f; }
     let s = stats_sorted(v);
@@ -147,7 +128,6 @@ pub fn stats_median(v: &Vec<Float>) -> Float {
     return stats_percentile(v, 50.0f);
 }
 
-// How alike two lists move together, from -1 (opposite) through 0 (not related) to 1 (in step). Uses as many pairs as the shorter list has; 0.0 when one list never varies.
 pub fn stats_correlation(a: &Vec<Float>, b: &Vec<Float>) -> Float {
     var n = a.length();
     if b.length() < n { n = b.length(); }
@@ -179,14 +159,13 @@ pub fn stats_correlation(a: &Vec<Float>, b: &Vec<Float>) -> Float {
     return cov / denom;
 }
 
-// The straight line that fits pairs of numbers best: `y = slope * x + intercept`.
 pub struct LineFit {
     slope: Float,
     intercept: Float,
 }
 
 impl LineFit {
-    // The y this line gives for an x.
+    
     fn at(&self, x: Float) -> Float {
         return self.slope * x + self.intercept;
     }
@@ -219,7 +198,6 @@ pub fn stats_line_fit(xs: &Vec<Float>, ys: &Vec<Float>) -> LineFit {
     return LineFit { slope: slope, intercept: my - slope * mx };
 }
 
-// Counts how many numbers fall in each of `buckets` equal slices from `lo` up to `hi`. Numbers outside are not counted; `hi` itself goes in the last slice.
 pub fn stats_histogram(v: &Vec<Float>, lo: Float, hi: Float, buckets: Int) -> Vec<Int> {
     var counts = Vec<Int> { data: [], len: 0 };
     var b = 0;
@@ -242,7 +220,6 @@ pub fn stats_histogram(v: &Vec<Float>, lo: Float, hi: Float, buckets: Int) -> Ve
     return counts;
 }
 
-// Numbers that arrive one at a time (frame times, scores) without keeping them: the count, mean, spread, smallest and biggest so far.
 pub struct Running {
     n: Int,
     avg: Float,

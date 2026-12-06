@@ -1,16 +1,5 @@
 module hc.intellij.front;
 
-// --- The editor's syntax tree, as the Hot Chocolate code in this folder reads it ---
-//
-// The IntelliJ classes it touches (`PsiElement`, `PsiFile`, the plugin's token and element types), the tree-walking helpers the Kotlin side shares (`HCReferences.kt`), and a few
-// small lookups on top of them. `TypeInference.hotc` and `References.hotc` use these.
-//
-// Every name here starts with `ti_`/`Ti` (or is `Tt`/`Et`): the front end is compiled as one program with the compiler's own sources, in one flat namespace. An element that may be
-// missing is a `Vec<TiElem>` of zero or one elements (this was written when the language narrowed a nullable value only inside a bare `if x != null` block; it now also narrows after a
-// guard clause (`return`, `continue`, ...), in `&&`/`||` and in `while x != null`, so plain nullable values would do, and this could be rewritten that way (it works as it is)).
-
-// ---- the IntelliJ side: just what this file reads ----
-
 extern class TiObj = "java.lang.Object" {}
 extern class TiType = "com.intellij.psi.tree.IElementType" {}
 extern class TiNode = "com.intellij.lang.ASTNode" interface {
@@ -42,7 +31,7 @@ extern class TiMap = "java.util.HashMap" {
     fn new() -> Self;
     fn put(&self, key: TiObj, value: TiObj) -> TiObj;
 }
-// the tree-walking helpers the other Kotlin files share (HCReferences.kt)
+
 extern class TiRefs = "hc.intellij.HCReferencesKt" {
     static fn directChildren(element: TiElem) -> TiList;
     static fn declaredName(decl: TiElem) -> TiElem?;
@@ -146,8 +135,6 @@ extern class Et = "hc.intellij.HCElementTypes" {
     static INTERFACE_METHOD_SIG: TiType;
 }
 
-// ---- tree-walking helpers ----
-
 fn ti_list_elems(list: &TiList) -> Vec<TiElem> {
     var out = Vec<TiElem> { data: [], len: 0 };
     var i = 0;
@@ -172,7 +159,6 @@ fn ti_files(file: &TiFile) -> Vec<TiElem> {
     return out;
 }
 
-// `v` holds the element, or is empty
 fn ti_opt(e: TiElem?) -> Vec<TiElem> {
     var out = Vec<TiElem> { data: [], len: 0 };
     if e != null { out.push(e); }
@@ -193,14 +179,12 @@ fn ti_is(el: &TiElem, type: TiType) -> Bool {
 
 fn ti_is_ws(el: &TiElem) -> Bool { return ti_is(el, TiTokenKind::WHITE_SPACE); }
 
-// the text of a declaration's name, "" when it has none
 fn ti_name(decl: &TiElem) -> String {
     let n = ti_name_el(decl);
     if n.length() > 0 { return n.get(0).getText(); }
     return "";
 }
 
-// the first direct child of the given type
 fn ti_first_of(el: &TiElem, type: TiType) -> Vec<TiElem> {
     var out = Vec<TiElem> { data: [], len: 0 };
     let kids = ti_kids(el);
@@ -214,7 +198,6 @@ fn ti_first_of(el: &TiElem, type: TiType) -> Vec<TiElem> {
 
 fn ti_has_child(el: &TiElem, type: TiType) -> Bool { return ti_first_of(el, type).length() > 0; }
 
-// the text of the first IDENT child, "" when there is none
 fn ti_ident_text(el: &TiElem) -> String {
     let ident = ti_first_of(el, Tt::IDENT);
     if ident.length() > 0 { return ident.get(0).getText(); }
@@ -230,14 +213,12 @@ fn ti_str_in(items: &Vec<String>, s: String) -> Bool {
     return false;
 }
 
-// the struct an `impl` block is for, "" when it has none
 fn ti_impl_target(impl_decl: &TiElem) -> String {
     let t = TiRefs::implTargetStructName(impl_decl);
     if t != null { return t; }
     return "";
 }
 
-// append a string to a Java list
 fn ti_add_str(out: &TiArrayList, s: String) {
     let added = out.add(s as TiObj);
 }

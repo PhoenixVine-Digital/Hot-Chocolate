@@ -1,30 +1,4 @@
-// Math -- game math for 2D/3D (voxel-scale, not a general linear-algebra library). Opt-in via
-// `use math;` (see ARCHITECTURE.md's own "Standard library modules" section). No dependency on
-// any other stdlib topic.
-//
-// Two halves:
-// - `Math` -- a real, (mostly) 1:1 `extern class` wrapper over `java.lang.Math`'s own scalar
-//   functions, so the full JDK API is one `use math;` away, seamlessly, without reaching for a
-//   raw `extern class` binding by hand every time. See its own header below for the one real
-//   scope cut this makes (same-arity overloads).
-// - `Vec2`/`Vec3`/`Vec4`/`Mat4`/`Quaternion` -- real structs with real, monomorphized methods.
-//   Nothing here binds to an existing JDK class, because there isn't one: `java.lang.Math` has
-//   no notion of a vector or a matrix at all, so this is exactly the kind of small, portable,
-//   self-contained library this language is actually good at writing directly, rather than
-//   pulling in a third-party dependency (JOML, etc.) for it.
-//
-// **Real, disclosed scope cut**: `java.lang.Math`'s own `abs`/`min`/`max`/`round` are each
-// overloaded for `int`/`long`/`float`/`double` in real Java -- but this compiler's own extern
-// method registry keys a method by `"Alias#name#arity"`, NOT by parameter type (see `Checker
-// .hotc`'s own `register_extern` header), so declaring all four overloads of `abs` under ONE
-// `extern class Math` here would silently collide (only the last one declared would ever
-// resolve). `Math::abs`/`::min`/`::max`/`::round` below bind the `Double` overload specifically
-// (the one game/physics code actually wants almost always); `abs_int`/`min_int`/`max_int`/
-// `abs_float`/`min_float`/`max_float`/`abs_long`/`min_long`/`max_long` are ordinary, hand-written
-// HC functions instead (trivial to write directly, and sidestep the collision entirely -- no
-// `java.lang.Math` call needed for an `Int`/`Float`/`Long` comparison or negation) -- covering
-// every ONE of `abs`/`min`/`max`'s own four real Java overloads under some name, not just the
-// `Double` one `Math::` itself can bind.
+
 
 extern class Math = "java.lang.Math" {
     static PI: Double;
@@ -59,12 +33,6 @@ extern class Math = "java.lang.Math" {
     static fn random() -> Double;
 }
 
-// See this file's own header -- the `Int`/`Float`/`Long` siblings of `Math::abs`/`::min`/
-// `::max`, kept as ordinary HC functions rather than colliding `extern` overloads. `Float` in
-// particular matters here beyond just "completeness": `Vec2`/`Vec3`/`Vec4`/`Mat4`/`Quaternion`
-// below are all `Float`-based, so without these, clamping/comparing THEIR own components would
-// otherwise need a round-trip cast out to `Double` and back through `Math::abs`/`::min`/`::max`
-// just to negate or compare two numbers already in hand.
 pub fn abs_int(x: Int) -> Int { if x < 0 { return -x; } return x; }
 pub fn min_int(a: Int, b: Int) -> Int { if a < b { return a; } return b; }
 pub fn max_int(a: Int, b: Int) -> Int { if a > b { return a; } return b; }
@@ -75,26 +43,11 @@ pub fn abs_long(x: Long) -> Long { if x < (0 as Long) { return -x; } return x; }
 pub fn min_long(a: Long, b: Long) -> Long { if a < b { return a; } return b; }
 pub fn max_long(a: Long, b: Long) -> Long { if a > b { return a; } return b; }
 
-// `clamp(x, lo, hi)` -- restricts `x` to `[lo, hi]`. Real, previously-missing gap: hand-written
-// from scratch, identically, in several real examples this session (game-value bounds checks are
-// exactly the kind of thing `Int<0..=100>`-style ranged types, `@must_use`, and typestate are all
-// aimed at). Same `Int`/`Float`/`Long`/`Double` split every other fn in this file already has --
-// `Double` bound directly to `Math::min`/`::max` (already `Double`-typed above), the rest ordinary
-// HC composition over their own already-declared `min_*`/`max_*` siblings.
 pub fn clamp_int(x: Int, lo: Int, hi: Int) -> Int { return max_int(lo, min_int(x, hi)); }
 pub fn clamp_float(x: Float, lo: Float, hi: Float) -> Float { return max_float(lo, min_float(x, hi)); }
 pub fn clamp_long(x: Long, lo: Long, hi: Long) -> Long { return max_long(lo, min_long(x, hi)); }
 pub fn clamp(x: Double, lo: Double, hi: Double) -> Double { return Math::max(lo, Math::min(x, hi)); }
 
-// `Float` wrappers for `Math::sqrt`/`::sin`/`::cos`/`::tan`/`::acos` -- unlike `abs`/`min`/`max`
-// right above, there's no way to compute a square root or a trig function directly in HC (no
-// native intrinsic exists), so these still round-trip through `Double` internally -- but they do
-// it ONCE, here, instead of every `Vec2`/`Vec3`/`Vec4`/`Mat4`/`Quaternion` method below spelling
-// out `Math::sqrt(x as Double) as Float` for itself. Real, external gap report: a reviewer flagged
-// this exact repetition reading `Vec3::length`, suggesting a "future" HotC-native `sqrt`/`sin`/
-// `cos` intrinsic -- unnecessary here, since this file already established the fix (ordinary HC
-// wrapper functions) for `abs`/`min`/`max`'s identical extern-overload limitation; this just
-// extends the SAME convention to the functions that actually needed the `Double` round-trip.
 pub fn sqrt_float(x: Float) -> Float { return Math::sqrt(x as Double) as Float; }
 pub fn sin_float(x: Float) -> Float { return Math::sin(x as Double) as Float; }
 pub fn cos_float(x: Float) -> Float { return Math::cos(x as Double) as Float; }
@@ -113,9 +66,7 @@ impl Vec2 {
     fn dot(&self, o: &Vec2) -> Float { return self.x * o.x + self.y * o.y; }
     fn length_sq(&self) -> Float { return self.x * self.x + self.y * self.y; }
     fn length(&self) -> Float { return sqrt_float(self.length_sq()); }
-    // A zero-length vector normalizes to itself -- there's no "correct" direction to pick for a
-    // true zero vector, and returning it unchanged (rather than dividing by zero into NaN) is
-    // the same disclosed, deliberate choice `Vec3`/`Vec4`'s own `normalize` make below.
+
     fn normalize(&self) -> Vec2 {
         let len = self.length();
         if len == 0.0f { return Vec2 { x: self.x, y: self.y }; }
@@ -125,14 +76,13 @@ impl Vec2 {
         return Vec2 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t };
     }
 
-    // --- more (see examples/stdlib_math.hotc) ---
     fn neg(&self) -> Vec2 { return Vec2 { x: -self.x, y: -self.y }; }
     fn distance(&self, o: &Vec2) -> Float { return self.sub(o).length(); }
-    // The same length turned a quarter turn anticlockwise (x right, y up): (1, 0) becomes (0, 1).
+    
     fn perp(&self) -> Vec2 { return Vec2 { x: -self.y, y: self.x }; }
-    // The flat "cross product": positive when `o` is anticlockwise of `self`, negative when clockwise, 0 when they line up.
+    
     fn cross(&self, o: &Vec2) -> Float { return self.x * o.y - self.y * o.x; }
-    // The direction in radians, from -pi to pi (0 along +x, pi/2 along +y).
+    
     fn angle(&self) -> Float { return Math::atan2(self.y as Double, self.x as Double) as Float; }
     static fn from_angle(rad: Float) -> Vec2 { return Vec2 { x: cos_float(rad), y: sin_float(rad) }; }
     fn rotate(&self, rad: Float) -> Vec2 {
@@ -140,15 +90,15 @@ impl Vec2 {
         let s = sin_float(rad);
         return Vec2 { x: self.x * c - self.y * s, y: self.x * s + self.y * c };
     }
-    // Bounces off a surface whose normal is `n` (n of length 1).
+    
     fn reflect(&self, n: &Vec2) -> Vec2 { return self.sub(&n.scale(2.0f * self.dot(n))); }
-    // The part of `self` that lies along `onto` (a zero `onto` gives zero).
+    
     fn project(&self, onto: &Vec2) -> Vec2 {
         let d = onto.length_sq();
         if d == 0.0f { return Vec2 { x: 0.0f, y: 0.0f }; }
         return onto.scale(self.dot(onto) / d);
     }
-    // Shortens it to `max` if it is longer (a shorter one is left alone).
+    
     fn clamp_length(&self, max: Float) -> Vec2 {
         let len = self.length();
         if len <= max || len == 0.0f { return Vec2 { x: self.x, y: self.y }; }
@@ -188,7 +138,6 @@ impl Vec3 {
         return Vec3 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t, z: self.z + (o.z - self.z) * t };
     }
 
-    // --- more (see examples/stdlib_math.hotc) ---
     fn neg(&self) -> Vec3 { return Vec3 { x: -self.x, y: -self.y, z: -self.z }; }
     fn distance(&self, o: &Vec3) -> Float { return self.sub(o).length(); }
     fn reflect(&self, n: &Vec3) -> Vec3 { return self.sub(&n.scale(2.0f * self.dot(n))); }
@@ -202,7 +151,7 @@ impl Vec3 {
         if len <= max || len == 0.0f { return Vec3 { x: self.x, y: self.y, z: self.z }; }
         return self.scale(max / len);
     }
-    // The angle between two directions in radians (0 to pi); 0 if either has no length.
+    
     fn angle_to(&self, o: &Vec3) -> Float {
         let d = self.length() * o.length();
         if d == 0.0f { return 0.0f; }
@@ -240,13 +189,6 @@ impl Vec4 {
     }
 }
 
-// Row-major, 16 real named fields (`m<row><col>`) rather than a backing array -- a fixed,
-// mechanical field-per-cell layout matches every OTHER struct in this compiler (plain `GETFIELD`
-// per access, no bounds check, no indirection), and avoids depending on fixed-size-array-as-
-// struct-field support this file has no other reason to exercise. Column-vector convention
-// throughout (`v' = M * v`, same as OpenGL/GLM) -- `transform_vec3`/`transform_vec4` and every
-// `static fn` constructor below (`translation`/`scaling`/`rotation_*`/`perspective`/`look_at`)
-// all agree on this.
 pub struct Mat4 {
     m00: Float, m01: Float, m02: Float, m03: Float,
     m10: Float, m11: Float, m12: Float, m13: Float,
@@ -307,8 +249,6 @@ impl Mat4 {
         return m;
     }
 
-    // Right-handed, OpenGL-style depth range ([-1, 1] NDC z) -- the standard convention most
-    // JVM-accessible graphics bindings (LWJGL's own OpenGL bindings included) expect.
     static fn perspective(fov_y_rad: Float, aspect: Float, near: Float, far: Float) -> Mat4 {
         let f = 1.0f / tan_float(fov_y_rad / 2.0f);
         var m = Mat4 {
@@ -320,11 +260,6 @@ impl Mat4 {
         return m;
     }
 
-    // Standard `glm::lookAt` construction: an orthonormal (right, up, forward) basis built from
-    // `eye`/`target`/`up`, then the view matrix is that basis's own inverse (a pure rotation's
-    // inverse is its transpose, expressed here as the basis vectors becoming ROWS instead of
-    // columns) composed with `-eye`'s own translation, folded into the last column directly via
-    // the dot products below rather than a separate matrix multiply.
     static fn look_at(eye: &Vec3, target: &Vec3, up: &Vec3) -> Mat4 {
         let f = target.sub(eye).normalize();
         let s = f.cross(up).normalize();
@@ -358,9 +293,6 @@ impl Mat4 {
         };
     }
 
-    // Treats `v` as a POINT (implicit w = 1) -- the translation columns (`m03`/`m13`/`m23`) are
-    // applied. Use `transform_vec4` directly (with `w: 0`) for a DIRECTION, which should not be
-    // translated.
     fn transform_vec3(&self, v: &Vec3) -> Vec3 {
         return Vec3 {
             x: self.m00 * v.x + self.m01 * v.y + self.m02 * v.z + self.m03,
@@ -378,8 +310,6 @@ impl Mat4 {
         };
     }
 
-    // --- more (see examples/stdlib_math.hotc) ---
-    // Looks along -z like `perspective`, but with no shrinking with distance (for 2D and tools).
     static fn orthographic(left: Float, right: Float, bottom: Float, top: Float, near: Float, far: Float) -> Mat4 {
         return Mat4 {
             m00: 2.0f / (right - left), m01: 0.0f, m02: 0.0f, m03: -(right + left) / (right - left),
@@ -389,7 +319,6 @@ impl Mat4 {
         };
     }
 
-    // Move, then turn, then size: the usual way to place an object (the matrix is T * R * S).
     static fn compose(pos: &Vec3, rot: &Quaternion, scale: &Vec3) -> Mat4 {
         let r = rot.to_mat4();
         return Mat4 {
@@ -409,7 +338,6 @@ impl Mat4 {
         };
     }
 
-    // The matrix's "volume scale": 0 means it squashes space flat and cannot be undone.
     fn determinant(&self) -> Float {
         let s0 = self.m00 * self.m11 - self.m10 * self.m01;
         let s1 = self.m00 * self.m12 - self.m10 * self.m02;
@@ -426,7 +354,6 @@ impl Mat4 {
         return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
     }
 
-    // The matrix that undoes this one (`m.multiply(&m.inverse())` is the identity). A matrix with determinant 0 has no inverse; it gives the identity.
     fn inverse(&self) -> Mat4 {
         let s0 = self.m00 * self.m11 - self.m10 * self.m01;
         let s1 = self.m00 * self.m12 - self.m10 * self.m02;
@@ -489,8 +416,6 @@ impl Quaternion {
         return Quaternion { x: a.x * s, y: a.y * s, z: a.z * s, w: c };
     }
 
-    // Hamilton product (`self` applied AFTER `o` -- `self.multiply(&o)` rotates by `o` first,
-    // then `self`, matching matrix-multiply composition order).
     fn multiply(&self, o: &Quaternion) -> Quaternion {
         return Quaternion {
             w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
@@ -505,9 +430,6 @@ impl Quaternion {
         return sqrt_float(len_sq);
     }
 
-    // A zero quaternion (never a valid rotation to begin with) normalizes to the identity
-    // rotation rather than dividing by zero into NaN -- same "no correct answer, pick a safe
-    // one" choice `Vec2`/`Vec3`/`Vec4`'s own `normalize` make above.
     fn normalize(&self) -> Quaternion {
         let len = self.length();
         if len == 0.0f { return Quaternion::identity(); }
@@ -515,8 +437,6 @@ impl Quaternion {
         return Quaternion { x: self.x * inv, y: self.y * inv, z: self.z * inv, w: self.w * inv };
     }
 
-    // Assumes `self` is already normalized (every constructor above produces one) -- standard
-    // quaternion-to-rotation-matrix formula.
     fn to_mat4(&self) -> Mat4 {
         let xx = self.x * self.x;
         let yy = self.y * self.y;
@@ -535,11 +455,6 @@ impl Quaternion {
         };
     }
 
-    // Spherical linear interpolation -- shortest-path (negates `o` when the raw dot product is
-    // negative, since `q` and `-q` represent the SAME rotation and interpolating through the
-    // long way around would visibly spin the wrong direction), with a linear-interpolation
-    // fallback (renormalized after) when the two rotations are close enough that `sin(theta)`
-    // would be too small to safely divide by -- the standard, disclosed `slerp` edge case.
     fn slerp(&self, o: &Quaternion, t: Float) -> Quaternion {
         var ox = o.x; var oy = o.y; var oz = o.z; var ow = o.w;
         var d = self.x * ox + self.y * oy + self.z * oz + self.w * ow;
@@ -568,8 +483,6 @@ impl Quaternion {
         };
     }
 
-    // --- more (see examples/stdlib_math.hotc) ---
-    // Turns by `yaw` about the up axis (y), then `pitch` about x, then `roll` about z (radians).
     static fn from_euler(yaw: Float, pitch: Float, roll: Float) -> Quaternion {
         let qy = Quaternion::from_axis_angle(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }, yaw);
         let qx = Quaternion::from_axis_angle(&Vec3 { x: 1.0f, y: 0.0f, z: 0.0f }, pitch);
@@ -577,10 +490,8 @@ impl Quaternion {
         return qy.multiply(&qx).multiply(&qz);
     }
 
-    // The opposite turn (for a normalized quaternion this is also its inverse).
     fn conjugate(&self) -> Quaternion { return Quaternion { x: -self.x, y: -self.y, z: -self.z, w: self.w }; }
 
-    // The turn that undoes this one, for any quaternion (a zero one gives the identity).
     fn inverse(&self) -> Quaternion {
         let l = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w;
         if l == 0.0f { return Quaternion::identity(); }
@@ -589,14 +500,12 @@ impl Quaternion {
 
     fn dot(&self, o: &Quaternion) -> Float { return self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w; }
 
-    // Turns a direction or point by this rotation (this quaternion should be normalized).
     fn rotate(&self, v: &Vec3) -> Vec3 {
         let u = Vec3 { x: self.x, y: self.y, z: self.z };
         let t = u.cross(v).scale(2.0f);
         return v.add(&t.scale(self.w)).add(&u.cross(&t));
     }
 
-    // The angle of the turn in radians (0 to 2 pi).
     fn angle(&self) -> Float {
         var w = self.w;
         if w > 1.0f { w = 1.0f; }

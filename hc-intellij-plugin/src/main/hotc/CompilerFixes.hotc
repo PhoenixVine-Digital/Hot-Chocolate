@@ -1,20 +1,11 @@
 module hc.intellij.front;
 
-// --- Quick fixes for the compiler's diagnostics: what text to change ---
-//
-// The compiler hands the IDE a message and an exact source range; each fix is worked out from just those two things plus the file text -- no syntax tree, no second analysis --
-// as one insertion (or one deletion). `HcCompilerFixes.kt` keeps the editor side (the `IntentionAction`); the Hot Chocolate annotator asks it for the fixes of a diagnostic,
-// and it asks `fx_fix` below. Names start with `fx_`/`Fx` (one flat namespace, see `PsiTree.hotc`). Messages and the file text are read by hand with the string methods:
-// the compiler has no regular-expression support of its own.
-
 pub struct FxEdit {
     label: String,
     offset: Int,
     text: String,
     delete: Int,
 }
-
-// ---- reading text ----
 
 fn fx_ch(s: &String, i: Int) -> String { return s.substring(i, i + 1); }
 
@@ -23,7 +14,6 @@ fn fx_is_space_at(s: &String, i: Int) -> Bool {
     return cp == 32 || (cp >= 9 && cp <= 13);
 }
 
-// a letter, digit or underscore
 fn fx_is_word_at(s: &String, i: Int) -> Bool {
     let cp = s.codePointAt(i);
     return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95 || cp > 127;
@@ -35,13 +25,11 @@ fn fx_skip_ws(s: &String, from: Int) -> Int {
     return i;
 }
 
-// whether `word` is in `s` starting at `at`
 fn fx_starts(s: &String, at: Int, word: &String) -> Bool {
     if at < 0 || at + word.length() > s.length() { return false; }
     return s.substring(at, at + word.length()) == word;
 }
 
-// a non-negative whole number, or -1
 fn fx_parse_int(s: &String) -> Int {
     if s.length() == 0 { return -1; }
     var n = 0;
@@ -55,7 +43,6 @@ fn fx_parse_int(s: &String) -> Int {
     return n;
 }
 
-// the `n`th (from 0) piece of the message between single quotes, "" when there is none
 fn fx_quoted(msg: &String, n: Int) -> String {
     var pos = 0;
     var k = 0;
@@ -71,22 +58,18 @@ fn fx_quoted(msg: &String, n: Int) -> String {
     return "";
 }
 
-// `head 'x'...`: the message starts with `head`, then a quoted name
 fn fx_is1(msg: &String, head: String) -> Bool {
     let q0 = fx_quoted(msg, 0);
     if q0 == "" { return false; }
     return msg.startsWith(head + q0 + "'");
 }
 
-// `head 'x' mid 'y'`: two quoted names around `mid` (which ends with the opening quote of the second)
 fn fx_is2(msg: &String, head: String, mid: String) -> Bool {
     let q0 = fx_quoted(msg, 0);
     let q1 = fx_quoted(msg, 1);
     if q0 == "" || q1 == "" { return false; }
     return msg.startsWith(head + q0 + mid + q1 + "'");
 }
-
-// ---- finding blocks ----
 
 fn fx_skip_string(text: &String, quote: Int) -> Int {
     var i = quote + 1;
@@ -102,7 +85,6 @@ fn fx_skip_string(text: &String, quote: Int) -> Int {
     return text.length();
 }
 
-// Index of the `}` matching the `{` at `open`, skipping strings and line comments; -1 when there is none.
 fn fx_matching_brace(text: &String, open: Int) -> Int {
     var depth = 0;
     var i = open;
@@ -123,8 +105,6 @@ fn fx_matching_brace(text: &String, open: Int) -> Int {
     return -1;
 }
 
-// The index of the `{` that opens `kw name ... {` (`kw` as a whole word), -1 when there is none. With `exact` the `{` must follow the name directly (`impl Name {`);
-// otherwise anything but `{` and `;` may sit between (`struct Name<T> {`).
 fn fx_block_open(text: &String, kw: String, name: String, exact: Bool) -> Int {
     var from = 0;
     while from < text.length() {
@@ -153,7 +133,6 @@ fn fx_block_open(text: &String, kw: String, name: String, exact: Bool) -> Int {
     return -1;
 }
 
-// Insert one line `line` just inside the block opened at `from + open_rel` (`open_rel` is relative to `from`).
 fn fx_insert_in_block(text: &String, from: Int, open_rel: Int, line: String, label: String) -> FxEdit? {
     if open_rel < 0 { return null; }
     let open = from + open_rel;
@@ -167,8 +146,6 @@ fn fx_insert_in_block(text: &String, from: Int, open_rel: Int, line: String, lab
     return FxEdit { label: label, offset: close, text: "\n    " + line + "\n", delete: 0 };
 }
 
-// The `{` opening the match body a "not exhaustive" diagnostic is about. The diagnostic's range is either the whole `match` (its body opens inside the range) or just an
-// arm / the scrutinee inside it, in which case the nearest unclosed `{` before the range is the body.
 fn fx_match_body_open(text: &String, start: Int, range: &String) -> Int {
     if fx_starts(range, fx_skip_ws(range, 0), "match") {
         let rel = range.indexOf("\{");
@@ -189,9 +166,6 @@ fn fx_match_body_open(text: &String, start: Int, range: &String) -> Int {
     return -1;
 }
 
-// ---- stubs for calls ----
-
-// How many top-level arguments the call text `range` holds.
 fn fx_arg_count(range: &String) -> Int {
     let open = range.indexOf("(");
     if open < 0 { return 0; }
@@ -227,7 +201,6 @@ fn fx_arg_count(range: &String) -> Int {
     return 0;
 }
 
-// Parameters for a stub standing in for a call: `lead`, then one `argN: Int` per argument in `range`.
 fn fx_stub_params(range: &String, lead: String) -> String {
     let n = fx_arg_count(range);
     var out = lead;
@@ -240,7 +213,6 @@ fn fx_stub_params(range: &String, lead: String) -> String {
     return out;
 }
 
-// `(&self, n: Int) -> String` of `fn method(...) -> T;` inside `interface iface { ... }`, taken verbatim; null when it is not found.
 fn fx_interface_signature(text: &String, iface: String, method: String) -> String? {
     let open = fx_block_open(text, "interface", iface, false);
     if open < 0 { return null; }
@@ -264,7 +236,7 @@ fn fx_interface_signature(text: &String, iface: String, method: String) -> Strin
         let after_params = close_paren + 1;
         let j = fx_skip_ws(&body, after_params);
         if fx_starts(&body, j, "->") {
-            // the return type runs to the first `;` or `{`
+            
             let semi = body.indexOf(";", j + 2);
             let brace = body.indexOf("\{", j + 2);
             var stop = semi;
@@ -279,10 +251,6 @@ fn fx_interface_signature(text: &String, iface: String, method: String) -> Strin
     return null;
 }
 
-// ---- the fixes ----
-
-// Deletes the whole `fn name(...) { ... }` whose NAME is at `start`: from the start of its line (taking the comment and annotation lines directly above it along) through
-// the closing brace and the rest of that line, plus one blank line after so no gap is left behind.
 fn fx_remove_function(text: &String, start: Int, name: String) -> FxEdit? {
     let params_open = text.indexOf("(", start);
     if params_open < 0 { return null; }
@@ -319,7 +287,6 @@ fn fx_remove_function(text: &String, start: Int, name: String) -> FxEdit? {
     return FxEdit { label: "Remove unused function '" + name + "'", offset: from, text: "", delete: to - from };
 }
 
-// The index of the `(` of `fn callee(`/`fn callee<..>(`, -1 when there is none.
 fn fx_fn_header(text: &String, callee: String) -> Int {
     var from = 0;
     while from < text.length() {
@@ -342,8 +309,6 @@ fn fx_fn_header(text: &String, callee: String) -> Int {
     return -1;
 }
 
-// The compiler's hint for a moved value is `start:end:context` of the position that moved it. A move into a plain `let`/assignment can be turned into a borrow right there;
-// a move into a by-value fn parameter is fixed by making that parameter a reference (a `&` at the call site would not type-check against a by-value parameter).
 fn fx_move_fix(text: &String, name: String, hint: String) -> FxEdit? {
     let c1 = hint.indexOf(":");
     if c1 < 0 { return null; }
@@ -398,7 +363,6 @@ fn fx_move_fix(text: &String, name: String, hint: String) -> FxEdit? {
     return null;
 }
 
-// The one edit that fixes the diagnostic, or null when there is no fix for it.
 fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint: String) -> FxEdit? {
     if fx_is1(message, "use of moved value '") { return fx_move_fix(text, fx_quoted(message, 0), hint); }
     if fx_is2(message, "match on '", "' is not exhaustive, missing variant '") {
@@ -437,7 +401,7 @@ fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint
         if text.endsWith("\n") { gap = "\n"; }
         return FxEdit { label: "Create function '" + name + "'", offset: text.length(), text: gap + "fn " + name + "(" + fx_stub_params(range, "") + ") \{\n\}\n", delete: 0 };
     }
-    // `'Cell' for type param 'K' doesn't implement Hashable` (or Eq): a struct used as a `HashMap2` key without the two impls -- derive them
+    
     if fx_is2(message, "'", "' for type param '") && (message.endsWith("doesn't implement Hashable") || message.endsWith("doesn't implement Eq")) {
         let st = fx_quoted(message, 0);
         var at = text.indexOf("struct " + st);
@@ -461,7 +425,7 @@ fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint
     }
     if fx_is1(message, "unused import '") {
         let name = fx_quoted(message, 0);
-        // delete the whole `use name;` line, newline included
+        
         let line_start = text.lastIndexOf("\n", start - 1) + 1;
         var line_end = text.indexOf("\n", start);
         if line_end < 0 { line_end = text.length(); } else { line_end = line_end + 1; }
@@ -481,8 +445,6 @@ fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint
     return null;
 }
 
-// What the plugin calls (by reflection, from HcCompilerFixes.kt): the fix for one diagnostic as [label, offset, text to insert, how many characters to delete], or an empty
-// list when there is none.
 pub fn fx_fix(text: String, start: Int, end: Int, message: String, hint: String) -> TiArrayList {
     let out = TiArrayList::new();
     if start < 0 || end > text.length() || start > end { return out; }

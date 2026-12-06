@@ -1,10 +1,5 @@
 module hc.intellij.front;
 
-// --- Surround With and parameter info: what they read from the syntax tree ---
-//
-// `HCSurroundDescriptor.kt` and `HCParameterInfoHandler.kt` keep the editor side (the surrounders' document edits and reformat, the popup, the reference lookup for the callee);
-// which statements a selection covers and what a call's parameters look like are worked out here. Names start with `ea_` (one flat namespace, see `PsiTree.hotc`).
-
 fn ea_is_statement(el: &TiElem) -> Bool {
     let node = el.getNode();
     if node == null { return false; }
@@ -15,8 +10,6 @@ fn ea_is_statement(el: &TiElem) -> Bool {
         || t == Et::EXPR_STMT || t == Et::BLOCK;
 }
 
-// The statements a selection from `start` to `end` covers, `start_el` being the leaf at `start`: the statements of the enclosing block that overlap it, or with nothing
-// selected the one statement at the caret (or the next one after it). Empty when the selection is not inside a block.
 pub fn ea_statements(start_el: TiElem, start: Int, end: Int) -> TiArrayList {
     let out = TiArrayList::new();
     var cur = Vec<TiElem> { data: [], len: 0 };
@@ -51,7 +44,6 @@ pub fn ea_statements(start_el: TiElem, start: Int, end: Int) -> TiArrayList {
     return out;
 }
 
-// the call's argument list around `el` (or `el` itself), null when it is not inside one
 pub fn ea_arg_list(el: TiElem) -> TiElem? {
     var cur = Vec<TiElem> { data: [], len: 0 };
     cur.push(el);
@@ -62,8 +54,6 @@ pub fn ea_arg_list(el: TiElem) -> TiElem? {
     return null;
 }
 
-// The parameters of a function as the popup shows them, `name: Type` (or just `name` without a written type), without `self`. The type is its full written text (`&Foo`, `[Int]`,
-// `Vec<T>`), since a popup benefits from more than the conservative simple name the checks use.
 pub fn ea_param_texts(fn_decl: TiElem) -> TiArrayList {
     let out = TiArrayList::new();
     let lists = ti_first_of(&fn_decl, Et::PARAM_LIST);
@@ -82,7 +72,6 @@ pub fn ea_param_texts(fn_decl: TiElem) -> TiArrayList {
     return out;
 }
 
-// Which argument the caret at `offset` is in: the number of commas of the list before it.
 pub fn ea_arg_index(arg_list: TiElem, offset: Int) -> Int {
     let kids = ti_kids(&arg_list);
     var index = 0;

@@ -1,4 +1,4 @@
-// `use builder;`, `use csv;`, `use encoding;` and `use regex;` checked with `use testing;`. A good run prints one line: "text: N passed, 0 failed".
+
 use builder;
 use csv;
 use encoding;
