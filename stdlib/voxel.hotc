@@ -248,12 +248,12 @@ pub struct VoxelEdits {
 }
 
 // The blocks of a column and the eight round it (48 by 64 by 48), copied, for meshing on another thread.
-@sendable struct VLocal {
+@sendable pub struct VLocal {
     blocks: [Int],
 }
 
 // The corners and triangles of one piece of mesh, ready to be sent to the graphics card.
-@sendable struct VGeo {
+@sendable pub struct VGeo {
     verts: [Float],
     idx: [Int],
     // the water of the piece: its own mesh, drawn after everything solid with blending (`VoxelWorld::draw_water`)
@@ -261,19 +261,19 @@ pub struct VoxelEdits {
     widx: [Int],
 }
 
-@sendable struct ColumnJob {
+@sendable pub struct ColumnJob {
     ci: Int,
     ck: Int,
     seed: Int,
 }
 
-@sendable struct ColumnDone {
+@sendable pub struct ColumnDone {
     ci: Int,
     ck: Int,
     blocks: [Int],
 }
 
-@sendable struct MeshJob {
+@sendable pub struct MeshJob {
     slot: Int,
     ci: Int,
     ck: Int,
@@ -283,7 +283,7 @@ pub struct VoxelEdits {
     loc: VLocal,
 }
 
-@sendable struct MeshDone {
+@sendable pub struct MeshDone {
     slot: Int,
     ci: Int,
     ck: Int,

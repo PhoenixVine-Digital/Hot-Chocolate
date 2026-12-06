@@ -1,0 +1,8 @@
+// Expected: a compile error -- `f` says it returns Int but has no `return` (it used to compile and quietly give back 0).
+fn f(a: Int) -> Int {
+    print(a);
+}
+
+fn main() {
+    print(f(1));
+}

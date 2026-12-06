@@ -1,0 +1,12 @@
+module video;
+
+static LEVEL: Int = 100;
+
+fn describe() -> String {
+    return "video level {LEVEL}";
+}
+
+pub fn video_report() -> String {
+    LEVEL = LEVEL * 2;
+    return describe();
+}

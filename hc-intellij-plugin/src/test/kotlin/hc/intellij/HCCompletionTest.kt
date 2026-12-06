@@ -16,7 +16,7 @@ class HCCompletionTest : BasePlatformTestCase() {
     fun `test general completion suggests keywords, locals, and top-level names`() {
         val src = "struct Point { x: Int, y: Int, }\nfn f() {\n    let p = 1;\n    <caret>\n}\n"
         val items = complete(src)
-        assertTrue("expected keyword 'if'", items.contains("if"))
+        assertTrue("expected keyword if; got ${items.size}: ${items.take(15)}", items.contains("if"))
         assertTrue("expected local 'p'", items.contains("p"))
         assertTrue("expected struct name 'Point'", items.contains("Point"))
     }
@@ -113,6 +113,35 @@ class HCCompletionTest : BasePlatformTestCase() {
                 }
             }
         }
+    }
+
+    fun `test keywords the compiler knows are offered`() {
+        val items = complete("fn f() {\n    <caret>\n}\n")
+        for (k in listOf("defer", "dyn", "using", "const", "extends", "as", "is")) assertTrue("expected keyword '$k'", items.contains(k))
+    }
+
+    fun `test an at sign offers the annotations the compiler knows`() {
+        val items = complete("@<caret>\nfn f() {}\n")
+        for (a in listOf("rpc", "hot_reload", "deterministic", "server", "tunable")) assertTrue("expected '@$a' in $items", items.contains(a))
+        assertFalse("keywords do not belong after '@'", items.contains("fn"))
+    }
+
+    fun `test use offers the stdlib topics`() {
+        val items = complete("use <caret>;\nfn f() {}\n")
+        assertTrue("got $items", items.contains("vec") && items.contains("hotstate"))
+        assertFalse(items.contains("fn"))
+    }
+
+    fun `test the topic list matches the stdlib directory`() {
+        val stdlib = File(findExamplesDir().parentFile, "stdlib")
+        val onDisk = stdlib.listFiles { f -> f.name.endsWith(".hotc") }!!.map { it.nameWithoutExtension }.toSet()
+        val offered = complete("use <caret>;\nfn f() {}\n").toSet()
+        assertEquals("topics on disk but not offered: ${onDisk - offered}; offered but not on disk: ${offered - onDisk}", onDisk, offered)
+    }
+
+    fun `test a file with no stdlib folder beside it still completes the stdlib's names`() {
+        val items = complete("fn f() {\n    vec_<caret>\n}\n")
+        assertTrue("expected 'vec_of' from the bundled stdlib; got ${items.take(20)}", items.contains("vec_of"))
     }
 
     private fun findExamplesDir(): File {

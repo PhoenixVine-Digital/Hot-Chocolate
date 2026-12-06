@@ -1,0 +1,13 @@
+typestate Texture {
+    state TextureLoading { path: String }
+    state TextureReady { width: Int }
+    impl TextureLoading {
+        fn poll(own self) -> TextureReady { return TextureReady { width: 64 }; }
+    }
+}
+fn main() {
+    let loading = TextureLoading { path: "a.png" };
+    let a = loading.poll();
+    let b = loading.poll();
+    print(a.width + b.width);
+}

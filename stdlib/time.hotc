@@ -313,3 +313,214 @@ impl Instant {
     // `"2026-10-14T09:05:03Z"`
     fn iso(&self) -> String { return time_iso_utc(self.ms); }
 }
+
+// --- Date: a calendar day without a time of day ---
+//
+// `Date` is a year, month (1-12) and day (1-31) in the same proleptic Gregorian calendar, for things that happen on a day rather than at a moment: birthdays,
+// deadlines, "30 days from now", which weekday a date is.
+//
+//     let due = date_new(2026, 1, 31);
+//     print(due.add_months(1).format());               // 2026-02-28 (a day that does not exist is brought back to the month's last)
+//     print(due.weekday_name());                        // "Saturday"
+//     print(date_today().days_until(&due));             // days left (negative once it has passed)
+//     let d = date_parse("2026-10-14");                 // check d.is_valid() -- text that is not a real date gives an invalid Date (year 0, month 0, day 0)
+
+pub struct Date {
+    year: Int,
+    month: Int,
+    day: Int,
+}
+
+pub fn date_is_leap(year: Int) -> Bool {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+pub fn date_days_in_month(year: Int, month: Int) -> Int {
+    if month == 2 {
+        if date_is_leap(year) { return 29; }
+        return 28;
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30; }
+    return 31;
+}
+
+pub fn date_new(year: Int, month: Int, day: Int) -> Date {
+    return Date { year: year, month: month, day: day };
+}
+
+// The day with this many days since 1970-01-01 (negative before it).
+pub fn date_from_days(days: Long) -> Date {
+    let c = time_civil_date(days * 86400000L);
+    return Date { year: c.year, month: c.month, day: c.day };
+}
+
+// The day (UTC) containing this time.
+pub fn date_from_ms(ms: Long) -> Date {
+    let c = time_civil_date(ms);
+    return Date { year: c.year, month: c.month, day: c.day };
+}
+
+// Today in UTC.
+pub fn date_today() -> Date {
+    return date_from_ms(time_now_ms());
+}
+
+fn date_digit(ch: String) -> Int {
+    var k = 0;
+    while k < 10 {
+        if ch == "{k}" { return k; }
+        k = k + 1;
+    }
+    return -1;
+}
+
+// A number from `n` digits of `text` starting at `from`, or -1 when one of them is not a digit.
+fn date_digits(text: String, from: Int, n: Int) -> Int {
+    var value = 0;
+    var i = 0;
+    while i < n {
+        let d = date_digit(text.substring(from + i, from + i + 1));
+        if d < 0 { return -1; }
+        value = value * 10 + d;
+        i = i + 1;
+    }
+    return value;
+}
+
+// Reads `yyyy-MM-dd`. Anything else, or a day that does not exist (February 30th), gives an invalid Date (all zeros).
+pub fn date_parse(text: String) -> Date {
+    let none = Date { year: 0, month: 0, day: 0 };
+    if text.length() != 10 { return none; }
+    if text.substring(4, 5) != "-" || text.substring(7, 8) != "-" { return none; }
+    let y = date_digits(text, 0, 4);
+    let m = date_digits(text, 5, 2);
+    let d = date_digits(text, 8, 2);
+    if y < 0 || m < 0 || d < 0 { return none; }
+    let found = Date { year: y, month: m, day: d };
+    if !found.is_valid() { return none; }
+    return found;
+}
+
+impl Date {
+    // True when the month is 1-12 and the day exists in it.
+    fn is_valid(&self) -> Bool {
+        if self.month < 1 || self.month > 12 { return false; }
+        return self.day >= 1 && self.day <= date_days_in_month(self.year, self.month);
+    }
+
+    // Days since 1970-01-01.
+    fn days(&self) -> Long {
+        return time_from_civil(self.year, self.month, self.day) / 86400000L;
+    }
+
+    // Midnight UTC at the start of this day.
+    fn to_ms(&self) -> Long {
+        return time_from_civil(self.year, self.month, self.day);
+    }
+
+    // 0 = Sunday ... 6 = Saturday.
+    fn weekday(&self) -> Int {
+        return time_floor_mod(self.days() + 4L, 7L) as Int;
+    }
+
+    fn weekday_name(&self) -> String {
+        let w = self.weekday();
+        if w == 0 { return "Sunday"; }
+        if w == 1 { return "Monday"; }
+        if w == 2 { return "Tuesday"; }
+        if w == 3 { return "Wednesday"; }
+        if w == 4 { return "Thursday"; }
+        if w == 5 { return "Friday"; }
+        return "Saturday";
+    }
+
+    fn month_name(&self) -> String {
+        if self.month == 1 { return "January"; }
+        if self.month == 2 { return "February"; }
+        if self.month == 3 { return "March"; }
+        if self.month == 4 { return "April"; }
+        if self.month == 5 { return "May"; }
+        if self.month == 6 { return "June"; }
+        if self.month == 7 { return "July"; }
+        if self.month == 8 { return "August"; }
+        if self.month == 9 { return "September"; }
+        if self.month == 10 { return "October"; }
+        if self.month == 11 { return "November"; }
+        return "December";
+    }
+
+    // 1 for January 1st ... 365 or 366.
+    fn day_of_year(&self) -> Int {
+        return (self.days() - time_from_civil(self.year, 1, 1) / 86400000L) as Int + 1;
+    }
+
+    fn add_days(&self, n: Int) -> Date {
+        return date_from_days(self.days() + (n as Long));
+    }
+
+    // Moves by whole months (negative goes back). A day that the new month does not have becomes its last day (January 31st plus a month is the last of February).
+    fn add_months(&self, n: Int) -> Date {
+        let total = (self.year as Long) * 12L + ((self.month - 1) as Long) + (n as Long);
+        let y = time_floor_div(total, 12L) as Int;
+        let m = time_floor_mod(total, 12L) as Int + 1;
+        var d = self.day;
+        let most = date_days_in_month(y, m);
+        if d > most { d = most; }
+        return Date { year: y, month: m, day: d };
+    }
+
+    fn add_years(&self, n: Int) -> Date {
+        return self.add_months(n * 12);
+    }
+
+    // How many days from this date to `other` (negative when `other` is earlier).
+    fn days_until(&self, other: &Date) -> Long {
+        return other.days() - self.days();
+    }
+
+    fn start_of_month(&self) -> Date {
+        return Date { year: self.year, month: self.month, day: 1 };
+    }
+
+    fn end_of_month(&self) -> Date {
+        return Date { year: self.year, month: self.month, day: date_days_in_month(self.year, self.month) };
+    }
+
+    // The ISO week number (1-53, weeks start on Monday and week 1 holds the year's first Thursday). Near New Year it can belong to the neighbouring year: see `iso_year`.
+    fn iso_week(&self) -> Int {
+        let wd = (self.weekday() + 6) % 7 + 1;
+        let week = (self.day_of_year() - wd + 10) / 7;
+        if week < 1 { return date_iso_weeks(self.year - 1); }
+        if week > date_iso_weeks(self.year) { return 1; }
+        return week;
+    }
+
+    // The year the ISO week belongs to.
+    fn iso_year(&self) -> Int {
+        let wd = (self.weekday() + 6) % 7 + 1;
+        let week = (self.day_of_year() - wd + 10) / 7;
+        if week < 1 { return self.year - 1; }
+        if week > date_iso_weeks(self.year) { return self.year + 1; }
+        return self.year;
+    }
+
+    fn eq(&self, other: &Date) -> Bool { return self.days() == other.days(); }
+    fn lt(&self, other: &Date) -> Bool { return self.days() < other.days(); }
+    fn le(&self, other: &Date) -> Bool { return self.days() <= other.days(); }
+    fn gt(&self, other: &Date) -> Bool { return self.days() > other.days(); }
+    fn ge(&self, other: &Date) -> Bool { return self.days() >= other.days(); }
+
+    // `yyyy-MM-dd`.
+    fn format(&self) -> String {
+        return time_pad(self.year, 4) + "-" + time_pad(self.month, 2) + "-" + time_pad(self.day, 2);
+    }
+}
+
+// 52 or 53: how many ISO weeks a year has.
+fn date_iso_weeks(year: Int) -> Int {
+    let p = (year + year / 4 - year / 100 + year / 400) % 7;
+    let q = (year - 1 + (year - 1) / 4 - (year - 1) / 100 + (year - 1) / 400) % 7;
+    if p == 4 || q == 3 { return 53; }
+    return 52;
+}
+

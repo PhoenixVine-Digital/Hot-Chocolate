@@ -1,0 +1,87 @@
+// `@rpc` and `@replicated` over a real connection (`use net;`) on the loopback address: a client asks, the server changes its state and publishes it, the client reads it.
+// Every line should print true.
+use net;
+use result;
+use option;
+use vec;
+
+static HP: Int = 100;
+
+@rpc
+fn damage(amount: Int, who: String) {
+    HP = HP - amount;
+}
+
+@replicated
+struct World { hp: Int, last: String }
+
+fn wait_hub(hub: &mut NetHub, i: Int) -> String {
+    var tries = 0;
+    while tries < 400 {
+        hub.update(0.2f);
+        match hub.poll(i) {
+            Some { value: m } => { return m; }
+            None => {}
+        }
+        tries = tries + 1;
+    }
+    return "<timed out>";
+}
+
+fn wait_conn(conn: &mut NetConn, hub: &mut NetHub) -> String {
+    var tries = 0;
+    while tries < 400 {
+        hub.update(0.2f);
+        match conn.poll() {
+            Some { value: m } => { return m; }
+            None => {}
+        }
+        tries = tries + 1;
+    }
+    return "<timed out>";
+}
+
+fn main() {
+    match net_host(0) {
+        Err { error: why } => { print(false); }
+        Ok { value: server } => {
+            var hub = server;
+            match net_connect("127.0.0.1", hub.port()) {
+                Err { error: why } => { print(false); }
+                Ok { value: client } => {
+                    var conn = client;
+                    var tries = 0;
+                    while hub.count() == 0 && tries < 100 {
+                        hub.update(0.2f);
+                        tries = tries + 1;
+                    }
+                    // the client: an `@rpc` call becomes a message, which it sends
+                    rpc_set_remote(true);
+                    damage(30, "ann");
+                    var out = rpc_take();
+                    var i = 0;
+                    while i < out.length() {
+                        conn.send(out.get(i));
+                        i = i + 1;
+                    }
+                    print(HP == 100);                                            // true: nothing ran on the client
+
+                    // the server: receives it and the body runs here
+                    rpc_set_remote(false);
+                    print(rpc_dispatch(wait_hub(&mut hub, 0)));                  // true
+                    print(HP == 70);                                             // true
+
+                    // the server publishes the state, only when it changed
+                    var replica = replica_new();
+                    let world = World { hp: HP, last: "ann" };
+                    let text = encode_World(&world);
+                    if replica.changed("world", text) { hub.broadcast(text); }
+                    let again = encode_World(&World { hp: HP, last: "ann" });
+                    print(!replica.changed("world", again));                     // true: nothing new to send
+                    let seen = decode_World(wait_conn(&mut conn, &mut hub));
+                    print(seen.hp == 70 && seen.last == "ann");                  // true: the client has the server's state
+                }
+            }
+        }
+    }
+}

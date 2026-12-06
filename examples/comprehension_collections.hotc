@@ -1,0 +1,43 @@
+// Set and map comprehensions: `{x for x in xs}` builds a set, `{k: v for ...}` builds a map. The collection follows the key type:
+// String keys give a `HashSet`/`HashMap<V>`, Int keys an `IntHashSet`/`IntHashMap<V>`, and any other key type a `HashMap2<K, V>`
+// (it needs `Hashable` and `Eq`, e.g. `@derive(Eq, Hash)`). Clauses, filters and nesting work as in a list comprehension.
+use collections;
+
+@derive(Eq, Hash)
+struct Cell {
+    x: Int,
+    y: Int,
+}
+
+fn main() {
+    let words = ["apple", "fig", "apple", "kiwi", "fig"];
+    let unique = {w for w in words};                    // HashSet
+    print(unique.length());
+    print(unique.contains("kiwi"));
+    print(unique.contains("plum"));
+
+    let nums = [1, 2, 3, 4, 5, 6, 3];
+    let evens = {n for n in nums if n % 2 == 0};         // IntHashSet
+    print(evens.length());
+    print(evens.contains(4));
+
+    let lengths = {w: w.length() for w in words};        // HashMap<Int>
+    print(lengths.length());
+    print(lengths.get_or("kiwi", -1));
+
+    let squares = {n: n * n for n in nums};              // IntHashMap<Int>
+    print(squares.length());
+    print(squares.get_or(6, -1));
+
+    let none = {n for n in nums if n > 100};             // no match: an empty IntHashSet
+    print(none.length());
+
+    let ys = [10, 20];
+    let sums = {a + b for a in nums for b in ys};        // several clauses
+    print(sums.length());
+
+    // any other key type: a HashMap2 (the key needs Eq and Hash)
+    let cells = {Cell { x: n, y: n % 2 }: n * 10 for n in nums};
+    print(cells.length());
+    print(cells.get_or(Cell { x: 4, y: 0 }, -1));
+}

@@ -446,3 +446,133 @@ pub fn walker_step(w: &mut Walker, dt: Float, vx: Float, vz: Float, jump: Bool, 
         i = i + 1;
     }
 }
+
+// ---- ground made of heights ----
+
+// Ground as a grid of heights over the x-z plane: `cols` by `rows` sample points, `cell` units apart, the first at (origin_x, origin_z). Between the points the
+// height is blended, and outside the grid it stays as at the nearest edge. Fill it with `set(i, j, height)` (i along x, j along z), then ask `height_at(x, z)`
+// or stand things on it (`Body::collide_heightfield`, `heightfield_sphere_contact`, `ray_heightfield`). Made for hills and gentle slopes: a very steep slope
+// is treated as if it were a bit gentler.
+pub struct Heightfield {
+    origin_x: Float,
+    origin_z: Float,
+    cell: Float,
+    cols: Int,
+    rows: Int,
+    heights: Vec<Float>,
+}
+
+impl Heightfield {
+    // A flat field at height 0 (at least 2 by 2 points).
+    static fn new(origin_x: Float, origin_z: Float, cell: Float, cols: Int, rows: Int) -> Heightfield {
+        var c = cols;
+        if c < 2 { c = 2; }
+        var r = rows;
+        if r < 2 { r = 2; }
+        var h = vec_of(0.0f);
+        var n = 1;
+        while n < c * r {
+            h.push(0.0f);
+            n = n + 1;
+        }
+        return Heightfield { origin_x: origin_x, origin_z: origin_z, cell: cell, cols: c, rows: r, heights: h };
+    }
+
+    fn set(&mut self, i: Int, j: Int, height: Float) {
+        if i < 0 || j < 0 || i >= self.cols || j >= self.rows { return; }
+        self.heights.set(j * self.cols + i, height);
+    }
+
+    // The height at a sample point (the nearest one inside the grid when i or j is outside).
+    fn get(&self, i: Int, j: Int) -> Float {
+        var ii = i;
+        if ii < 0 { ii = 0; }
+        if ii >= self.cols { ii = self.cols - 1; }
+        var jj = j;
+        if jj < 0 { jj = 0; }
+        if jj >= self.rows { jj = self.rows - 1; }
+        return self.heights.get(jj * self.cols + ii);
+    }
+
+    // The height of the ground at (x, z).
+    fn height_at(&self, x: Float, z: Float) -> Float {
+        var gx = (x - self.origin_x) / self.cell;
+        var gz = (z - self.origin_z) / self.cell;
+        if gx < 0.0f { gx = 0.0f; }
+        if gz < 0.0f { gz = 0.0f; }
+        let maxx = (self.cols - 1) as Float;
+        let maxz = (self.rows - 1) as Float;
+        if gx > maxx { gx = maxx; }
+        if gz > maxz { gz = maxz; }
+        var i = gx as Int;
+        var j = gz as Int;
+        if i >= self.cols - 1 { i = self.cols - 2; }
+        if j >= self.rows - 1 { j = self.rows - 2; }
+        let tx = gx - (i as Float);
+        let tz = gz - (j as Float);
+        let a = self.get(i, j) * (1.0f - tx) + self.get(i + 1, j) * tx;
+        let b = self.get(i, j + 1) * (1.0f - tx) + self.get(i + 1, j + 1) * tx;
+        return a * (1.0f - tz) + b * tz;
+    }
+
+    // How fast the ground rises going along +x (rise over run) at (x, z).
+    fn slope_x(&self, x: Float, z: Float) -> Float {
+        let d = self.cell * 0.5f;
+        return (self.height_at(x + d, z) - self.height_at(x - d, z)) / (2.0f * d);
+    }
+
+    fn slope_z(&self, x: Float, z: Float) -> Float {
+        let d = self.cell * 0.5f;
+        return (self.height_at(x, z + d) - self.height_at(x, z - d)) / (2.0f * d);
+    }
+
+    // The y part of the surface normal (1 on flat ground, towards 0 as it steepens); the full normal is (-slope_x * ny, ny, -slope_z * ny).
+    fn normal_y(&self, x: Float, z: Float) -> Float {
+        let sx = self.slope_x(x, z);
+        let sz = self.slope_z(x, z);
+        return 1.0f / __ColMath::sqrt((1.0f + sx * sx + sz * sz) as Double) as Float;
+    }
+}
+
+// How a ball must move to stand on the ground: the normal points out of the ground, and `depth` is how far the ball is inside.
+pub fn heightfield_sphere_contact(field: &Heightfield, s: &Sphere) -> Contact {
+    let h = field.height_at(s.x, s.z);
+    let ny = field.normal_y(s.x, s.z);
+    let signed = (s.y - h) * ny;
+    if signed >= s.r { return no_contact(); }
+    return Contact { hit: true, nx: 0.0f - field.slope_x(s.x, s.z) * ny, ny: ny, nz: 0.0f - field.slope_z(s.x, s.z) * ny, depth: s.r - signed };
+}
+
+// The first place a ray from (ox, oy, oz) along (dx, dy, dz) goes under the ground within `max_t` (point = origin + direction * t); the normal is the ground's.
+// A ray that starts under the ground hits at t = 0 with a zero normal.
+pub fn ray_heightfield(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, field: &Heightfield, max_t: Float) -> RayHit {
+    let len = __ColMath::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float;
+    if len == 0.0f { return no_hit(); }
+    if oy < field.height_at(ox, oz) { return RayHit { hit: true, t: 0.0f, nx: 0.0f, ny: 0.0f, nz: 0.0f }; }
+    let step = field.cell * 0.5f / len;
+    var t = 0.0f;
+    var prev = 0.0f;
+    while t < max_t {
+        t = t + step;
+        if t > max_t { t = max_t; }
+        let px = ox + dx * t;
+        let pz = oz + dz * t;
+        if oy + dy * t < field.height_at(px, pz) {
+            var lo = prev;
+            var hi = t;
+            var n = 0;
+            while n < 12 {
+                let mid = (lo + hi) * 0.5f;
+                if oy + dy * mid < field.height_at(ox + dx * mid, oz + dz * mid) { hi = mid; } else { lo = mid; }
+                n = n + 1;
+            }
+            let hx = ox + dx * hi;
+            let hz = oz + dz * hi;
+            let ny = field.normal_y(hx, hz);
+            return RayHit { hit: true, t: hi, nx: 0.0f - field.slope_x(hx, hz) * ny, ny: ny, nz: 0.0f - field.slope_z(hx, hz) * ny };
+        }
+        prev = t;
+        if t >= max_t { return no_hit(); }
+    }
+    return no_hit();
+}

@@ -1,0 +1,157 @@
+// `hotstate` (reload the game's code and carry its live state over: a new class loader per rebuild, the old objects copied into the new classes by field name) checked with `use testing;`.
+// It compiles the two versions of a tiny game in `hotstate/v1` and `hotstate/v2` itself (needs to be run from this `examples` folder), then plays the "rebuild" by copying v2's classes
+// over the live folder. A good run prints the migration report and then "hotstate: N passed, 0 failed".
+use vec;
+use testing;
+use fs;
+use time;
+use cli;
+use hotstate;
+
+extern class ExException = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+extern class ExSystem = "java.lang.System" {
+    static fn getProperty(key: String) -> String;
+}
+
+// The running program's class path without the working folder (the compiler would pick up the classes this very run has just written there).
+fn compiler_class_path() -> String {
+    let parts = ExSystem::getProperty("java.class.path").split(";");
+    var out = "";
+    var i = 0;
+    while i < parts.length {
+        if parts[i] != "." && parts[i] != "" {
+            if out != "" { out = out + ";"; }
+            out = out + parts[i];
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+extern class ExFile = "java.io.File" {
+    fn new(path: String) -> Self;
+}
+extern class ExProcess = "java.lang.Process" {
+    fn waitFor(&self) -> Int;
+}
+extern class ExBuilder = "java.lang.ProcessBuilder" {
+    fn new(command: [String]) -> Self;
+    fn directory(&self, dir: ExFile) -> ExBuilder;
+    fn inheritIO(&self) -> ExBuilder;
+    fn start(&self) -> ExProcess;
+}
+
+// Compiles `hotstate/<version>/game.hotc` into `hotstate_build/<version>` (the compiler writes every class it makes into its working folder).
+fn build_game(version: String) -> Bool {
+    fs_create_dirs("hotstate_build/" + version);
+    let java = ExSystem::getProperty("java.home") + "/bin/java";
+    try {
+        let builder = ExBuilder::new([java, "-cp", compiler_class_path(), "SelfhostCLI", "../../hotstate/" + version + "/game.hotc"]);
+        builder.directory(ExFile::new("hotstate_build/" + version));
+        builder.inheritIO();
+        return builder.start().waitFor() == 0;
+    } catch (e: ExException) {
+        print("could not start the compiler: " + e.getMessage());
+        return false;
+    }
+}
+
+fn copy_classes(from: String, to: String) {
+    let names = fs_list_dir(from);
+    var i = 0;
+    while i < names.length() {
+        let n = names.get(i);
+        if n.endsWith(".class") {
+            match fs_read_bytes(from + "/" + n) {
+                Ok { value: bytes } => {
+                    match fs_write_bytes(to + "/" + n, &bytes) {
+                        Ok { value: done } => { }
+                        Err { error: why } => { print("write failed: " + why); }
+                    }
+                }
+                Err { error: why } => { print("read failed: " + why); }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn main() {
+    var t = Tests::new("hotstate");
+    if !build_game("v1") || !build_game("v2") {
+        print("hotstate: the game could not be compiled");
+        cli_exit(1);
+    }
+    fs_delete_all("live");
+    fs_create_dirs("live");
+    copy_classes("hotstate_build/v1", "live");
+    var code = HotCode::load("live", "game", hot_system_loader());
+    code.set_every(1);
+    code.set_default("Enemy.health", hot_box_int(100));
+    code.keep_static("game", "COUNTER");
+    let world1 = code.call0("make_world");
+
+    t.section("the old version");
+    t.check("made by the game's own code", world1 != null && code.error == "");
+    code.call0("bump");
+    code.call0("bump");
+    code.call0("bump");
+    t.check("a global changed three times", hot_text(&code.call0("counter")) == "8");
+    t.check("total hp is 14", hot_text(&code.call_with("total_hp", &world1)) == "14");
+    t.check("nothing to reload yet", !code.poll());
+
+    t.section("reloading");
+    time_sleep_ms(60L);
+    copy_classes("hotstate_build/v2", "live");
+    t.check("a rebuild is waited on until it has stopped changing", !code.poll());
+    t.check("then loaded", code.poll() && code.reloads == 1);
+    let world = code.migrate(&world1);
+    print(code.report);
+    t.check("a state came out", world != null);
+    t.check("it is of the new classes: the new code can use it (hp + 100 health each)", hot_text(&code.call_with("total_hp", &world)) == "214");
+    t.check("the old state is untouched", hot_text(&code.call_with("total_hp", &world1)) == "14" || code.error != "");
+
+    t.section("what was kept");
+    let enemies = hot_field(&world, "enemies");
+    let data = hot_field(&enemies, "data");
+    t.check("the list kept its length", hot_text(&hot_field(&enemies, "len")) == "2");
+    let orc = JArrayHm::get(data, 0);
+    let imp = JArrayHm::get(data, 1);
+    t.check("names", hot_text(&hot_field(&orc, "name")) == "orc" && hot_text(&hot_field(&imp, "name")) == "imp");
+    t.check("Float became Double with the same value", hot_text(&hot_field(&orc, "speed")) == "1.5" && hot_text(&hot_field(&imp, "speed")) == "2.5");
+    t.check("Int became Long with the same value", hot_text(&hot_field(&orc, "friend")) == "1" && hot_text(&hot_field(&imp, "friend")) == "0");
+    t.check("a struct inside a struct", hot_text(&hot_field(&hot_field(&orc, "stats"), "hp")) == "10");
+    t.check("a list inside a struct", hot_text(&hot_field(&hot_field(&orc, "tags"), "len")) == "1");
+    t.check("a long", hot_text(&hot_field(&world, "score")) == "99");
+    t.check("an enum value with a payload", hot_text(&hot_field(&hot_field(&world, "mood"), "tag")) == "1" && hot_text(&hot_field(&hot_field(&world, "mood"), "Angry$level")) == "3");
+    t.check("a unit variant", hot_text(&hot_field(&hot_field(&world, "resting"), "tag")) == "2");
+
+    t.check("a global variable kept its value (8, not the new start-up 100)", hot_text(&code.call0("counter")) == "8");
+    t.check("one not asked for is the new version's own (2)", hot_text(&code.call0("constant")) == "2");
+
+    t.section("what stayed shared");
+    let boss = hot_field(&world, "boss");
+    t.check("the boss is still the first enemy in the list (one object, not two copies)", boss == orc);
+    let bag = hot_field(&world, "bag");
+    t.check("and both places in the bag", JArrayHm::getLength(bag) == 2 && JArrayHm::get(bag, 0) == orc && JArrayHm::get(bag, 1) == orc);
+    t.check("a copy is of the new class, not the old", boss.getClass().getClassLoader() != world1.getClass().getClassLoader());
+
+    t.section("what changed shape");
+    t.check("a field the game gave a default for", hot_text(&hot_field(&orc, "health")) == "100" && hot_text(&hot_field(&world, "wave")) == "5");
+    t.check("a default declared in the source (`wave: Int = 2 + 3`) is used, and set_default wins over a declared one (health 100, not 77)", hot_text(&hot_field(&world, "wave")) == "5" && hot_text(&hot_field(&orc, "health")) == "100");
+    t.check("a new text field is empty, not null", hot_text(&hot_field(&orc, "nick")) == "" && hot_field(&orc, "nick") != null);
+    t.check("a new list is an empty list", hot_text(&hot_field(&hot_field(&world, "loot"), "len")) == "0");
+    t.check("a removed field is gone", hot_field(&orc, "grid") == null);
+    t.check("the report says what happened", code.report.contains("Enemy.grid no longer exists") && code.report.contains("Enemy.nick is new") && code.report.contains("Stats.armor no longer exists"));
+    t.check("and how much was copied", code.report.contains("migrated"));
+
+    t.section("a second rebuild");
+    let again = code.migrate(&world);
+    t.check("migrating the same classes again keeps the values", hot_text(&hot_field(&hot_field(&again, "enemies"), "len")) == "2");
+    fs_delete_all("live");
+    fs_delete_all("hotstate_build");
+    t.finish_and_exit();
+}

@@ -5,7 +5,7 @@ module hc.selfhost.codegen;
 // file. Builds directly on the ASM-interop spike from earlier this session (verified then: HC
 // calling into ASM's builder API works cleanly with zero new compiler features) and the same
 // `byte[]`-avoiding shim pattern that spike proved out for the one step HC genuinely can't do
-// itself (`ClassWriter.toByteArray()` -- see `IDEAS.md`'s `Byte` primitive entry).
+// itself (`ClassWriter.toByteArray()` -- the now-removed `IDEAS.md`'s `Byte` primitive entry).
 //
 // **String locals now supported**: since the simplified `Expr`/`Stmt` AST (`Ast.hc`) has no
 // mutable per-node `ty` field the way the real compiler's own `Expr.ty` does, `gen_expr`/
@@ -1116,7 +1116,16 @@ impl CodeGen {
         self.mv.visitMethodInsn(182, self.qualify(vec_class), "length", ldesc, false); // INVOKEVIRTUAL
     }
 
-    fn finish_method_call(&mut self, rt: String, method: String, args: Vec<Expr>) -> String {
+    fn finish_method_call(&mut self, rt0: String, method: String, args: Vec<Expr>) -> String {
+        // an interface-typed VALUE (`Vec<Shape>`'s element, a `Shape` field), not only a `&dyn Shape`: its methods are found under "dyn Shape#method" and called with INVOKEINTERFACE
+        var rt = rt0;
+        var has_direct = false;
+        let direct_found = self.struct_methods.get(rt0 + "#" + method);
+        if let Some { value: dd } = direct_found { has_direct = true; }
+        if !has_direct {
+            let via_dyn_found = self.struct_methods.get("dyn " + rt0 + "#" + method);
+            if let Some { value: vd } = via_dyn_found { rt = "dyn " + rt0; }
+        }
         // `world.set_resource(DeltaTime { seconds: 0.016 })` -- `Checker.hotc`'s own `World#
         // set_resource` gate already validated the single argument is a real resource struct
         // literal. Real bytecode: pop the unused `World` receiver (same real, previously-hit
@@ -1257,6 +1266,36 @@ impl CodeGen {
             var cdesc = "";
             if let Some { value: cd } = cdesc_found { cdesc = cd; }
             self.mv.visitMethodInsn(184, self.owner, "__world_clear", cdesc, false); // INVOKESTATIC
+            return "Unit";
+        }
+        // `world.count(..)` / `world.ids(..)` -- forwards to the helper `compile_program` built for this form
+        if rt == "World" && (method == "count" || method == "ids") {
+            self.mv.visitInsn(87); // POP the unused receiver
+            var wq_op = method;
+            if args.length() == 1 {
+                match args.get(0) {
+                    Ident { name } => { wq_op = method + ":" + name; }
+                    _ => { throw CodegenError::new("codegen: 'world." + method + "(...)' argument isn't a bare component type name -- Checker.hotc should have already rejected this"); }
+                }
+            }
+            let wq_target = world_query_fn_name_ecs(wq_op);
+            let wq_desc_found = self.fn_descs.get(wq_target);
+            var wq_desc = "";
+            if let Some { value: wqd } = wq_desc_found { wq_desc = wqd; }
+            self.mv.visitMethodInsn(184, self.owner, wq_target, wq_desc, false); // INVOKESTATIC
+            if method == "count" { return "Int"; }
+            return "Vec$Int";
+        }
+        // `world.despawn(id)` / `world.alive(id)` -- thin forwards to `__world_despawn` (queues the removal) / `__world_alive`, built by `compile_program`'s ECS section
+        if rt == "World" && (method == "despawn" || method == "alive") {
+            self.mv.visitInsn(87); // POP the unused receiver
+            self.gen_expr(args.get(0)); // entity id
+            let wo_target = "__world_" + method;
+            let wo_desc_found = self.fn_descs.get(wo_target);
+            var wo_desc = "";
+            if let Some { value: wd } = wo_desc_found { wo_desc = wd; }
+            self.mv.visitMethodInsn(184, self.owner, wo_target, wo_desc, false); // INVOKESTATIC
+            if method == "alive" { return "Bool"; }
             return "Unit";
         }
         if rt == "World" && method == "shutdown" {
@@ -1680,6 +1719,34 @@ impl CodeGen {
             if argc != 0 { throw CodegenError::new("'isEmpty' takes no arguments"); }
             self.mv.visitMethodInsn(182, "java/lang/String", "isEmpty", "()Z", false);
             return "Bool";
+        } else if method == "matches" {
+            if argc != 1 { throw CodegenError::new("'matches' takes exactly one argument (a regular expression the whole string must fit)"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "matches", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "replaceAll" || method == "replaceFirst" {
+            if argc != 2 { throw CodegenError::new("'" + method + "' takes exactly two arguments (a regular expression and what to put instead)"); }
+            self.gen_expr(args.get(0));
+            self.gen_expr(args.get(1));
+            self.mv.visitMethodInsn(182, "java/lang/String", method, "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "strip" || method == "stripLeading" || method == "stripTrailing" {
+            if argc != 0 { throw CodegenError::new("'" + method + "' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", method, "()Ljava/lang/String;", false);
+            return "String";
+        } else if method == "isBlank" {
+            if argc != 0 { throw CodegenError::new("'isBlank' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "isBlank", "()Z", false);
+            return "Bool";
+        } else if method == "concat" {
+            if argc != 1 { throw CodegenError::new("'concat' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "concat", "(Ljava/lang/String;)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "hashCode" {
+            if argc != 0 { throw CodegenError::new("'hashCode' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "hashCode", "()I", false);
+            return "Int";
         } else {
             throw CodegenError::new("codegen for String method '" + method + "' not implemented this phase");
         }
@@ -1842,6 +1909,8 @@ impl CodeGen {
     fn resolve_elem_class_name(&mut self, ty: String) -> String {
         if ty == "String" { return "java/lang/String"; }
         if is_array_type_name_cg(ty) { return self.resolve_descriptor(ty); }
+        // `x as &dyn Iface`: the class to check against is the interface itself
+        if is_dyn_type_name_cg(ty) { return self.resolve_elem_class_name(dyn_interface_name_cg(ty)); }
         let found = self.extern_binary.get(ty);
         if let Some { value: b } = found {
             return b;
@@ -2692,6 +2761,9 @@ impl CodeGen {
             Binary { op, left, right } => { return self.gen_binary(op, left, right); }
             Unary { op, expr } => { return self.gen_unary(op, expr); }
             Call { callee, args } => {
+                if callee == "__set_of" || callee == "__map_of" {
+                    return self.gen_collection_comprehension(callee, args);
+                }
                 // `createEnemy(health: 100, damage: 20)` -- reordered back to ordinary positional
                 // order right here, before anything else in this arm runs, so every line below
                 // sees exactly the same `args` shape an ordinary positional call always has. See
@@ -2758,7 +2830,7 @@ impl CodeGen {
                     self.mv.visitMethodInsn(182, "java/io/BufferedReader", "readLine", "()Ljava/lang/String;", false); // INVOKEVIRTUAL
                     return "String";
                 }
-                // `asset("textures/player.png")` -- see `IDEAS.md`'s own "Compile-time asset
+                // `asset("textures/player.png")` -- the now-removed `IDEAS.md`'s "Compile-time asset
                 // existence checks" entry. By the time codegen ever reaches this, `Driver.hotc`'s
                 // own `check_assets` has ALREADY verified the path exists (or the whole compile
                 // already failed before codegen ran at all) -- real, disclosed narrow scope this
@@ -3700,7 +3772,7 @@ impl CodeGen {
             // means this codegen pass never runs at all (`compile_program` checks `has_real_errors`
             // first) -- this arm exists only so the match stays exhaustive.
             Comprehension { result_expr, var_name, iter_expr, cond } => {
-                throw CodegenError::new("codegen: comprehension reached outside its own special-cased 'let x: Vec<T> = [...]' path -- Checker.hotc should have already rejected this");
+                return self.gen_comprehension(result_expr, var_name, iter_expr, cond, "");
             }
         }
     }
@@ -3956,10 +4028,18 @@ impl CodeGen {
     fn try_gen_operator_overload(&mut self, op: String, lt: String, rt: String) -> Option<String> {
         let opm = operator_method_name_cg(op);
         if opm == "" { return none_string2(); }
-        let mkey = lt + "#" + opm;
+        var mkey = lt + "#" + opm;
+        var jvm_name = opm;
+        // a method named for the right-hand type (`div$Seconds`) is tried before the plain one -- see `Checker.hotc`'s `check_binary`
+        let mixed_key = lt + "#" + opm + "$" + rt;
+        let mixed_found = self.struct_methods.get(mixed_key);
+        if let Some { value: mixed_desc } = mixed_found {
+            mkey = mixed_key;
+            jvm_name = opm + "$" + rt;
+        }
         let mdesc_found = self.struct_methods.get(mkey);
         if let Some { value: mdesc } = mdesc_found {
-            self.mv.visitMethodInsn(182, self.qualify(lt), opm, mdesc, false); // INVOKEVIRTUAL
+            self.mv.visitMethodInsn(182, self.qualify(lt), jvm_name, mdesc, false); // INVOKEVIRTUAL
             if op == "!=" {
                 self.mv.visitIntInsn(17, 1);
                 self.mv.visitInsn(130); // IXOR (negate) -- `!=` reuses `eq`, negated
@@ -4130,6 +4210,19 @@ impl CodeGen {
             // not `==`/`!=` (mixed-type equality is a separate, unrelated concern this pass
             // doesn't touch -- widening would also emit real bytecode here, wrong for a
             // reference-identity/enum-tag comparison that never wanted numeric conversion at all).
+            // Two `String`s ordered with `<`/`<=`/`>`/`>=`: `a.compareTo(b)` (an Int below, at or above zero), then the same branch-on-zero the `Long` compare uses.
+            if (op == "<" || op == "<=" || op == ">" || op == ">=") && lt_str_base == "String" && rt_str_base == "String" {
+                self.mv.visitMethodInsn(182, "java/lang/String", "compareTo", "(Ljava/lang/String;)I", false); // INVOKEVIRTUAL
+                var true_label_s = Label::new();
+                var end_label_s = Label::new();
+                self.mv.visitJumpInsn(single_cmp_opcode(op), &true_label_s);
+                self.mv.visitInsn(3); // ICONST_0 (false)
+                self.mv.visitJumpInsn(167, &end_label_s); // GOTO
+                self.mv.visitLabel(&true_label_s);
+                self.mv.visitInsn(4); // ICONST_1 (true)
+                self.mv.visitLabel(&end_label_s);
+                return "Bool";
+            }
             var lt6 = lt;
             var rt6 = rt;
             if op == "<" || op == "<=" || op == ">" || op == ">=" {
@@ -4388,23 +4481,104 @@ impl CodeGen {
     // second compile pass) -- same "emit real instructions that leave one value on the stack"
     // shape `gen_string_interp` already uses for a `StringBuilder` chain.
     fn gen_comprehension(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, declared_type: String) -> String {
-        let elem_result_ty = mono_arg_cg(declared_type);
-        // 1. The EMPTY result `Vec$<ResultType>` -- built as a REAL, synthesized `Vec$<T> { data:
-        // [], len: 0 }` struct literal and handed to the ALREADY-PROVEN struct-literal codegen
-        // (including its own empty-`[]`-field special case, `Codegen.hotc`'s own struct-
-        // construction field loop) rather than hand-rolling the same `NEW`/`DUP`/`<init>` sequence
-        // a second time here -- same "materialize real AST, reuse existing codegen" pattern this
-        // whole compiler already uses for ECS synthesis.
+        // 1. The result vector. With a declared type it is built empty right here (a synthesized `Vec$<T> { data: [], len: 0 }`
+        // struct literal handed to the ordinary struct-literal codegen). Without one (`declared_type == ""`) nothing is known
+        // about the element type until the first result expression has been generated, so the slot starts null, the first
+        // push creates the vector, and a comprehension that matched nothing creates it after the loop (the type is known by
+        // then: the result expression was generated all the same, it just never ran).
+        let result_slot = self.next_slot;
+        self.next_slot = self.next_slot + 1;
+        if declared_type != "" {
+            self.gen_expr(self.comp_empty_lit(declared_type));
+            self.mv.visitVarInsn(58, result_slot); // ASTORE
+        } else {
+            self.mv.visitInsn(1); // ACONST_NULL
+            self.mv.visitVarInsn(58, result_slot); // ASTORE
+        }
+        let vt = self.gen_comprehension_loop(result_expr, var_name, iter_expr, cond, declared_type, result_slot);
+        if declared_type == "" {
+            var made = Label::new();
+            self.mv.visitVarInsn(25, result_slot); // ALOAD
+            self.mv.visitJumpInsn(199, &made); // IFNONNULL
+            self.gen_expr(self.comp_empty_lit(vt));
+            self.mv.visitVarInsn(58, result_slot); // ASTORE
+            self.mv.visitLabel(&made);
+        }
+        // 5. The comprehension's own overall value: the now-fully-populated result Vec.
+        self.mv.visitVarInsn(25, result_slot); // ALOAD
+        return vt;
+    }
+
+    // `{x for x in xs}` / `{k: v for ...}`: the inner comprehension builds a `Vec`, which a helper from `stdlib/collections.hotc`
+    // (chosen by element type, mirroring `Checker.check_collection_comprehension`) turns into the set or map.
+    fn gen_collection_comprehension(&mut self, callee: String, args: Vec<Expr>) -> String {
+        let inner = args.get(0);
+        var vt = "";
+        match inner {
+            Comprehension { result_expr, var_name, iter_expr, cond } => {
+                vt = self.gen_comprehension(result_expr, var_name, iter_expr, cond, "");
+            }
+            _ => {}
+        }
+        let elem = mono_arg_cg(vt);
+        var helper = "";
+        if callee == "__set_of" {
+            if elem == "String" { helper = "hash_set_from_vec"; } else { helper = "int_hash_set_from_vec"; }
+        } else {
+            let key_ty = mono_arg1_of2_cg(elem);
+            if key_ty == "String" { helper = "hash_map_from_pairs"; }
+            else if key_ty == "Int" { helper = "int_hash_map_from_pairs"; }
+            else { helper = "hash_map2_from_pairs"; }
+            if helper == "hash_map2_from_pairs" { helper = helper + "$" + key_ty + "$" + mono_arg2_of2_cg(elem); }
+            else { helper = helper + "$" + mono_arg2_of2_cg(elem); }
+        }
+        self.push_var_scope();
+        let slot = self.alloc_slot("__comp_tmp", vt);
+        self.var_types.register("__comp_tmp", vt);
+        self.mv.visitVarInsn(58, slot); // ASTORE
+        let ty = self.gen_expr(Call { callee: helper, args: vec_of(Ident { name: "__comp_tmp" }) });
+        self.pop_var_scope();
+        return ty;
+    }
+
+    // `Vec$<T> { data: [], len: 0 }`
+    fn comp_empty_lit(&mut self, vec_type: String) -> Expr {
         var empty_fnames = vec_of("data");
         empty_fnames.push("len");
         var empty_fvals = vec_of(ArrayLit { elements: empty_expr_vec_cg() });
         empty_fvals.push(IntLit { value: 0 });
-        let empty_lit = StructLit { name: declared_type, field_names: empty_fnames, field_values: empty_fvals, generic_base: none_string2() };
-        let result_ty = self.gen_expr(empty_lit);
-        let result_slot = self.next_slot;
-        self.next_slot = self.next_slot + 1;
-        self.mv.visitVarInsn(58, result_slot); // ASTORE
+        return StructLit { name: vec_type, field_names: empty_fnames, field_values: empty_fvals, generic_base: none_string2() };
+    }
 
+    // The value of type `value_ty` is on the stack: push it onto the result vector in `result_slot` (creating the vector first
+    // when none was declared and this is the first element). Returns the vector's type.
+    fn comp_push_top(&mut self, declared_type: String, result_slot: Int, value_ty: String) -> String {
+        var vt = declared_type;
+        if vt == "" { vt = "Vec$" + value_ty; }
+        let tmp = self.next_slot;
+        if value_ty == "Long" || value_ty == "Double" { self.next_slot = tmp + 2; } else { self.next_slot = tmp + 1; }
+        self.mv.visitVarInsn(store_opcode(value_ty), tmp);
+        if declared_type == "" {
+            var have = Label::new();
+            self.mv.visitVarInsn(25, result_slot); // ALOAD
+            self.mv.visitJumpInsn(199, &have); // IFNONNULL
+            self.gen_expr(self.comp_empty_lit(vt));
+            self.mv.visitVarInsn(58, result_slot); // ASTORE
+            self.mv.visitLabel(&have);
+        }
+        self.mv.visitVarInsn(25, result_slot); // ALOAD
+        self.mv.visitVarInsn(load_opcode(value_ty), tmp);
+        var pdesc = self.resolve_descriptor(value_ty);
+        if value_ty == "Bool" { pdesc = "Z"; } // a `Vec<Bool>`'s own `push` takes a real boolean
+        let push_desc = "(" + pdesc + ")V";
+        self.mv.visitMethodInsn(182, self.qualify(vt), "push", push_desc, false); // INVOKEVIRTUAL
+        return vt;
+    }
+
+    // Steps 2-4 of `gen_comprehension`: the loop over `iter_expr`, pushing into the vector already stored in `result_slot`.
+    // A `__flatten` result (a further `for` clause, see `Parser.comprehension_clauses`) runs its own loop into the SAME slot.
+    fn gen_comprehension_loop(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, declared_type: String, result_slot: Int) -> String {
+        var vec_ty = declared_type;
         // 2. Real loop over `iter_expr` -- one of two shapes depending on its own checked source
         // type (both raw arrays and `Vec<T>` are accepted, see `COMPREHENSIONS_IDEAS.md`'s own
         // "Resolved decisions" #1), sharing everything except the innermost "get the current
@@ -4474,10 +4648,32 @@ impl CodeGen {
 
         // 4. Matching element: `result_vec.push(result_expr)` -- INVOKEVIRTUAL needs [objectref,
         // value] on the stack in that order, so the receiver loads FIRST.
-        self.mv.visitVarInsn(25, result_slot); // ALOAD result vec
-        self.gen_expr(result_expr);
-        let push_desc = "(" + self.resolve_descriptor(elem_result_ty) + ")V";
-        self.mv.visitMethodInsn(182, self.qualify(declared_type), "push", push_desc, false); // INVOKEVIRTUAL
+        match result_expr {
+            Comprehension { result_expr: ir, var_name: iv, iter_expr: ii, cond: ic } => {
+                var inner_decl = "";
+                if declared_type != "" { inner_decl = mono_arg_cg(declared_type); }
+                let inner_ty = self.gen_comprehension(ir, iv, ii, ic, inner_decl);
+                vec_ty = self.comp_push_top(declared_type, result_slot, inner_ty);
+            }
+            Call { callee, args } => {
+                if callee == "__flatten" {
+                    let inner = args.get(0);
+                    match inner {
+                        Comprehension { result_expr: fr, var_name: fv, iter_expr: fi, cond: fc } => {
+                            vec_ty = self.gen_comprehension_loop(fr, fv, fi, fc, declared_type, result_slot);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let vty = self.gen_expr(Call { callee: callee, args: args });
+                    vec_ty = self.comp_push_top(declared_type, result_slot, vty);
+                }
+            }
+            _ => {
+                let vty = self.gen_expr(result_expr);
+                vec_ty = self.comp_push_top(declared_type, result_slot, vty);
+            }
+        }
 
         self.mv.visitLabel(&skip_label);
         self.mv.visitVarInsn(21, idx_slot); // ILOAD
@@ -4487,10 +4683,7 @@ impl CodeGen {
         self.mv.visitJumpInsn(167, &loop_start); // GOTO
         self.mv.visitLabel(&loop_end);
         self.pop_var_scope();
-
-        // 5. The comprehension's own overall value: the now-fully-populated result Vec.
-        self.mv.visitVarInsn(25, result_slot); // ALOAD
-        return result_ty;
+        return vec_ty;
     }
 
     // Real bounds check for `let x: Int<lo..hi>/<lo..=hi> = init;` (see `Parser.hotc`'s own
@@ -4564,9 +4757,6 @@ impl CodeGen {
                 var ty = "?";
                 match init {
                     Comprehension { result_expr, var_name, iter_expr, cond } => {
-                        if !has_dt {
-                            throw CodegenError::new("comprehension needs a declared result type (Checker.hotc should have already caught this)");
-                        }
                         ty = self.gen_comprehension(result_expr, var_name, iter_expr, cond, dt_str);
                     }
                     _ => {
@@ -4640,7 +4830,12 @@ impl CodeGen {
             Return { value, line } => {
                 self.mark_line(line);
                 if let Some { value: v } = value {
-                    self.gen_expr(v);
+                    match v {
+                        Comprehension { result_expr, var_name, iter_expr, cond } => {
+                            self.gen_comprehension(result_expr, var_name, iter_expr, cond, self.ret_ty);
+                        }
+                        _ => { self.gen_expr(v); }
+                    }
                     // `fn compute() -> Int<0..=100> { return x; }` -- see `Checker.hotc`'s own
                     // matching `Return` header. `is_ref_type` already treats a ranged-Int
                     // `self.ret_ty` as a plain primitive (picks `IRETURN` below, correctly), so
@@ -6259,7 +6454,7 @@ pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDe
         // unconditional behavior (a real, disclosed scope cut -- see `Checker.hotc`'s own
         // `generic_method_templates` header).
         var impl_is_generic = false;
-        let impl_tp = struct_type_param_cg(&structs, &enums, impl_decl.struct_name);
+        let impl_tp = struct_type_param_cg(&structs, &enums, impl_base_cg(impl_decl.struct_name));
         if impl_tp != "" { impl_is_generic = true; }
         var mi = 0;
         while mi < impl_decl.methods.length() {
@@ -8041,6 +8236,24 @@ pub fn some_stmt_list_cg(ss: Vec<Stmt>) -> Option<Vec<Stmt>> {
 // the generic struct `base`'s own `impl` block -- searched fresh each call (same "redo the search,
 // simplicity over caching" convention `monomorphized_fields`/`monomorphized_fn_params_cg` already
 // use), a sentinel empty `FnDecl` if nothing matches.
+// `owner` is the mono name (`Texture$Loading`): an impl written for that one instantiation (`impl Texture<Loading>`) wins, otherwise the plain generic
+// struct's own impls (`base`) supply the template.
+pub fn find_template_method_for_cg(impls: &Vec<ImplDecl>, owner: String, method: String) -> FnDecl {
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == owner {
+            var j = 0;
+            while j < im.methods.length() {
+                if im.methods.get(j).name == method { return im.methods.get(j); }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return find_template_method_cg(&impls, mono_base_cg(owner), method);
+}
+
 pub fn find_template_method_cg(impls: &Vec<ImplDecl>, base: String, method: String) -> FnDecl {
     var i = 0;
     while i < impls.length() {
@@ -8057,7 +8270,7 @@ pub fn find_template_method_cg(impls: &Vec<ImplDecl>, base: String, method: Stri
         }
         i = i + 1;
     }
-    return FnDecl { name: "_", params: empty_param_vec2(), ret_type: none_string2(), body: empty_stmt_vec2(), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: "_", params: empty_param_vec2(), ret_type: none_string2(), body: empty_stmt_vec2(), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // A generic struct OR ENUM declaration's own `type_param` string (`"T"` for `struct Box<T> {
@@ -8147,7 +8360,7 @@ pub fn monomorphized_method_params_cg(impls: &Vec<ImplDecl>, structs: &Vec<Struc
         real_argmeth = mono_arg1_of2_cg(owner);
         arg2meth = mono_arg2_of2_cg(owner);
     }
-    let tmpl = find_template_method_cg(&impls, base, method);
+    let tmpl = find_template_method_for_cg(&impls, owner, method);
     var out = empty_param_vec2();
     var i = 0;
     while i < tmpl.params.length() {
@@ -8174,7 +8387,7 @@ pub fn monomorphized_method_retty_cg(impls: &Vec<ImplDecl>, structs: &Vec<Struct
         real_argmeth2 = mono_arg1_of2_cg(owner);
         arg2meth2 = mono_arg2_of2_cg(owner);
     }
-    let tmpl = find_template_method_cg(&impls, base, method);
+    let tmpl = find_template_method_for_cg(&impls, owner, method);
     let ret_str = opt_string_or(tmpl.ret_type, "Unit");
     var subbed_ret = substitute_field_type_cg(ret_str, found_tp, real_argmeth2);
     if has_tp2meth2 {
@@ -8195,7 +8408,7 @@ pub fn monomorphized_method_body_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructD
         real_argmeth3 = mono_arg1_of2_cg(owner);
         arg2meth3 = mono_arg2_of2_cg(owner);
     }
-    let tmpl = find_template_method_cg(&impls, base, method);
+    let tmpl = find_template_method_for_cg(&impls, owner, method);
     var subbed_body = subst_stmt_list_cg(tmpl.body, found_tp, real_argmeth3);
     if has_tp2meth3 {
         subbed_body = subst_stmt_list_cg(subbed_body, tp2meth3, arg2meth3);
@@ -8211,8 +8424,8 @@ pub fn monomorphized_method_decl_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructD
     let ret = monomorphized_method_retty_cg(&impls, &structs, &enums, owner, method);
     let body = monomorphized_method_body_cg(&impls, &structs, &enums, owner, method);
     let base2 = mono_base_cg(owner);
-    let tmpl2 = find_template_method_cg(&impls, base2, method);
-    return FnDecl { name: method, params: params, ret_type: some_string2(ret), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: tmpl2.self_is_mut, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let tmpl2 = find_template_method_for_cg(&impls, owner, method);
+    return FnDecl { name: method, params: params, ret_type: some_string2(ret), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: tmpl2.self_is_mut, self_consumes: tmpl2.self_consumes, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // Every substituted method `checker.method_mono_needed` recorded for THIS particular mono struct
@@ -8407,6 +8620,13 @@ pub fn str_vec_contains_cg(v: &Vec<String>, s: String) -> Bool {
 // `mono_base`/`mono_arg`.
 pub fn is_mono_name_cg(name: String) -> Bool {
     return name.indexOf("$") >= 0;
+}
+
+// An impl's target with an instantiation written on it (`Texture$Loading`, see `normalize_impl_targets`) is an impl of the generic struct `Texture`.
+pub fn impl_base_cg(name: String) -> String {
+    let idx = name.indexOf("$");
+    if idx > 0 { return name.substring(0, idx); }
+    return name;
 }
 
 pub fn mono_base_cg(name: String) -> String {
@@ -8851,7 +9071,7 @@ pub fn materialize_delegated_methods(impls: Vec<ImplDecl>, interfaces: &Vec<Inte
                     } else {
                         fwd_body.push(Return { value: some_expr_cg(fwd_call), line: 0 });
                     }
-                    methods.push(FnDecl { name: fm2_name, params: fm2_params, ret_type: some_string2(fm2_ret_type), body: fwd_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+                    methods.push(FnDecl { name: fm2_name, params: fm2_params, ret_type: some_string2(fm2_ret_type), body: fwd_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
                 }
                 fi2 = fi2 + 1;
             }
@@ -8897,7 +9117,7 @@ pub fn materialize_default_methods(impls: Vec<ImplDecl>, interfaces: &Vec<Interf
                         mi = mi + 1;
                     }
                     if !already {
-                        methods.push(FnDecl { name: fm_name, params: fm_params, ret_type: some_string2(fm_ret_type), body: default_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+                        methods.push(FnDecl { name: fm_name, params: fm_params, ret_type: some_string2(fm_ret_type), body: default_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
                     }
                 }
                 fi = fi + 1;
@@ -8990,7 +9210,7 @@ pub fn materialize_extend_fns(extend_decls: Vec<ExtendDecl>, structs: &Vec<Struc
             // Desugared into a PLAIN top-level fn (its own `self` is just an ordinary first param
             // now, not a real receiver) -- `self_is_mut: false` is right regardless of `m`'s own
             // receiver kind, which the synthesized param above already carries forward.
-            out.push(FnDecl { name: m.name, params: new_params, ret_type: m.ret_type, body: m.body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+            out.push(FnDecl { name: m.name, params: new_params, ret_type: m.ret_type, body: m.body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
             mi = mi + 1;
         }
         i = i + 1;
@@ -9175,8 +9395,11 @@ pub fn str_vec_index_of_ecs(v: &Vec<String>, s: String) -> Int {
 // and in what order" -- rather than a full dependency-graph dump; the ALREADY-existing per-
 // conflict warning (right above this flag's own check) is what explains WHY two systems didn't
 // land in the same group, so this report doesn't need to repeat that reasoning.
-pub fn print_schedule_report_ecs(groups: &Vec<Vec<String>>) {
-    print("schedule (" + JString::valueOf(groups.length()) + " group(s), in run order):");
+// The text `--explain-schedule` prints; also kept in `LAST_SCHEDULE_TEXT` after every compile that has systems, so an editor (the IntelliJ plugin's schedule panel) can show it without running a build.
+pub static LAST_SCHEDULE_TEXT: String = "";
+
+pub fn schedule_report_text_ecs(groups: &Vec<Vec<String>>) -> String {
+    var out = "schedule (" + JString::valueOf(groups.length()) + " group(s), in run order):";
     var gi = 0;
     while gi < groups.length() {
         let g = groups.get(gi);
@@ -9190,9 +9413,14 @@ pub fn print_schedule_report_ecs(groups: &Vec<Vec<String>>) {
         if g.length() > 1 {
             line = line + "  (parallel)";
         }
-        print(line);
+        out = out + "\n" + line;
         gi = gi + 1;
     }
+    return out;
+}
+
+pub fn print_schedule_report_ecs(groups: &Vec<Vec<String>>) {
+    print(schedule_report_text_ecs(groups));
 }
 
 pub fn sig_has_all_ecs(sig: &Vec<String>, needed: &Vec<String>) -> Bool {
@@ -9300,6 +9528,8 @@ pub fn required_components_of_system_ecs(run_params: &Vec<Param>, resource_names
             // Without<T> -- excluded above already, nothing to add here either.
         } else if str_vec_index_of_ecs(resource_names, p.type_name) != -1 {
             // A resource -- see this fn's own header.
+        } else if p.type_name == "Entity" {
+            // `e: Entity` -- the row's own entity id, not a component
         } else {
             out.push(p.type_name);
         }
@@ -9351,7 +9581,7 @@ pub fn changed_components_of_system_ecs(run_params: &Vec<Param>) -> Vec<String> 
 // a filter), so keeping one in the ACTUAL synthesized fn's param list would ask codegen to
 // declare a JVM param of a type ("Without$Transform") that doesn't exist as a real class at all.
 pub fn synthesize_system_fn_ecs(sysd: SystemDecl) -> FnDecl {
-    return FnDecl { name: system_fn_name_ecs(sysd.name), params: real_run_params_ecs(&sysd.run_params), ret_type: none_string2(), body: sysd.run_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: system_fn_name_ecs(sysd.name), params: real_run_params_ecs(&sysd.run_params), ret_type: none_string2(), body: sysd.run_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // The real top-level static field name a `resource Name { ... }`'s own world-wide value lives
@@ -9387,6 +9617,10 @@ pub fn synthesize_system_call_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, st
         let p = real_params.get(pi);
         if str_vec_index_of_ecs(resource_names, p.type_name) != -1 {
             call_args.push(Ident { name: resource_field_name_ecs(p.type_name) });
+        } else if p.type_name == "Entity" {
+            // this row's entity id, wrapped: `Entity { id: <archetype>.entities.get(row) }`
+            let eid_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "get", args: vec_of(Ident { name: loop_var }) };
+            call_args.push(StructLit { name: "Entity", field_names: vec_of("id"), field_values: vec_of(eid_get), generic_base: none_string2() });
         } else {
             let idx = str_vec_index_of_ecs(sig, p.type_name);
             let field_name = archetype_field_name_ecs(idx);
@@ -9556,7 +9790,7 @@ pub fn system_dispatch_fn_name_ecs(sys_name: String) -> String {
 // documented `"{...}" as PhoenixObject` idiom) without needing a second wrapper fn just to
 // manufacture one.
 pub fn synthesize_system_dispatch_fn_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>) -> FnDecl {
-    return FnDecl { name: system_dispatch_fn_name_ecs(sysd.name), params: empty_param_vec2(), ret_type: some_string2("String"), body: build_system_dispatch_body_ecs(sysd, archetype_signatures, profiled, group_size, resource_names), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: system_dispatch_fn_name_ecs(sysd.name), params: empty_param_vec2(), ret_type: some_string2("String"), body: build_system_dispatch_body_ecs(sysd, archetype_signatures, profiled, group_size, resource_names), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // `__world_run_all`'s own real body, Phase B (real parallel dispatch) -- see `ECS_IDEAS.md`'s
@@ -9650,29 +9884,32 @@ pub fn world_get_fn_name_ecs(component_type: String) -> String {
 // the moment a row's own entity id matches; `None` once every matching archetype comes up empty.
 pub fn build_world_get_fn_ecs(component_type: String, archetype_signatures: &Vec<Vec<String>>) -> FnDecl {
     var body = empty_stmt_vec2();
-    var ai = 0;
-    while ai < archetype_signatures.length() {
-        let sig = archetype_signatures.get(ai);
-        let ci = str_vec_index_of_ecs(&sig, component_type);
-        if ci >= 0 {
-            let static_name = archetype_static_name_ecs(&sig);
-            let loop_var = "__wg_row" + JString::valueOf(ai);
-            let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "length", args: empty_expr_vec_cg() };
-            let id_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "get", args: vec_of(Ident { name: loop_var }) };
-            let matches_cond = Binary { op: "==", left: id_get, right: Ident { name: "__wg_id" } };
-            let comp_field = archetype_field_name_ecs(ci);
-            let comp_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: comp_field }, method: "get", args: vec_of(Ident { name: loop_var }) };
-            let some_lit = StructLit { name: "Some", field_names: vec_of("value"), field_values: vec_of(comp_get), generic_base: none_string2() };
-            let found_stmt = If { cond: matches_cond, then_body: vec_of(Return { value: some_expr_cg(some_lit), line: 0 }), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false };
-            body.push(For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(found_stmt), line: 0 });
+    // An entity's archetype and row are kept in `__entity_archetype_id` / `__entity_row` (by entity id), so the answer is one lookup, not a search of every row. An id that was never
+    // spawned, or was despawned (its archetype is -1), finds nothing.
+    if archetype_signatures.length() > 0 {
+        let out_of_range = Binary { op: "||", left: Binary { op: "<", left: Ident { name: "__wg_id" }, right: IntLit { value: 0 } }, right: Binary { op: ">=", left: Ident { name: "__wg_id" }, right: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "length", args: empty_expr_vec_cg() } } };
+        body.push(If { cond: out_of_range, then_body: vec_of(Return { value: some_expr_cg(Ident { name: "None" }), line: 0 }), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+        body.push(Let { name: "__wg_arch", mutable: false, init: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__wg_id" }) }, declared_type: none_string2(), line: 0 });
+        body.push(Let { name: "__wg_row", mutable: false, init: MethodCall { recv: Ident { name: "__entity_row" }, method: "get", args: vec_of(Ident { name: "__wg_id" }) }, declared_type: none_string2(), line: 0 });
+        var ai = 0;
+        while ai < archetype_signatures.length() {
+            let sig = archetype_signatures.get(ai);
+            let ci = str_vec_index_of_ecs(&sig, component_type);
+            if ci >= 0 {
+                let static_name = archetype_static_name_ecs(&sig);
+                let matches_cond = Binary { op: "==", left: Ident { name: "__wg_arch" }, right: IntLit { value: ai } };
+                let comp_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_name_ecs(ci) }, method: "get", args: vec_of(Ident { name: "__wg_row" }) };
+                let some_lit = StructLit { name: "Some", field_names: vec_of("value"), field_values: vec_of(comp_get), generic_base: none_string2() };
+                body.push(If { cond: matches_cond, then_body: vec_of(Return { value: some_expr_cg(some_lit), line: 0 }), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+            }
+            ai = ai + 1;
         }
-        ai = ai + 1;
     }
     let none_lit = Ident { name: "None" };
     body.push(Return { value: some_expr_cg(none_lit), line: 0 });
     var params = empty_param_vec2();
     params.push(Param { name: "__wg_id", type_name: "Int", is_ref: false, is_mut_ref: false });
-    return FnDecl { name: world_get_fn_name_ecs(component_type), params: params, ret_type: some_string2("Option$" + component_type), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: world_get_fn_name_ecs(component_type), params: params, ret_type: some_string2("Option$" + component_type), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 pub fn build_run_all_body_ecs(groups: &Vec<Vec<String>>) -> Vec<Stmt> {
@@ -10018,7 +10255,7 @@ pub fn synthesize_transition_fn_ecs(comp_type: String, is_add: Bool, closed_sigs
         }
         si = si + 1;
     }
-    return FnDecl { name: apply_fn_name_ecs(comp_type, is_add), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: apply_fn_name_ecs(comp_type, is_add), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // `world.add(entity, Value { ... })`'s own real forward target -- just enqueues (see this
@@ -10040,7 +10277,7 @@ pub fn synthesize_queue_add_fn_ecs(comp_type: String) -> FnDecl {
     var body = empty_stmt_vec2();
     body.push(ExprStmt { expr: MethodCall { recv: Ident { name: pending_add_entities_name_ecs(comp_type) }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
     body.push(ExprStmt { expr: MethodCall { recv: Ident { name: pending_add_values_name_ecs(comp_type) }, method: "push", args: vec_of(Ident { name: "__value" }) }, line: 0 });
-    return FnDecl { name: queue_fn_name_ecs(comp_type, true), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: queue_fn_name_ecs(comp_type, true), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // `world.remove(entity, Value)`'s own real forward target -- the `synthesize_queue_add_fn_ecs`
@@ -10055,7 +10292,7 @@ pub fn synthesize_queue_remove_fn_ecs(comp_type: String) -> FnDecl {
     var params = queue_remove_params_ecs();
     var body = empty_stmt_vec2();
     body.push(ExprStmt { expr: MethodCall { recv: Ident { name: pending_remove_entities_name_ecs(comp_type) }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
-    return FnDecl { name: queue_fn_name_ecs(comp_type, false), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    return FnDecl { name: queue_fn_name_ecs(comp_type, false), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
 // Prepended to `__world_run_all`'s own body (see `compile_program`'s own ECS section) -- one
@@ -10102,7 +10339,155 @@ pub fn build_flush_transitions_stmts_ecs(add_types: &Vec<String>, remove_types: 
     return body;
 }
 
-pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<ImplDecl>, enums: Vec<EnumDecl>, externs: Vec<ExternClassDecl>, statics: Vec<StaticDecl>, interfaces: Vec<InterfaceDecl>, binary_name: String, entry_name: String, entry_args: Vec<Int>, out_path: String, struct_annotation_names: Vec<String>, struct_annotation_data: Vec<Annotation>, fn_annotation_names: Vec<String>, fn_annotation_data: Vec<Annotation>, method_annotation_names: Vec<String>, method_annotation_data: Vec<Annotation>, extend_decls: Vec<ExtendDecl>, must_use_fn_names: Vec<String>, struct_doc_names: Vec<String>, struct_doc_data: Vec<DocComment>, fn_doc_names: Vec<String>, fn_doc_data: Vec<DocComment>, sendable_struct_names: Vec<String>, components: Vec<ComponentDecl>, systems: Vec<SystemDecl>, target: Int, explain_schedule: Bool, classpath: Vec<String>, resources: Vec<ComponentDecl>, quiet_schedule: Bool, pub_struct_names: Vec<String>, pub_enum_names: Vec<String>, pub_interface_names: Vec<String>, pub_fn_names: Vec<String>, pub_static_names: Vec<String>, default_package: String) -> Vec<String> {
+// ---- despawn / alive ----
+//
+// `world.despawn(id)` is queued like `world.add`/`world.remove`: the id goes onto `__pending_despawn`, and `__world_apply_despawn` takes the entity out of its archetype (swap with the last
+// row and pop, on the ids and every component column and its `Changed` flag, then the swapped entity's row is fixed) at the start of the next `run_all()`, after the queued adds and removes.
+// A removed entity's archetype number becomes -1, so a second despawn, a later `add`/`remove` and `alive` all see that it is gone. Entity ids are never reused.
+pub fn build_despawn_stmts_ecs(src_sig: &Vec<String>) -> Vec<Stmt> {
+    let src_static = archetype_static_name_ecs(src_sig);
+    var stmts = empty_stmt_vec2();
+    stmts.push(Let { name: "__row", mutable: false, init: MethodCall { recv: Ident { name: "__entity_row" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, declared_type: none_string2(), line: 0 });
+    stmts.push(Let { name: "__last", mutable: false, init: Binary { op: "-", left: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "length", args: empty_expr_vec_cg() }, right: IntLit { value: 1 } }, declared_type: none_string2(), line: 0 });
+    stmts.push(Let { name: "__moved", mutable: false, init: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "get", args: vec_of(Ident { name: "__last" }) }, declared_type: none_string2(), line: 0 });
+    var set_args = vec_of(Ident { name: "__row" });
+    set_args.push(Ident { name: "__moved" });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "set", args: set_args }, line: 0 });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+    var k = 0;
+    while k < src_sig.length() {
+        let src_field = archetype_field_name_ecs(k);
+        var kset_args = vec_of(Ident { name: "__row" });
+        kset_args.push(MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "get", args: vec_of(Ident { name: "__last" }) });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "set", args: kset_args }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+        let src_field_changed = archetype_field_changed_name_ecs(k);
+        var kc_args = vec_of(Ident { name: "__row" });
+        kc_args.push(MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "get", args: vec_of(Ident { name: "__last" }) });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "set", args: kc_args }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+        k = k + 1;
+    }
+    var moved_row_args = vec_of(Ident { name: "__moved" });
+    moved_row_args.push(Ident { name: "__row" });
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_row" }, method: "set", args: moved_row_args }, line: 0 });
+    var dead_args = vec_of(Ident { name: "__entity" });
+    dead_args.push(IntLit { value: -1 });
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "set", args: dead_args }, line: 0 });
+    return stmts;
+}
+
+// `__world_apply_despawn(__entity: Int)`: an id that was never spawned, or is already gone, does nothing.
+pub fn synthesize_apply_despawn_fn_ecs(closed_sigs: &Vec<Vec<String>>) -> FnDecl {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    var body = empty_stmt_vec2();
+    if closed_sigs.length() > 0 {
+        var inner = empty_stmt_vec2();
+        var si = 0;
+        while si < closed_sigs.length() {
+            let src_sig = closed_sigs.get(si);
+            let cond = Binary { op: "==", left: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, right: IntLit { value: si } };
+            inner.push(If { cond: cond, then_body: build_despawn_stmts_ecs(&src_sig), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+            si = si + 1;
+        }
+        let in_range = Binary { op: "&&", left: Binary { op: ">=", left: Ident { name: "__entity" }, right: IntLit { value: 0 } }, right: Binary { op: "<", left: Ident { name: "__entity" }, right: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "length", args: empty_expr_vec_cg() } } };
+        body.push(If { cond: in_range, then_body: inner, else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+    }
+    return FnDecl { name: "__world_apply_despawn", params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn despawn_params_ecs() -> Vec<Param> {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    return params;
+}
+
+// `world.despawn(id)`'s own target: only remembers the id.
+pub fn synthesize_queue_despawn_fn_ecs() -> FnDecl {
+    var body = empty_stmt_vec2();
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__pending_despawn" }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
+    return FnDecl { name: "__world_despawn", params: despawn_params_ecs(), ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+// `world.alive(id)`: the id was spawned, and not despawned yet (a despawn still waiting for the next `run_all()` does not count yet).
+pub fn synthesize_alive_fn_ecs(has_entities: Bool) -> FnDecl {
+    var body = empty_stmt_vec2();
+    if has_entities {
+        let in_range = Binary { op: "&&", left: Binary { op: ">=", left: Ident { name: "__entity" }, right: IntLit { value: 0 } }, right: Binary { op: "<", left: Ident { name: "__entity" }, right: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "length", args: empty_expr_vec_cg() } } };
+        let live = Binary { op: ">=", left: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, right: IntLit { value: 0 } };
+        body.push(Return { value: some_expr_cg(Binary { op: "&&", left: in_range, right: live }), line: 0 });
+    } else {
+        body.push(Return { value: some_expr_cg(BoolLit { value: false }), line: 0 });
+    }
+    return FnDecl { name: "__world_alive", params: despawn_params_ecs(), ret_type: some_string2("Bool"), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+// The loop that goes in `__world_run_all` right after the queued adds and removes: apply every queued despawn, then forget them.
+pub fn build_flush_despawn_stmts_ecs() -> Vec<Stmt> {
+    var body = empty_stmt_vec2();
+    let n_expr = MethodCall { recv: Ident { name: "__pending_despawn" }, method: "length", args: empty_expr_vec_cg() };
+    let get_expr = MethodCall { recv: Ident { name: "__pending_despawn" }, method: "get", args: vec_of(Ident { name: "__flush_d" }) };
+    let call_stmt = ExprStmt { expr: Call { callee: "__world_apply_despawn", args: vec_of(get_expr) }, line: 0 };
+    body.push(For { var_name: "__flush_d", is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(call_stmt), line: 0 });
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__pending_despawn" }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+    return body;
+}
+
+// ---- count / ids ----
+// `world.count()` / `world.count(T)` and `world.ids()` / `world.ids(T)`: `op` is "count", "count:T", "ids" or "ids:T". The fn is `__world_<count|ids>_<T or all>`.
+pub fn world_query_fn_name_ecs(op: String) -> String {
+    let colon = op.indexOf(":");
+    if colon < 0 { return "__world_" + op + "_all"; }
+    return "__world_" + op.substring(0, colon) + "_" + op.substring(colon + 1);
+}
+
+pub fn build_world_query_fn_ecs(op: String, archetype_signatures: &Vec<Vec<String>>, structs: &Vec<StructDecl>) -> FnDecl {
+    let colon = op.indexOf(":");
+    var kind = op;
+    var comp = "";
+    if colon >= 0 {
+        kind = op.substring(0, colon);
+        comp = op.substring(colon + 1);
+    }
+    var body = empty_stmt_vec2();
+    var ret = "Int";
+    if kind == "count" {
+        body.push(Let { name: "__wq_n", mutable: true, init: IntLit { value: 0 }, declared_type: none_string2(), line: 0 });
+    } else {
+        ret = "Vec$Int";
+        body.push(Let { name: "__wq_out", mutable: true, init: empty_vec_expr_ecs("Int", structs), declared_type: none_string2(), line: 0 });
+    }
+    var ai = 0;
+    while ai < archetype_signatures.length() {
+        let sig = archetype_signatures.get(ai);
+        if comp == "" || str_vec_index_of_ecs(&sig, comp) >= 0 {
+            let static_name = archetype_static_name_ecs(&sig);
+            let ents = FieldAccess { obj: Ident { name: static_name }, field: "entities" };
+            if kind == "count" {
+                let len_expr = MethodCall { recv: ents, method: "length", args: empty_expr_vec_cg() };
+                body.push(ExprStmt { expr: Assign { name: "__wq_n", value: Binary { op: "+", left: Ident { name: "__wq_n" }, right: len_expr } }, line: 0 });
+            } else {
+                let loop_var = "__wq_i" + JString::valueOf(ai);
+                let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "length", args: empty_expr_vec_cg() };
+                let id_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "get", args: vec_of(Ident { name: loop_var }) };
+                let push_stmt = ExprStmt { expr: MethodCall { recv: Ident { name: "__wq_out" }, method: "push", args: vec_of(id_get) }, line: 0 };
+                body.push(For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(push_stmt), line: 0 });
+            }
+        }
+        ai = ai + 1;
+    }
+    if kind == "count" {
+        body.push(Return { value: some_expr_cg(Ident { name: "__wq_n" }), line: 0 });
+    } else {
+        body.push(Return { value: some_expr_cg(Ident { name: "__wq_out" }), line: 0 });
+    }
+    return FnDecl { name: world_query_fn_name_ecs(op), params: empty_param_vec2(), ret_type: some_string2(ret), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<ImplDecl>, enums: Vec<EnumDecl>, externs: Vec<ExternClassDecl>, statics: Vec<StaticDecl>, interfaces: Vec<InterfaceDecl>, binary_name: String, entry_name: String, entry_args: Vec<Int>, out_path: String, struct_annotation_names: Vec<String>, struct_annotation_data: Vec<Annotation>, fn_annotation_names: Vec<String>, fn_annotation_data: Vec<Annotation>, method_annotation_names: Vec<String>, method_annotation_data: Vec<Annotation>, extend_decls: Vec<ExtendDecl>, must_use_fn_names: Vec<String>, struct_doc_names: Vec<String>, struct_doc_data: Vec<DocComment>, fn_doc_names: Vec<String>, fn_doc_data: Vec<DocComment>, sendable_struct_names: Vec<String>, components: Vec<ComponentDecl>, systems: Vec<SystemDecl>, target: Int, explain_schedule: Bool, classpath: Vec<String>, resources: Vec<ComponentDecl>, quiet_schedule: Bool, pub_struct_names: Vec<String>, pub_enum_names: Vec<String>, pub_interface_names: Vec<String>, pub_fn_names: Vec<String>, pub_static_names: Vec<String>, default_package: String) -> Vec<String> {
+    // impls written for one instantiation (`impl Texture<Loading>`) keep it only when their struct is a generic one of this whole program (see `normalize_impl_targets`)
+    let impls = normalize_impl_targets(impls0, &structs, &enums, true);
     forget_cached_program_info();
     generic_call_clear();
     ufcs_clear();
@@ -10273,6 +10658,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     // group runs directly, a size>1 group is real Phoenix-Flight-backed parallel dispatch (Phase
     // B). Printed only when the flag is set, and only when the program actually declares any
     // `system` at all (an empty report for a program with none would just be noise).
+    LAST_SCHEDULE_TEXT = "";
+    if systems.length() > 0 { LAST_SCHEDULE_TEXT = schedule_report_text_ecs(&checker.system_groups); }
     if explain_schedule && systems.length() > 0 {
         print_schedule_report_ecs(&checker.system_groups);
     }
@@ -10504,7 +10891,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         // site's receiver (already a concrete `"Box$Int"`-shaped instantiation) asks for it (see
         // `Checker.hotc`'s own `ensure_method_instantiated`).
         var im0_is_generic = false;
-        let gtmpl0_found = checker.generic_templates.get(im0.struct_name);
+        let gtmpl0_found = checker.generic_templates.get(impl_base_cg(im0.struct_name));
         if let Some { value: gt0 } = gtmpl0_found { im0_is_generic = true; }
         // A generic ENUM's own impl block (`impl Option<T> { ... }`) is generic too -- the
         // check above only ever looked at `generic_templates` (structs), so an impl on a generic
@@ -10513,7 +10900,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         // `generic_method_templates` at all, so `ensure_method_instantiated` (Checker.hotc) could
         // never find a template to monomorphize `Option$Int#is_some` from. Same shape as the
         // `struct_type_param_cg` fix right above this fn's own header comment.
-        let getmpl0_found = checker.generic_enum_templates.get(im0.struct_name);
+        let getmpl0_found = checker.generic_enum_templates.get(impl_base_cg(im0.struct_name));
         if let Some { value: get0 } = getmpl0_found { im0_is_generic = true; }
         var mi0 = 0;
         while mi0 < im0.methods.length() {
@@ -10542,6 +10929,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         var is_generic_j = false;
         if let Some { value: tpj } = fj.type_param { is_generic_j = true; }
         if !is_generic_j {
+            checker.check_signature_types(fj.name, &fj.params, fj.ret_type, "", "", &known_types);
+            checker.check_returns_something(fj.name, fj.ret_type, &fj.body);
             checker.check_fn(fj);
         }
         j = j + 1;
@@ -10554,13 +10943,17 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         // is the first concrete use of it) -- same reasoning as the generic top-level fn loop
         // above.
         var im1_is_generic = false;
-        let gtmpl1_found = checker.generic_templates.get(im1.struct_name);
+        let gtmpl1_found = checker.generic_templates.get(impl_base_cg(im1.struct_name));
         if let Some { value: gt1 } = gtmpl1_found { im1_is_generic = true; }
-        let getmpl1_found = checker.generic_enum_templates.get(im1.struct_name);
+        let getmpl1_found = checker.generic_enum_templates.get(impl_base_cg(im1.struct_name));
         if let Some { value: get1 } = getmpl1_found { im1_is_generic = true; }
         var mi1 = 0;
         while mi1 < im1.methods.length() {
             if !im1_is_generic {
+                var m_generic = false;
+                if let Some { value: mtp } = im1.methods.get(mi1).type_param { m_generic = true; }
+                if !m_generic { checker.check_signature_types(im1.methods.get(mi1).name, &im1.methods.get(mi1).params, im1.methods.get(mi1).ret_type, "", "", &known_types); }
+                checker.check_returns_something(im1.methods.get(mi1).name, im1.methods.get(mi1).ret_type, &im1.methods.get(mi1).body);
                 checker.check_method(im1.struct_name, im1.methods.get(mi1));
             }
             mi1 = mi1 + 1;
@@ -10569,6 +10962,10 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         // reused directly rather than needing a separate `check_static_method`.
         var smi1 = 0;
         while smi1 < im1.static_methods.length() {
+            var s_generic = false;
+            if let Some { value: stp } = im1.static_methods.get(smi1).type_param { s_generic = true; }
+            if !im1_is_generic && !s_generic { checker.check_signature_types(im1.static_methods.get(smi1).name, &im1.static_methods.get(smi1).params, im1.static_methods.get(smi1).ret_type, "", "", &known_types); }
+            checker.check_returns_something(im1.static_methods.get(smi1).name, im1.static_methods.get(smi1).ret_type, &im1.static_methods.get(smi1).body);
             checker.check_fn(im1.static_methods.get(smi1));
             smi1 = smi1 + 1;
         }
@@ -10854,11 +11251,70 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
         fns.push(world_get_decl);
         qti = qti + 1;
     }
+    // `world.despawn(id)` / `world.alive(id)` -- see `build_despawn_stmts_ecs`. Built only when the program uses them (`checker.world_ops`).
+    let uses_despawn = str_vec_index_of_ecs(&checker.world_ops, "despawn") != -1;
+    let uses_alive = str_vec_index_of_ecs(&checker.world_ops, "alive") != -1;
+    if uses_despawn {
+        let pd_static = StaticDecl { name: "__pending_despawn", type_name: "Vec$Int", value: empty_vec_expr_ecs("Int", &structs) };
+        checker.register_static_decl(&pd_static);
+        checker.check_expr(&pd_static.value);
+        statics.push(pd_static);
+        checker.fn_sigs.register("__world_despawn", FnSig { param_types: param_types_of(despawn_params_ecs()), ret_type: ty_from_name("Unit") });
+        checker.fn_param_names.register("__world_despawn", param_names_of(despawn_params_ecs()));
+        checker.fn_param_is_ref.register("__world_despawn", param_is_ref_of(despawn_params_ecs()));
+        checker.fn_param_is_mut_ref.register("__world_despawn", param_is_mut_ref_of(despawn_params_ecs()));
+        checker.fn_sigs.register("__world_apply_despawn", FnSig { param_types: param_types_of(despawn_params_ecs()), ret_type: ty_from_name("Unit") });
+        checker.fn_param_names.register("__world_apply_despawn", param_names_of(despawn_params_ecs()));
+        checker.fn_param_is_ref.register("__world_apply_despawn", param_is_ref_of(despawn_params_ecs()));
+        checker.fn_param_is_mut_ref.register("__world_apply_despawn", param_is_mut_ref_of(despawn_params_ecs()));
+        let qd1 = synthesize_queue_despawn_fn_ecs();
+        let qd2 = synthesize_queue_despawn_fn_ecs();
+        checker.check_fn(qd2);
+        fns.push(qd1);
+        let ad1 = synthesize_apply_despawn_fn_ecs(&closed_sigs);
+        let ad2 = synthesize_apply_despawn_fn_ecs(&closed_sigs);
+        checker.check_fn(ad2);
+        fns.push(ad1);
+    }
+    if uses_alive {
+        checker.fn_sigs.register("__world_alive", FnSig { param_types: param_types_of(despawn_params_ecs()), ret_type: ty_from_name("Bool") });
+        checker.fn_param_names.register("__world_alive", param_names_of(despawn_params_ecs()));
+        checker.fn_param_is_ref.register("__world_alive", param_is_ref_of(despawn_params_ecs()));
+        checker.fn_param_is_mut_ref.register("__world_alive", param_is_mut_ref_of(despawn_params_ecs()));
+        let al1 = synthesize_alive_fn_ecs(closed_sigs.length() > 0);
+        let al2 = synthesize_alive_fn_ecs(closed_sigs.length() > 0);
+        checker.check_fn(al2);
+        fns.push(al1);
+    }
+    // `world.count(..)` / `world.ids(..)` -- one helper per form the program uses (`checker.world_ops`)
+    var wqi = 0;
+    while wqi < checker.world_ops.length() {
+        let wq_op = checker.world_ops.get(wqi);
+        if wq_op.startsWith("count") || wq_op.startsWith("ids") {
+            var wq_ret = "Int";
+            if wq_op.startsWith("ids") { wq_ret = "Vec$Int"; }
+            let wq_name = world_query_fn_name_ecs(wq_op);
+            checker.fn_sigs.register(wq_name, FnSig { param_types: param_types_of(empty_param_vec2()), ret_type: ty_from_name(wq_ret) });
+            checker.fn_param_names.register(wq_name, param_names_of(empty_param_vec2()));
+            checker.fn_param_is_ref.register(wq_name, param_is_ref_of(empty_param_vec2()));
+            checker.fn_param_is_mut_ref.register(wq_name, param_is_mut_ref_of(empty_param_vec2()));
+            let wq1 = build_world_query_fn_ecs(wq_op, &closed_sigs, &structs);
+            let wq2 = build_world_query_fn_ecs(wq_op, &closed_sigs, &structs);
+            checker.check_fn(wq2);
+            fns.push(wq1);
+        }
+        wqi = wqi + 1;
+    }
     // `__world_run_all` -- its own body now starts with `build_flush_transitions_stmts_ecs`
     // (applying every queued `world.add`/`world.remove` from the previous tick, or from ordinary
     // code between `run_all()` calls, before any system runs this tick), then the ordinary
     // group-dispatch body as before.
     var run_all_body = build_flush_transitions_stmts_ecs(&checker.add_component_types, &checker.remove_component_types);
+    if uses_despawn {
+        let fd1 = build_flush_despawn_stmts_ecs();
+        var fdi1 = 0;
+        while fdi1 < fd1.length() { run_all_body.push(fd1.get(fdi1)); fdi1 = fdi1 + 1; }
+    }
     let reset_body = build_reset_changed_stmts_ecs(&closed_sigs);
     var rbi = 0;
     while rbi < reset_body.length() { run_all_body.push(reset_body.get(rbi)); rbi = rbi + 1; }
@@ -10866,14 +11322,19 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     var gbi = 0;
     while gbi < group_body.length() { run_all_body.push(group_body.get(gbi)); gbi = gbi + 1; }
     var run_all_body2 = build_flush_transitions_stmts_ecs(&checker.add_component_types, &checker.remove_component_types);
+    if uses_despawn {
+        let fd2 = build_flush_despawn_stmts_ecs();
+        var fdi2 = 0;
+        while fdi2 < fd2.length() { run_all_body2.push(fd2.get(fdi2)); fdi2 = fdi2 + 1; }
+    }
     let reset_body2 = build_reset_changed_stmts_ecs(&closed_sigs);
     var rbi2 = 0;
     while rbi2 < reset_body2.length() { run_all_body2.push(reset_body2.get(rbi2)); rbi2 = rbi2 + 1; }
     let group_body2 = build_run_all_body_ecs(&checker.system_groups);
     var gbi2 = 0;
     while gbi2 < group_body2.length() { run_all_body2.push(group_body2.get(gbi2)); gbi2 = gbi2 + 1; }
-    let run_all_decl = FnDecl { name: "__world_run_all", params: empty_param_vec2(), ret_type: none_string2(), body: run_all_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
-    let run_all_decl2 = FnDecl { name: "__world_run_all", params: empty_param_vec2(), ret_type: none_string2(), body: run_all_body2, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let run_all_decl = FnDecl { name: "__world_run_all", params: empty_param_vec2(), ret_type: none_string2(), body: run_all_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let run_all_decl2 = FnDecl { name: "__world_run_all", params: empty_param_vec2(), ret_type: none_string2(), body: run_all_body2, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
     checker.check_fn(run_all_decl2);
     fns.push(run_all_decl);
     // `__world_shutdown` -- always synthesized (see its own header on why an empty body is a
@@ -10884,8 +11345,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     checker.fn_param_names.register(shutdown_name, param_names_of(empty_param_vec2()));
     checker.fn_param_is_ref.register(shutdown_name, param_is_ref_of(empty_param_vec2()));
     checker.fn_param_is_mut_ref.register(shutdown_name, param_is_mut_ref_of(empty_param_vec2()));
-    let shutdown_decl = FnDecl { name: shutdown_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_shutdown_body_ecs(pool_size), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
-    let shutdown_decl2 = FnDecl { name: shutdown_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_shutdown_body_ecs(pool_size), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let shutdown_decl = FnDecl { name: shutdown_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_shutdown_body_ecs(pool_size), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let shutdown_decl2 = FnDecl { name: shutdown_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_shutdown_body_ecs(pool_size), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
     checker.check_fn(shutdown_decl2);
     fns.push(shutdown_decl);
     // `__world_clear` (`world.clear()`) -- registered and checked the same way
@@ -10894,8 +11355,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls: Vec<Im
     checker.fn_param_names.register(clear_name, param_names_of(empty_param_vec2()));
     checker.fn_param_is_ref.register(clear_name, param_is_ref_of(empty_param_vec2()));
     checker.fn_param_is_mut_ref.register(clear_name, param_is_mut_ref_of(empty_param_vec2()));
-    let clear_decl = FnDecl { name: clear_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_clear_body_ecs(&closed_sigs), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
-    let clear_decl2 = FnDecl { name: clear_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_clear_body_ecs(&closed_sigs), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let clear_decl = FnDecl { name: clear_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_clear_body_ecs(&closed_sigs), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let clear_decl2 = FnDecl { name: clear_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_clear_body_ecs(&closed_sigs), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
     checker.check_fn(clear_decl2);
     fns.push(clear_decl);
     // The ordinary `n` (captured way above, before this whole section's own `fns` growth -- the
@@ -11230,7 +11691,7 @@ pub fn static_methods_for_struct(impls: &Vec<ImplDecl>, struct_name: String) -> 
 }
 
 pub fn empty_fn_decl_vec2() -> Vec<FnDecl> {
-    var v = vec_of(FnDecl { name: "_", params: empty_param_vec2(), ret_type: none_string2(), body: empty_stmt_vec2(), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+    var v = vec_of(FnDecl { name: "_", params: empty_param_vec2(), ret_type: none_string2(), body: empty_stmt_vec2(), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
     return Vec { data: v.data, len: 0 };
 }
 

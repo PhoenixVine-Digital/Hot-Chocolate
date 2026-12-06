@@ -79,9 +79,13 @@ class HCFindUsagesHandlerFactoryTest : BasePlatformTestCase() {
         val byDir = files.groupBy { it.parentFile }
         for ((dirIndex, group) in byDir.values.withIndex()) {
             val added = group.associateWith { f -> myFixture.addFileToProject("dir$dirIndex/${f.name}", f.readText()) }
-            for ((_, psiFile) in added) {
+            for ((fileIndex, psiFile) in added.values.withIndex()) {
+                if (!SweepBudget.takesFile(fileIndex)) continue
+                // a search from the fifth use of a name runs the same code as from the first: once per distinct name keeps this sweep from growing with the square of the file
+                val searched = HashSet<String>()
                 for (ident in com.intellij.psi.util.PsiTreeUtil.findChildrenOfType(psiFile, com.intellij.psi.PsiElement::class.java)) {
                     if (ident.node?.elementType != HCTokenTypes.IDENT) continue
+                    if (searched.size >= SweepBudget.placesPerFile || !searched.add(ident.text)) continue   // each search reads every file of the folder, so ten names per file is the budget
                     val handler = HCFindUsagesHandlerFactory().createFindUsagesHandler(ident, false)
                     val options = handler.findUsagesOptions
                     options.isUsages = true

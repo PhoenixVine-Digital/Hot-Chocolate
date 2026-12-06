@@ -387,7 +387,7 @@ impl MusicPattern {
 // ---- the sound bank ----
 
 // One note to render on a worker thread (see `SoundBank::render_later`).
-@sendable struct SynthJob {
+@sendable pub struct SynthJob {
     patch: Patch,
     note: Int,
     hold: Float,

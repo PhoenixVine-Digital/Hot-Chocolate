@@ -1,0 +1,152 @@
+// `physics` sleeping, and standing on a `Heightfield`, checked with `use testing;`. A good run prints one line: "physics ground: N passed, 0 failed".
+use physics;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("physics ground");
+    let dt = 1.0f / 60.0f;
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+
+    t.section("sleeping");
+    var crate = Body::new(0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var steps = 0;
+    var slept_at = -1;
+    while steps < 400 {
+        crate.integrate(-18.0f, dt);
+        crate.collide_static(&floor, 0.0f, 0.0f);
+        crate.rest(dt);
+        if crate.is_asleep() && slept_at < 0 { slept_at = steps; }
+        steps = steps + 1;
+    }
+    t.check("a crate that has settled falls asleep", crate.is_asleep());
+    t.check("not before it has rested for half a second (30 steps)", slept_at >= 30);
+    t.near("and it is resting on the floor", crate.y, 0.0f, 0.02f);
+    let y_asleep = crate.y;
+    crate.integrate(-18.0f, dt);
+    crate.collide_static(&floor, 0.0f, 0.0f);
+    t.check("a sleeping body is left alone", crate.y == y_asleep && crate.is_asleep() && crate.grounded);
+    crate.vx = 2.0f;
+    crate.integrate(-18.0f, dt);
+    t.check("giving it a velocity wakes it", !crate.is_asleep() && crate.x > 0.0f);
+    var falling = Body::new(0.0f, 100.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var k = 0;
+    while k < 60 {
+        falling.integrate(-18.0f, dt);
+        falling.rest(dt);
+        k = k + 1;
+    }
+    t.check("a body that is falling does not sleep", !falling.is_asleep());
+    var anvil = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f);
+    k = 0;
+    while k < 100 { anvil.rest(dt); k = k + 1; }
+    t.check("an immovable body never sleeps", !anvil.is_asleep());
+
+    var sleeper = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    sleeper.sleep();
+    var gentle = Body::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    gentle.vx = -0.5f;
+    t.check("touched gently...", gentle.collide_body(&mut sleeper, 0.0f));
+    t.check("...it stays asleep and does not move", sleeper.is_asleep() && sleeper.x == 0.0f);
+    t.check("...and the toucher is stopped by it", gentle.vx > -0.001f && gentle.x > 0.99f);
+    var fast = Body::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    fast.vx = -5.0f;
+    t.check("struck hard...", fast.collide_body(&mut sleeper, 0.0f));
+    t.check("...it wakes up and is pushed", !sleeper.is_asleep() && sleeper.vx < -1.0f);
+    var both = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var also = Body::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    both.sleep();
+    also.sleep();
+    t.check("two sleepers do not interact", !both.collide_body(&mut also, 0.0f));
+    var tied = Body::new(3.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    tied.sleep();
+    var base = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f);
+    Spring::new(1.0f, 40.0f, 0.0f).apply(&mut base, &mut tied, dt);
+    t.check("a stretched spring wakes what it holds", !tied.is_asleep());
+    tied.sleep();
+    tied.wake();
+    t.check("wake()", !tied.is_asleep());
+
+    t.section("heightfield");
+    var hill = Heightfield::new(0.0f, 0.0f, 1.0f, 11, 11);
+    var i = 0;
+    while i < 11 {
+        var j = 0;
+        while j < 11 {
+            hill.set(i, j, 0.5f * (i as Float));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    t.near("height between points", hill.height_at(3.5f, 2.0f), 1.75f, 0.001f);
+    t.near("slope", hill.slope_x(5.0f, 5.0f), 0.5f, 0.001f);
+    t.near("slope across", hill.slope_z(5.0f, 5.0f), 0.0f, 0.001f);
+    t.near("normal", hill.normal_y(5.0f, 5.0f), 0.8944f, 0.001f);
+    t.near("outside the grid is the edge", hill.height_at(-5.0f, 2.0f), 0.0f, 0.001f);
+    t.near("outside the far side too", hill.height_at(100.0f, 2.0f), 5.0f, 0.001f);
+    hill.set(99, 99, 7.0f);
+    t.near("setting outside is ignored", hill.get(10, 10), 5.0f, 0.001f);
+    let ball = Sphere { x: 5.0f, y: 3.0f, z: 5.0f, r: 0.5f };
+    let c = heightfield_sphere_contact(&hill, &ball);
+    t.check("a ball in the slope is touching, pushed up and back", c.hit && c.ny > 0.85f && c.nx < -0.4f && c.depth > 0.04f && c.depth < 0.07f);
+    let high = Sphere { x: 5.0f, y: 6.0f, z: 5.0f, r: 0.5f };
+    t.check("one well above it is not", !heightfield_sphere_contact(&hill, &high).hit);
+
+    var flat = Heightfield::new(-10.0f, -10.0f, 2.0f, 11, 11);
+    i = 0;
+    while i < 11 {
+        var j = 0;
+        while j < 11 {
+            flat.set(i, j, 1.0f);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    var marble = Body::sphere(0.0f, 6.0f, 0.0f, 0.5f, 1.0f);
+    var crate2 = Body::new(3.0f, 6.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var pill = Body::capsule(-3.0f, 6.0f, 0.0f, 0.4f, 0.6f, 1.0f);
+    i = 0;
+    while i < 240 {
+        marble.integrate(-18.0f, dt);
+        marble.collide_heightfield(&flat, 0.0f, 0.0f);
+        crate2.integrate(-18.0f, dt);
+        crate2.collide_heightfield(&flat, 0.0f, 0.0f);
+        pill.integrate(-18.0f, dt);
+        pill.collide_heightfield(&flat, 0.0f, 0.0f);
+        i = i + 1;
+    }
+    t.near("a ball lands on the ground", marble.y, 1.5f, 0.02f);
+    t.near("a box lands on the ground", crate2.y, 1.5f, 0.02f);
+    t.near("a capsule lands on its lower cap", pill.y, 1.0f + 0.4f + 0.6f, 0.02f);
+    t.check("and they know it", marble.grounded && crate2.grounded && pill.grounded);
+
+    var roller = Body::sphere(8.0f, 4.5f, 5.0f, 0.5f, 1.0f);
+    i = 0;
+    while i < 180 {
+        roller.integrate(-18.0f, dt);
+        roller.collide_heightfield(&hill, 0.0f, 0.0f);
+        i = i + 1;
+    }
+    t.check("a ball with no friction rolls down the slope (towards -x)", roller.x < 4.0f);
+    var sticky = Body::sphere(8.0f, 4.5f, 5.0f, 0.5f, 1.0f);
+    i = 0;
+    while i < 180 {
+        sticky.integrate(-18.0f, dt);
+        sticky.collide_heightfield(&hill, 0.0f, 1.0f);
+        i = i + 1;
+    }
+    t.check("full friction slows it far more", sticky.x > roller.x + 1.0f);
+
+    t.section("rays on a heightfield");
+    let down = ray_heightfield(0.0f, 5.0f, 0.0f, 0.0f, -1.0f, 0.0f, &flat, 20.0f);
+    t.check("a ray down meets flat ground at its height", down.hit && down.t > 3.99f && down.t < 4.01f && down.ny > 0.99f);
+    let along = ray_heightfield(-9.0f, 5.0f, 0.0f, 1.0f, -0.5f, 0.0f, &flat, 50.0f);
+    t.check("a slanting ray too", along.hit && along.t > 7.9f && along.t < 8.1f);
+    let above = ray_heightfield(0.0f, 5.0f, 0.0f, 1.0f, 0.0f, 0.0f, &flat, 50.0f);
+    t.check("a level ray above the ground misses", !above.hit);
+    let under = ray_heightfield(0.0f, 0.5f, 0.0f, 1.0f, 0.0f, 0.0f, &flat, 50.0f);
+    t.check("one that starts underground hits at 0", under.hit && under.t == 0.0f);
+    let slope_hit = ray_heightfield(5.0f, 10.0f, 5.0f, 0.0f, -1.0f, 0.0f, &hill, 20.0f);
+    t.check("a ray onto the slope has a tilted normal", slope_hit.hit && slope_hit.nx < -0.4f && slope_hit.t > 7.4f && slope_hit.t < 7.6f);
+    t.finish_and_exit();
+}

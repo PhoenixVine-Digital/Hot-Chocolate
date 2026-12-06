@@ -1,0 +1,7 @@
+module ui;
+
+pub struct Config { title: String }
+
+pub fn ui_describe(c: &Config) -> String {
+    return "ui config, title {c.title}";
+}

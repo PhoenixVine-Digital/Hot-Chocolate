@@ -107,6 +107,7 @@ extern class Et = "hc.intellij.HCElementTypes" {
     static PARAM: TiType;
     static LET_STMT: TiType;
     static ANNOTATION: TiType;
+    static USE_DECL: TiType;
     static FIELD_INIT: TiType;
     static VARIANT_PATTERN: TiType;
     static CONST_FN_DECL: TiType;

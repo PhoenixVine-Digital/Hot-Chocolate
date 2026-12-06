@@ -1,0 +1,112 @@
+// `use net;` -- a server and two clients talking over the loopback address inside one program. Every line should print true.
+use net;
+use result;
+use option;
+use vec;
+
+// Calls `hub.update` and the clients' polls until a message shows up (messages cross the loopback in well under a second).
+fn wait_for(conn: &mut NetConn, hub: &mut NetHub) -> String {
+    var tries = 0;
+    while tries < 400 {
+        hub.update(0.2f);
+        match conn.poll() {
+            Some { value: m } => { return m; }
+            None => {}
+        }
+        tries = tries + 1;
+    }
+    return "<timed out>";
+}
+
+fn wait_hub(hub: &mut NetHub, i: Int) -> String {
+    var tries = 0;
+    while tries < 400 {
+        hub.update(0.2f);
+        match hub.poll(i) {
+            Some { value: m } => { return m; }
+            None => {}
+        }
+        tries = tries + 1;
+    }
+    return "<timed out>";
+}
+
+fn main() {
+    print(net_escape("a\nb\\c") == "a\\nb\\\\c");                                // true
+    print(net_unescape(net_escape("line1\nline2\r\n\\n end")) == "line1\nline2\r\n\\n end");   // true: round trip
+
+    match net_host(0) {
+        Err { error: why } => { print(false); }
+        Ok { value: server } => {
+            var hub = server;
+            let port = hub.port();
+            print(port > 0);                                                    // true: a free port was chosen
+            match net_connect("127.0.0.1", port) {
+                Err { error: why } => { print(false); }
+                Ok { value: client } => {
+                    var a = client;
+                    var joined = 0;
+                    var tries = 0;
+                    while joined == 0 && tries < 100 {
+                        joined = hub.update(0.2f);
+                        tries = tries + 1;
+                    }
+                    print(joined == 1 && hub.count() == 1 && a.is_open());     // true: the server took the client in
+                    print(a.send("hello server"));                              // true
+                    print(wait_hub(&mut hub, 0) == "hello server");             // true
+                    print(hub.send(0, "hi\nthere \\ é"));                  // true: any text goes through
+                    print(wait_for(&mut a, &mut hub) == "hi\nthere \\ é");   // true
+                    // a message sent in two pieces arrives whole only when finished: two sends arrive in order
+                    a.send("one");
+                    a.send("two");
+                    print(wait_hub(&mut hub, 0) == "one");                      // true
+                    print(wait_hub(&mut hub, 0) == "two");                      // true
+                    // nothing waiting gives None straight away
+                    var quiet = true;
+                    match hub.poll(0) {
+                        Some { value: m } => { quiet = false; }
+                        None => {}
+                    }
+                    print(quiet);                                               // true
+
+                    // a second client and a broadcast
+                    match net_connect("127.0.0.1", port) {
+                        Err { error: why } => { print(false); }
+                        Ok { value: client2 } => {
+                            var b = client2;
+                            var n = 0;
+                            tries = 0;
+                            while hub.count() < 2 && tries < 100 {
+                                n = n + hub.update(0.2f);
+                                tries = tries + 1;
+                            }
+                            print(hub.count() == 2 && hub.id_at(0) != hub.id_at(1));   // true
+                            hub.broadcast("all");
+                            print(wait_for(&mut a, &mut hub) == "all" && wait_for(&mut b, &mut hub) == "all");   // true
+
+                            // a client leaves: the hub notices and can drop it
+                            let leaving_id = hub.id_at(0);
+                            a.close();
+                            print(!a.is_open() && !a.send("x"));                // true
+                            tries = 0;
+                            while hub.is_open(0) && tries < 100 {
+                                hub.update(0.6f);
+                                tries = tries + 1;
+                            }
+                            print(!hub.is_open(0) && hub.is_open(1));           // true: noticed
+                            print(hub.drop_closed() == 1 && hub.count() == 1 && hub.id_at(0) != leaving_id);   // true
+                            print(hub.index_of_id(leaving_id) == -1);           // true
+                            b.close();
+                        }
+                    }
+                }
+            }
+            hub.close();
+        }
+    }
+    // no server there: an error, not a crash
+    match net_connect("127.0.0.1", 1) {
+        Err { error: why } => { print(true); }
+        Ok { value: c } => { print(false); }
+    }
+}

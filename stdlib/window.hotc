@@ -191,7 +191,7 @@ impl Window {
     // directly for now, same "convenience wrapper, not the only way in" precedent `PhoenixPool`
     // itself sets over raw `java.util.concurrent`.
     //
-    // **Bumped from 3.3 to 4.3, 2026-09-25** -- see `IDEAS.md`'s own "`@gpu` -- GPU compute
+    // **Bumped from 3.3 to 4.3, 2026-09-25** -- the now-removed `IDEAS.md`'s "`@gpu` -- GPU compute
     // functions" entry. Compute shaders (`GL_ARB_compute_shader`) need GL 4.3+; there is only ONE
     // context-creation point in the whole stdlib (this one), so a `@gpu`-using program needs it
     // bumped here rather than through a second, opt-in context path. Real, disclosed compatibility

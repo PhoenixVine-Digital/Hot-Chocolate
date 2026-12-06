@@ -34,6 +34,7 @@ class HCDebugState(environment: ExecutionEnvironment, private val filePath: Stri
                 "Could not find a Gradle project (gradlew/gradlew.bat) above '$filePath' -- " +
                     "debugging a .hotc file needs a HotChocolate compiler checkout whose 'run' task is wired to hc.MainKt.",
             )
+        HCDebugTarget.launched = file.absolutePath
         val gradlew = File(gradleRoot, if (SystemInfo.isWindows) "gradlew.bat" else "gradlew")
         val commandLine = GeneralCommandLine(gradlew.path, "run", "--args=run ${file.absolutePath} --debug=$port", "--console=plain")
             .withWorkDirectory(gradleRoot)

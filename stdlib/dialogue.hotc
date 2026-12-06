@@ -1,0 +1,240 @@
+// Branching conversations -- `use dialogue;`. See stdlib/README.md. Depends on `vec`, `json` and `collections`.
+//
+// A conversation is a set of named nodes. A node has a speaker and a line, and either one way on (`say`) or choices (`ask`). A choice can need a fact to be true (the
+// player has the key, an earlier answer was "yes") and a node can set a fact when it is reached, so what was said earlier changes what is offered later.
+//
+//     var talk = Dialogue::new();
+//     talk.say("hello", "Guard", "Halt. Who goes there?", "ask");
+//     talk.ask("ask", "Guard", "Well?");
+//     talk.option("ask", "I have the pass.", "let_in", "has_pass");       // only offered while the fact "has_pass" is true
+//     talk.option("ask", "Just passing through.", "refuse", "");
+//     talk.say("let_in", "Guard", "Go on through.", "");                 // "" ends the conversation
+//     talk.say("refuse", "Guard", "Not today.", "");
+//     talk.set_fact("has_pass", true);
+//
+//     talk.start("hello");
+//     while !talk.finished() {
+//         show(talk.speaker(), talk.text());
+//         if talk.option_count() > 0 { talk.choose(player_pick); } else { talk.advance(); }
+//     }
+//
+// The same thing from a JSON file (`dialogue_from_json`):
+//     { "nodes": { "hello": { "speaker": "Guard", "text": "Halt.", "next": "ask" },
+//                  "ask":   { "speaker": "Guard", "text": "Well?", "sets": "asked",
+//                             "options": [ { "label": "I have the pass.", "goto": "let_in", "if": "has_pass" },
+//                                          { "label": "Just passing through.", "goto": "refuse" } ] } } }
+// A choice's `if` can be a fact name, or `!name` for "while the fact is false". The text can be a `locale` key too: the game decides what `text()` means.
+
+pub struct Dialogue {
+    names: Vec<String>,        // per node
+    speakers: Vec<String>,
+    texts: Vec<String>,
+    nexts: Vec<String>,        // the node a plain line leads to; "" ends
+    sets: Vec<String>,         // the fact made true on reaching it ("" none)
+    opt_node: Vec<Int>,        // per option: which node it belongs to
+    opt_label: Vec<String>,
+    opt_goto: Vec<String>,
+    opt_if: Vec<String>,
+    fact_names: Vec<String>,
+    fact_values: Vec<Int>,
+    at: Int,                   // the node being shown, -1 when finished
+}
+
+impl Dialogue {
+    static fn new() -> Dialogue {
+        return Dialogue { names: Vec<String> { data: [], len: 0 }, speakers: Vec<String> { data: [], len: 0 }, texts: Vec<String> { data: [], len: 0 },
+            nexts: Vec<String> { data: [], len: 0 }, sets: Vec<String> { data: [], len: 0 }, opt_node: Vec<Int> { data: [], len: 0 },
+            opt_label: Vec<String> { data: [], len: 0 }, opt_goto: Vec<String> { data: [], len: 0 }, opt_if: Vec<String> { data: [], len: 0 },
+            fact_names: Vec<String> { data: [], len: 0 }, fact_values: Vec<Int> { data: [], len: 0 }, at: -1 };
+    }
+
+    fn node_index(&self, name: String) -> Int {
+        var i = 0;
+        while i < self.names.length() {
+            if self.names.get(i) == name { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    fn add_node(&mut self, name: String, speaker: String, text: String, next: String) -> Int {
+        var at = self.node_index(name);
+        if at < 0 {
+            self.names.push(name);
+            self.speakers.push(speaker);
+            self.texts.push(text);
+            self.nexts.push(next);
+            self.sets.push("");
+            return self.names.length() - 1;
+        }
+        self.speakers.set(at, speaker);
+        self.texts.set(at, text);
+        self.nexts.set(at, next);
+        return at;
+    }
+
+    // A line that leads to node `next` ("" to end the conversation).
+    fn say(&mut self, name: String, speaker: String, text: String, next: String) {
+        self.add_node(name, speaker, text, next);
+    }
+
+    // A line followed by choices, which are added with `option`.
+    fn ask(&mut self, name: String, speaker: String, text: String) {
+        self.add_node(name, speaker, text, "");
+    }
+
+    // A choice of node `node`: its label, where it leads and the fact it needs ("" for none, "!name" for a fact that must be false).
+    fn option(&mut self, node: String, label: String, goto: String, requires: String) {
+        let at = self.node_index(node);
+        if at < 0 { return; }
+        self.opt_node.push(at);
+        self.opt_label.push(label);
+        self.opt_goto.push(goto);
+        self.opt_if.push(requires);
+    }
+
+    // Reaching node `node` makes fact `fact` true.
+    fn on_enter(&mut self, node: String, fact: String) {
+        let at = self.node_index(node);
+        if at >= 0 { self.sets.set(at, fact); }
+    }
+
+    fn fact_index(&self, name: String) -> Int {
+        var i = 0;
+        while i < self.fact_names.length() {
+            if self.fact_names.get(i) == name { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    fn set_fact(&mut self, name: String, value: Bool) {
+        var v = 0;
+        if value { v = 1; }
+        let at = self.fact_index(name);
+        if at < 0 {
+            self.fact_names.push(name);
+            self.fact_values.push(v);
+        } else {
+            self.fact_values.set(at, v);
+        }
+    }
+
+    fn fact(&self, name: String) -> Bool {
+        let at = self.fact_index(name);
+        return at >= 0 && self.fact_values.get(at) != 0;
+    }
+
+    // Does the condition hold: "" always, "name" while the fact is true, "!name" while it is false.
+    fn holds(&self, condition: String) -> Bool {
+        if condition == "" { return true; }
+        if condition.length() > 1 && condition.substring(0, 1) == "!" { return !self.fact(condition.substring(1, condition.length())); }
+        return self.fact(condition);
+    }
+
+    // Begins at node `name` (nothing happens, and the conversation is finished, if there is no such node).
+    fn start(&mut self, name: String) {
+        self.enter(self.node_index(name));
+    }
+
+    fn enter(&mut self, node: Int) {
+        self.at = node;
+        if node >= 0 && self.sets.get(node) != "" { self.set_fact(self.sets.get(node), true); }
+    }
+
+    fn finished(&self) -> Bool {
+        return self.at < 0;
+    }
+
+    fn current(&self) -> String {
+        if self.at < 0 { return ""; }
+        return self.names.get(self.at);
+    }
+
+    fn speaker(&self) -> String {
+        if self.at < 0 { return ""; }
+        return self.speakers.get(self.at);
+    }
+
+    fn text(&self) -> String {
+        if self.at < 0 { return ""; }
+        return self.texts.get(self.at);
+    }
+
+    // The option (counting only those whose condition holds) number `k`, as an index into the option lists; -1 when there is none.
+    fn visible_option(&self, k: Int) -> Int {
+        if self.at < 0 { return -1; }
+        var seen = 0;
+        var i = 0;
+        while i < self.opt_node.length() {
+            if self.opt_node.get(i) == self.at && self.holds(self.opt_if.get(i)) {
+                if seen == k { return i; }
+                seen = seen + 1;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // How many choices are on offer now (0 for a plain line).
+    fn option_count(&self) -> Int {
+        var n = 0;
+        while self.visible_option(n) >= 0 {
+            n = n + 1;
+        }
+        return n;
+    }
+
+    fn option_label(&self, k: Int) -> String {
+        let i = self.visible_option(k);
+        if i < 0 { return ""; }
+        return self.opt_label.get(i);
+    }
+
+    // Takes choice number `k` of those on offer; true when there was one.
+    fn choose(&mut self, k: Int) -> Bool {
+        let i = self.visible_option(k);
+        if i < 0 { return false; }
+        self.enter(self.node_index(self.opt_goto.get(i)));
+        return true;
+    }
+
+    // Goes on from a plain line (to its `next`, or ends). With choices on offer it does nothing and says false: choose one.
+    fn advance(&mut self) -> Bool {
+        if self.at < 0 || self.option_count() > 0 { return false; }
+        self.enter(self.node_index(self.nexts.get(self.at)));
+        return true;
+    }
+}
+
+// A conversation from the JSON shape in the notes at the top. A node that has `options` is a question, one without is a plain line leading to its `next`.
+pub fn dialogue_from_json(j: &Json) -> Dialogue {
+    var d = Dialogue::new();
+    let nodes = json_get_or_null(j, "nodes");
+    let names = json_keys(&nodes);
+    var i = 0;
+    while i < names.length() {
+        let n = json_get_or_null(&nodes, names.get(i));
+        d.say(names.get(i), json_as_string(&json_get_or_null(&n, "speaker"), ""), json_as_string(&json_get_or_null(&n, "text"), ""), json_as_string(&json_get_or_null(&n, "next"), ""));
+        let fact = json_as_string(&json_get_or_null(&n, "sets"), "");
+        if fact != "" { d.on_enter(names.get(i), fact); }
+        i = i + 1;
+    }
+    i = 0;
+    while i < names.length() {
+        let n = json_get_or_null(&nodes, names.get(i));
+        let options = json_get_or_null(&n, "options");
+        var k = 0;
+        while k < json_len(&options) {
+            match json_at(&options, k) {
+                Some { value: o } => {
+                    d.option(names.get(i), json_as_string(&json_get_or_null(&o, "label"), ""), json_as_string(&json_get_or_null(&o, "goto"), ""), json_as_string(&json_get_or_null(&o, "if"), ""));
+                }
+                None => {}
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return d;
+}

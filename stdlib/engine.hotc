@@ -56,7 +56,7 @@
 //
 // Every game gets these for free, as environment variables: `ENGINE_VSYNC=0` (uncapped frame rate, for measuring), `ENGINE_AUTOCLOSE=s` (quit after s
 // seconds), `ENGINE_SNAPSHOT=file.png` (write the frame as a picture at frame `ENGINE_SNAPSHOT_FRAME`, 90 by default; time then steps evenly so the
-// picture is the same every run), `ENGINE_POST=off` (skip the render target and effects), `ENGINE_MUTE=1` (silence), `ENGINE_UI=off` (no panels drawn), `ENGINE_STATS=1`, `ENGINE_MSAA=n` (samples a pixel, 0 for none),
+// picture is the same every run), `ENGINE_POST=off` (skip the render target and effects), `ENGINE_MUTE=1` (silence), `ENGINE_UI=off` (no panels drawn), `ENGINE_STATS=1`, `ENGINE_WATCH=1` (files loaded through `eng.assets` are read again when they change), `ENGINE_SHADERS=dir` (the post-effect shader is read from `dir/postfx.vert` and `dir/postfx.frag` and rebuilt when saved), `ENGINE_MSAA=n` (samples a pixel, 0 for none),
 // `ENGINE_FULLSCREEN=1` (start fullscreen), `ENGINE_MOUSE=<frame>:<x>,<y>,<down>;...` (from that frame on the mouse is there, the left button down when 1: a click is two entries, down then up) and `ENGINE_KEYS=<frame>:<key>;...` (that key is pressed in that frame), `ENGINE_RESIZE=<w>x<h>@<frame>` (resize the window at that frame: a test hook) (print the frame times when the game stops).
 
 extern class EnvEng = "java.lang.System" {
@@ -594,6 +594,9 @@ impl Engine {
         };
         // ENGINE_WATCH=1: files loaded through `eng.assets` are read again when they change
         if EnvEng::getenv("ENGINE_WATCH") != null { engine.assets.set_watch(true); }
+        // ENGINE_SHADERS=dir: the post-effect pass is read from dir/postfx.vert and dir/postfx.frag (written there on first use) and rebuilt when they are saved
+        let shader_dir = EnvEng::getenv("ENGINE_SHADERS");
+        if shader_dir != null { engine.fx.watch(shader_dir); }
         // ENGINE_OVERLAY=1 starts with the overlay on; ENGINE_CONSOLE="cmd;cmd" opens the console and runs those commands (for pictures and tests)
         if EnvEng::getenv("ENGINE_OVERLAY") != null { engine.dbg.overlay = true; }
         let console_text = EnvEng::getenv("ENGINE_CONSOLE");

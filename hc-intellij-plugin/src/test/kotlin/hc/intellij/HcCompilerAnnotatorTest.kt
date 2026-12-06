@@ -425,4 +425,83 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
         val msgs = errors(src).mapNotNull { it.description }
         assertTrue("unexpected error(s): $msgs", msgs.isEmpty())
     }
+
+    fun `test own self consumes the receiver and the later use is underlined`() {
+        val src = "struct A { n: Int }\nstruct B { n: Int }\nimpl A {\n    fn next(own self) -> B { return B { n: self.n }; }\n    fn peek(&self) -> Int { return self.n; }\n}\n" +
+            "fn main() {\n    let a = A { n: 1 };\n    let p = a.peek();\n    let b = a.next();\n    let q = a.peek();\n}\n"
+        val hit = errors(src).firstOrNull { it.description?.contains("use of moved value 'a'") == true }
+        assertNotNull("expected a move error after 'own self', got ${errors(src).map { it.description }}", hit)
+        assertEquals("a", src.substring(hit!!.startOffset, hit.endOffset))
+        assertEquals(src.lastIndexOf("a.peek()"), hit.startOffset)
+        // the borrowing call before the consuming one is fine
+        assertEquals(1, errors(src).count { it.description?.contains("moved") == true })
+    }
+
+    fun `test a phantom generic impl is accepted`() {
+        val ok = "struct Loading { }\nstruct Ready { }\nstruct Tex<S> { path: String }\n" +
+            "impl Tex<Loading> {\n    fn poll(own self) -> Tex<Ready> { return Tex<Ready> { path: self.path }; }\n}\n" +
+            "impl Tex<Ready> {\n    fn draw(&self) -> String { return self.path; }\n}\n" +
+            "fn main() {\n    let t = Tex<Loading> { path: \"a\" };\n    let r = t.poll();\n    let s = r.draw();\n}\n"
+        assertEquals("no errors expected, got ${errors(ok).map { it.description }}", 0, errors(ok).size)
+    }
+
+    fun `test a method from another instantiation is underlined on the call`() {
+        val src = "struct Loading { }\nstruct Ready { }\nstruct Tex<S> { path: String }\n" +
+            "impl Tex<Loading> {\n    fn poll(&self) -> Tex<Ready> { return Tex<Ready> { path: self.path }; }\n}\n" +
+            "impl Tex<Ready> {\n    fn draw(&self) -> String { return self.path; }\n}\n" +
+            "fn main() {\n    let t = Tex<Loading> { path: \"a\" };\n    let s = t.draw();\n}\n"
+        val hit = errors(src).firstOrNull { it.description?.contains("no method 'draw' on 'Tex\$Loading'") == true }
+        assertNotNull("expected the per-instantiation error, got ${errors(src).map { it.description }}", hit)
+    }
+
+    fun `test a per-instantiation impl in another file than its struct still applies to its instantiation only`() {
+        myFixture.addFileToProject("ph/types.hotc", "pub struct Loading { }\npub struct Ready { }\npub struct Tex<S> { path: String }\n")
+        myFixture.addFileToProject("ph/impls.hotc",
+            "impl Tex<Loading> {\n    fn poll(&self) -> Tex<Ready> { return Tex<Ready> { path: self.path }; }\n}\n" +
+                "impl Tex<Ready> {\n    fn draw(&self) -> String { return self.path; }\n}\n")
+        val vf = myFixture.addFileToProject("ph/main.hotc",
+            "fn main() {\n    let t = Tex<Loading> { path: \"a\" };\n    let s = t.draw();\n}\n").virtualFile
+        val msgs = errorsOf(vf)
+        assertTrue("expected the per-instantiation error, got: $msgs", msgs.any { it.contains("no method 'draw'") })
+    }
+
+    fun `test a static of another instantiation is reported`() {
+        val src = "struct Loading { }\nstruct Ready { }\nstruct Tex<S> { path: String }\n" +
+            "impl Tex<Ready> {\n    static fn blank() -> Tex<Ready> { return Tex<Ready> { path: \"b\" }; }\n}\n" +
+            "fn main() {\n    let ok = Tex::<Ready>::blank();\n    let bad = Tex::<Loading>::blank();\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue("expected an error for the Loading static, got $msgs", msgs.any { it.contains("blank") })
+        assertEquals(1, msgs.count { it.contains("blank") })
+    }
+
+    // Language conveniences of 2026-12 (see examples/compiler_fixes.hotc): the editor must neither underline them nor show a syntax error.
+    fun `test two strings can be ordered with less-than and greater-than`() {
+        val src = "fn main() {\n    let a = \"apple\" < \"pear\";\n    let b = \"pear\" >= \"fig\";\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue("unexpected error(s): $msgs", msgs.isEmpty())
+    }
+
+    fun `test the regex and trimming string methods are known`() {
+        val src = "fn main() {\n    let a = \"a1\".matches(\"[a-z][0-9]\");\n    let b = \"a1\".replaceAll(\"[0-9]\", \"#\");\n" +
+            "    let c = \" x \".strip();\n    let d = \" \".isBlank();\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue("unexpected error(s): $msgs", msgs.isEmpty())
+    }
+
+    fun `test a static call on a generic type with its arguments written out has no errors`() {
+        val src = "struct Stack<T> { items: [T] }\nimpl Stack<T> {\n    static fn make() -> Stack<T> { return Stack<T> { items: [] }; }\n}\n" +
+            "fn main() {\n    let s = Stack<Int>::make();\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue("unexpected error(s): $msgs", msgs.isEmpty())
+        // and the syntax tree has no error marker either
+        val psi = myFixture.file
+        val bad = com.intellij.psi.util.PsiTreeUtil.findChildrenOfType(psi, com.intellij.psi.PsiErrorElement::class.java)
+        assertTrue("syntax error(s): ${bad.map { it.errorDescription }}", bad.isEmpty())
+    }
+
+    fun `test a whole number too big for Int says to write an L`() {
+        val src = "fn main() {\n    let big = 3000000000;\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue("expected the too-big message, got $msgs", msgs.any { it.contains("too big for an Int") && it.contains("3000000000L") })
+    }
 }

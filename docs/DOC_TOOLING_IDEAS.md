@@ -1,7 +1,7 @@
 # Documentation tooling ideas
 
 **Status note: the prerequisites are done — nothing in this file itself
-has been built yet.** As of 2026-09-03, `selfhost/` has both real
+has been built yet except the first entry, `hc doc --check`.** As of 2026-09-03, `selfhost/` has both real
 structured `///` doc comments (attachment, `@param`/`@returns`/
 `@example`/`@warning`/`@see`/`@deprecated` parsed into real sections,
 `@see` resolved against the live symbol table as a real compile error
@@ -20,7 +20,10 @@ a bad idea on reflection.
 
 ## Cheap, build these first — direct payoff from what's already shipped
 
-### Doc coverage report (`hc doc --check`)
+### Doc coverage report (`hc doc --check`) — BUILT 2026-12-05
+
+Built as described below (`--minimum N` included); see `docs/ARCHITECTURE.md` for the details
+(synthesized fns are skipped, structs are reported by file without a line). The rest of this file is still unbuilt.
 
 ```
 $ hc doc --check src/

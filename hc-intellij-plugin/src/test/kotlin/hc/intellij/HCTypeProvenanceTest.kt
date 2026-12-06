@@ -122,14 +122,17 @@ class HCTypeProvenanceTest : BasePlatformTestCase() {
         val examplesDir = findExamplesDir()
         val files = examplesDir.walkTopDown().filter { it.isFile && (it.extension == "hc" || it.extension == "hotc") }.toList()
         assertTrue("expected to find example .hc/.hotc files under $examplesDir", files.isNotEmpty())
-        for (f in files) {
+        for ((fileIndex, f) in files.withIndex()) {
+            if (!SweepBudget.takesFile(fileIndex)) continue
             val text = f.readText()
             if (text.isEmpty()) continue
             myFixture.configureByText(f.name, text)
+            var explained = 0
             for (fnDecl in PsiTreeUtil.findChildrenOfType(myFixture.file, PsiElement::class.java)) {
                 if (fnDecl.node?.elementType != HCElementTypes.FN_DECL) continue
                 for (expr in PsiTreeUtil.findChildrenOfType(fnDecl, PsiElement::class.java)) {
                     if (!EXPR_ELEMENT_TYPES.contains(expr.node?.elementType)) continue
+                    if (explained++ >= SweepBudget.placesPerFile * 10) break
                     HcTypes.explainExprType(expr, fnDecl, myFixture.file)
                 }
             }

@@ -1,0 +1,5 @@
+// Expected: a compile error -- a String does not fit a declared Int (it used to compile and print "hi").
+fn main() {
+    let x: Int = "hi";
+    print(x);
+}

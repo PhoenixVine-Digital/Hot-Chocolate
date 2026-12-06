@@ -1,0 +1,133 @@
+// `use inventory;` -- slots that hold stacks of items, moving them about, crafting, and saving. Every line should print true.
+use inventory;
+use json;
+use vec;
+
+fn main() {
+    let WOOD = 1;
+    let STONE = 2;
+    let PLANK = 3;
+    let SWORD = 4;
+
+    var pack = Container::new(4, 64);
+    print(pack.slots() == 4 && pack.free_slots() == 4 && !pack.is_full() && pack.count_of(WOOD) == 0);   // true
+
+    // adding fills stacks: 100 wood is 64 + 36
+    print(pack.add(WOOD, 100) == 0);                                              // true: all fitted
+    print(pack.count_of(WOOD) == 100 && pack.slot_item(0) == WOOD && pack.slot_count(0) == 64 && pack.slot_count(1) == 36 && pack.free_slots() == 2);   // true
+    // topping up the partial stack first, then a new slot
+    print(pack.add(WOOD, 40) == 0 && pack.slot_count(1) == 64 && pack.slot_count(2) == 12);   // true
+    // more than fits: the rest is handed back
+    print(pack.add(STONE, 200) == 200 - 64 && pack.is_full() && pack.count_of(STONE) == 64);   // true: 4 slots, 3 of wood, 1 of stone: 136 stone left over
+    print(pack.add(PLANK, 1) == 1);                                               // true: no room at all
+
+    // removal is all or nothing
+    print(!pack.remove(WOOD, 500) && pack.count_of(WOOD) == 140);                 // true: not enough, nothing taken
+    print(pack.remove(WOOD, 20) && pack.count_of(WOOD) == 120 && pack.slot_item(2) == -1 && pack.slot_count(1) == 56);   // true: the last wood slot (12) emptied, then 8 from the one before
+    print(pack.has(STONE, 64) && !pack.has(STONE, 65));                           // true
+
+    // per-item limits: a sword does not stack
+    var gear = Container::new(3, 64);
+    gear.set_stack_limit(SWORD, 1);
+    print(gear.add(SWORD, 2) == 0 && gear.slot_count(0) == 1 && gear.slot_count(1) == 1 && gear.free_slots() == 1);   // true
+    print(gear.room_for(SWORD) == 1 && gear.room_for(WOOD) == 64);                // true
+
+    // moving between containers: only what fits goes
+    var chest = Container::new(1, 10);
+    print(pack.move_to(&mut chest, 0, 64) == 10 && chest.count_of(WOOD) == 10 && pack.slot_count(0) == 54);   // true: the chest holds 10
+    print(pack.move_to(&mut chest, 0, 5) == 0);                                   // true: the chest is full
+    print(pack.take_slot(0, 4) == 4 && pack.slot_count(0) == 50 && pack.take_slot(0, 999) == 50 && pack.slot_item(0) == -1);   // true
+
+    // set_slot and clear
+    var s = Container::new(2, 5);
+    s.set_slot(0, WOOD, 9);
+    print(s.slot_count(0) == 5);                                                  // true: clamped to the limit
+    s.set_slot(1, STONE, 3);
+    s.clear();
+    print(s.free_slots() == 2 && s.slot_item(0) == -1);                           // true
+
+    // crafting: 1 wood makes 4 planks
+    var bag = Container::new(3, 64);
+    bag.add(WOOD, 3);
+    var recipe = CraftRecipe::new(1.0f);
+    recipe.needs(WOOD, 1);
+    recipe.makes(PLANK, 4);
+    print(can_craft(&bag, &recipe) && craft(&mut bag, &recipe));                  // true
+    print(bag.count_of(WOOD) == 2 && bag.count_of(PLANK) == 4);                   // true
+    craft(&mut bag, &recipe);
+    craft(&mut bag, &recipe);
+    print(bag.count_of(WOOD) == 0 && bag.count_of(PLANK) == 12);                  // true
+    print(!can_craft(&bag, &recipe) && !craft(&mut bag, &recipe) && bag.count_of(PLANK) == 12);   // true: nothing left to craft from
+
+    // a craft that has nowhere to put its output does nothing at all
+    var tight = Container::new(1, 64);
+    tight.add(WOOD, 1);
+    var big = CraftRecipe::new(1.0f);
+    big.needs(WOOD, 1);
+    big.makes(SWORD, 1);
+    tight.set_stack_limit(WOOD, 1);
+    // the wood's slot is freed by the craft, so the sword fits there
+    print(can_craft(&tight, &big) && craft(&mut tight, &big) && tight.count_of(SWORD) == 1 && tight.count_of(WOOD) == 0);   // true
+    var full = Container::new(1, 64);
+    full.add(STONE, 64);
+    full.add(WOOD, 1);
+    print(!can_craft(&full, &big) && full.count_of(STONE) == 64);                 // true: no wood to take, and nowhere to put the sword
+
+    // saving and loading round-trips
+    let saved = container_to_json(&pack);
+    let back = container_from_json(&saved);
+    print(back.slots() == pack.slots() && back.count_of(WOOD) == pack.count_of(WOOD) && back.count_of(STONE) == pack.count_of(STONE));   // true
+    var i = 0;
+    var same = true;
+    while i < pack.slots() {
+        if back.slot_item(i) != pack.slot_item(i) || back.slot_count(i) != pack.slot_count(i) { same = false; }
+        i = i + 1;
+    }
+    print(same);                                                                  // true
+
+    // a copy is independent
+    var dup = pack.copy();
+    dup.clear();
+    print(pack.count_of(WOOD) > 0 && dup.count_of(WOOD) == 0);                    // true
+
+    // ---- a machine working over time ----
+    var shop = Container::new(4, 64);
+    shop.add(1, 5);
+    var plank = CraftRecipe::new(2.0f);
+    plank.needs(1, 1);
+    plank.makes(2, 4);
+    var saw = Crafter::new();
+    print(saw.step(&mut shop, &plank, 0.5f) == 0 && saw.is_busy() && shop.count_of(1) == 4 && shop.count_of(2) == 0);   // true: took a log, working
+    print(saw.fraction(&plank) > 0.2f && saw.fraction(&plank) < 0.3f);   // true: a quarter through
+    print(saw.step(&mut shop, &plank, 1.5f) == 1 && shop.count_of(2) == 4);   // true: finished after 2 seconds in all (and it began the next one)
+    print(saw.is_busy() && shop.count_of(1) == 3);                       // true: the next craft started by itself
+    print(saw.step(&mut shop, &plank, 10.0f) == 4 && shop.count_of(1) == 0 && shop.count_of(2) == 20);   // true: 4 more crafts, then out of logs
+    print(!saw.is_busy());                                               // true: idle when it has nothing to work on
+    // no room for the output: waits finished, then goes on when room appears
+    var tiny = Container::new(2, 10);
+    tiny.add(1, 3);
+    var smelt = CraftRecipe::new(1.0f);
+    smelt.needs(1, 1);
+    smelt.makes(7, 1);
+    var oven = Crafter::new();
+    oven.step(&mut tiny, &smelt, 1.0f);
+    print(tiny.count_of(7) == 1 && tiny.count_of(1) == 1);   // true: one made, the next already started (a log taken)
+    var full = Container::new(1, 1);
+    full.add(9, 1);
+    var jam = Crafter::new();
+    var one = CraftRecipe::new(1.0f);
+    one.needs(9, 1);
+    one.makes(8, 1);
+    jam.step(&mut full, &one, 1.0f);                         // takes the 9, makes 8: fits (the slot was freed)
+    print(full.count_of(8) == 1);                            // true
+    var blocked = Container::new(2, 1);
+    blocked.add(1, 1);
+    blocked.add(5, 1);
+    var jam2 = Crafter::new();
+    var r2 = CraftRecipe::new(1.0f);
+    r2.needs(1, 1);
+    r2.makes(6, 2);
+    print(jam2.step(&mut blocked, &r2, 5.0f) == 0 && !jam2.is_busy() && blocked.count_of(1) == 1);   // true: outputs would not fit, so it never starts
+    blocked.remove(5, 1);
+    print(jam2.step(&mut blocked, &r2, 5.0f) == 1 && blocked.count_of(6) == 2);   // true: with room made, it runs
+}

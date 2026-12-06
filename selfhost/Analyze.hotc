@@ -295,6 +295,7 @@ pub fn analyze_sources(sources: &Vec<String>, target: Int) -> Vec<Diag> {
 }
 
 fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
+    reset_fn_lines();
     var diags = diag_vec_new();
     var merged = parse_source_string("");
     var fn_files = registry_new("__init__", -1);

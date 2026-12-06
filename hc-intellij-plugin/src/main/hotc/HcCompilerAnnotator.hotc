@@ -88,3 +88,32 @@ impl HcAnnotator for HcCompilerAnnotator {
         HcHost::markProblems(element as HcPsiFile, hasErrors);
     }
 }
+
+// What the IDE's background annotator (HcExternalAnnotator.kt) calls, by reflection, OFF the read lock: the compiler's diagnostics for
+// these sources (the open file first) flattened to strings, six per diagnostic: file index, start, end, severity (0 error, 1 warning), message, hint.
+pub fn ca_diagnostics(all: [String]) -> TiArrayList {
+    let out = TiArrayList::new();
+    var sources = vec_of(all[0]);
+    var next = 1;
+    while next < all.length {
+        sources.push(all[next]);
+        next = next + 1;
+    }
+    let diags = analyze_sources(&sources, 17);
+    var i = 0;
+    while i < diags.length() {
+        let d = diags.get(i);
+        let f = d.file;
+        let s = d.start;
+        let e = d.end;
+        let sev = d.severity;
+        ti_add_str(&out, "{f}");
+        ti_add_str(&out, "{s}");
+        ti_add_str(&out, "{e}");
+        ti_add_str(&out, "{sev}");
+        ti_add_str(&out, d.message);
+        ti_add_str(&out, d.hint);
+        i = i + 1;
+    }
+    return out;
+}

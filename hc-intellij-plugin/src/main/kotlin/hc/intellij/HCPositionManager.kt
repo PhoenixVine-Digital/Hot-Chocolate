@@ -71,7 +71,8 @@ class HCPositionManager(private val process: DebugProcess) : PositionManager {
     }
 
     private fun findHcFile(name: String): PsiFile? {
-        val vFile = FilenameIndex.getVirtualFilesByName(project, name, GlobalSearchScope.allScope(project)).firstOrNull() ?: return null
+        val candidates = FilenameIndex.getVirtualFilesByName(project, name, GlobalSearchScope.allScope(project)).toList()
+        val vFile = HCDebugTarget.pick(candidates.map { it.path }, HCDebugTarget.launched)?.let { path -> candidates.first { it.path == path } } ?: return null
         return PsiManager.getInstance(project).findFile(vFile)
     }
 }
@@ -86,4 +87,25 @@ private fun safeSourceName(type: ReferenceType): String? = try {
 
 class HCPositionManagerFactory : PositionManagerFactory() {
     override fun createPositionManager(process: DebugProcess): PositionManager = HCPositionManager(process)
+}
+
+// A compiled class only records its file's BASE name (`main.hotc`), and plenty of projects have several files with the same
+// name (every example is `examples/<name>/main.hotc`). `launched` is the file the current Debug session started; among
+// same-named candidates the one beside it (same directory, then the closest by shared path prefix) is the one being run.
+object HCDebugTarget {
+    @Volatile
+    var launched: String? = null
+
+    fun pick(candidates: List<String>, launched: String?): String? {
+        if (candidates.size <= 1 || launched == null) return candidates.firstOrNull()
+        val want = launched.replace('\\', '/')
+        fun shared(path: String): Int {
+            val a = path.replace('\\', '/').split('/')
+            val b = want.split('/')
+            var n = 0
+            while (n < a.size - 1 && n < b.size - 1 && a[n] == b[n]) n++
+            return n
+        }
+        return candidates.maxByOrNull { shared(it) }
+    }
 }

@@ -1,0 +1,39 @@
+// `use events;` -- switch event handlers on and off while the program runs. Comes with the language: any `handle ... named label { }` brings it in.
+//
+//     event Hit(target: String, dmg: Int);
+//     handle Hit(t, d) named shield { ... }       // a handler with a name; unnamed handlers are always on
+//     handler_set("Hit", "shield", false);        // from now on emit_Hit skips it
+//     handler_set("Hit", "shield", true);         // and calls it again
+//     handler_is_on("Hit", "shield")              // -> Bool
+//
+// The handlers themselves are still fixed when the program is compiled (that is what keeps `emit_Name` a plain run of calls); this only decides, each time an
+// event is emitted, which of the named ones take part. A name that no handler has is accepted and does nothing, so a typo is not an error: check the spelling.
+
+// the handlers switched off, written "\nEvent.label\n" one after another
+static EV_OFF: String = "\n";
+
+fn ev_key(event: String, label: String) -> String {
+    return event + "." + label + "\n";
+}
+
+// Called by the code the compiler writes for an event with named handlers.
+pub fn handler_on(event: String, label: String) -> Bool {
+    return EV_OFF.indexOf("\n" + ev_key(event, label)) < 0;
+}
+
+pub fn handler_is_on(event: String, label: String) -> Bool {
+    return handler_on(event, label);
+}
+
+pub fn handler_set(event: String, label: String, on: Bool) {
+    let entry = "\n" + ev_key(event, label);
+    let at = EV_OFF.indexOf(entry);
+    if on {
+        if at >= 0 {
+            // cut the entry out but keep the "\n" before it as the separator
+            EV_OFF = EV_OFF.substring(0, at) + EV_OFF.substring(at + entry.length() - 1);
+        }
+    } else {
+        if at < 0 { EV_OFF = EV_OFF + ev_key(event, label); }
+    }
+}

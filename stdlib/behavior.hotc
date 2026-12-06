@@ -1,0 +1,289 @@
+// Behaviour trees for creature and enemy logic -- `use behavior;`. See stdlib/README.md. Depends on `vec`.
+//
+// A tree decides, every tick, what a creature should be DOING. It is built once from small nodes and then ticked each frame; the game tells it the facts it needs
+// (is the player in sight?) and is told which action to carry out (chase? patrol? attack?). Nothing in the tree is code of yours, so a tree is easy to read and
+// to change, and the same tree can steer many creatures (one `Behavior` each).
+//
+//     let CAN_SEE = 0;  let NEAR = 1;           // fact numbers: yours to choose
+//     let CHASE = 0;  let ATTACK = 1;  let PATROL = 2;     // action numbers
+//
+//     var b = Behavior::new();
+//     let attack = b.sequence2(b.condition(NEAR), b.action(ATTACK));            // near the player: attack
+//     let chase  = b.sequence2(b.condition(CAN_SEE), b.action(CHASE));          // can see the player: chase
+//     b.set_root(b.selector3(attack, chase, b.action(PATROL)));                 // the first that works, else patrol
+//
+//     // each frame:
+//     b.set_fact(CAN_SEE, player_in_sight);  b.set_fact(NEAR, player_is_near);
+//     b.tick(eng.dt);
+//     let doing = b.active_action();                    // the action number to carry out now, or -1
+//     if doing == ATTACK { ... }                         // and when an action is finished: b.finish_action(ATTACK, true);
+//
+// Statuses: 1 success, 0 failure, 2 running. The tree is re-read from its root on every tick (so a creature reacts the moment a fact changes) and remembers only
+// timers. Nodes:
+//   condition(id)       succeeds when fact `id` is true, fails otherwise
+//   action(id)          RUNNING until the game reports it done with `finish_action(id, succeeded)`; the report is used by the next tick, then the action runs again
+//   sequence(kids)      tries its children in order, stops at the first that fails or is still running; succeeds when all do. It starts again from its first child on
+//                       EVERY tick, so a condition in front of an action is checked again and again (the creature stops attacking the moment the player is out of reach)
+//   chain(kids)         like a sequence but it REMEMBERS where it is: once a child has succeeded the next tick carries on with the one after it, so a list of steps
+//                       (walk to the door, open it, walk through) runs as a story. A step that fails, or a tick that does not reach the chain, starts it over
+//   selector(kids)      tries its children in order, stops at the first that succeeds or is still running; fails when all fail
+//   invert(kid)         swaps success and failure
+//   succeed(kid)        succeeds whatever the child says (still running while it runs)
+//   wait(seconds)       running until it has been reached on every tick for that long, then succeeds (the wait starts over if a tick does not reach it)
+//   cooldown(secs, kid) runs the child, but after the child succeeds it fails for `secs` seconds (a creature that attacks at most once in a while)
+// Node numbers are handed out by the builder calls above; `set_root` says where the tree starts.
+
+pub struct Behavior {
+    kind: Vec<Int>,        // 0 condition, 1 action, 2 sequence, 3 selector, 4 invert, 5 succeed, 6 wait, 7 cooldown, 8 chain
+    arg: Vec<Int>,         // the fact or action number; for a wrapper (invert, succeed, cooldown) its child
+    seconds: Vec<Float>,   // wait length / cooldown length
+    first: Vec<Int>,       // where this node's children start in `pool` (sequence, selector)
+    count: Vec<Int>,       // how many children
+    pool: Vec<Int>,        // the children of every sequence and selector, one after the other
+    timer: Vec<Float>,     // wait: seconds waited so far; cooldown: the clock time it is ready again
+    stamp: Vec<Int>,       // the tick a wait was last reached on
+    root: Int,
+    facts: Vec<Int>,
+    results: Vec<Int>,     // the game's report of an action (2 running)
+    active: Int,
+    tick_no: Int,
+    clock: Float,
+}
+
+impl Behavior {
+    static fn new() -> Behavior {
+        return Behavior {
+            kind: Vec<Int> { data: [], len: 0 }, arg: Vec<Int> { data: [], len: 0 }, seconds: Vec<Float> { data: [], len: 0 },
+            first: Vec<Int> { data: [], len: 0 }, count: Vec<Int> { data: [], len: 0 }, pool: Vec<Int> { data: [], len: 0 },
+            timer: Vec<Float> { data: [], len: 0 }, stamp: Vec<Int> { data: [], len: 0 },
+            root: -1, facts: Vec<Int> { data: [], len: 0 }, results: Vec<Int> { data: [], len: 0 }, active: -1, tick_no: 0, clock: 0.0f,
+        };
+    }
+
+    fn add_node(&mut self, kind: Int, arg: Int, seconds: Float, first: Int, count: Int) -> Int {
+        self.kind.push(kind);
+        self.arg.push(arg);
+        self.seconds.push(seconds);
+        self.first.push(first);
+        self.count.push(count);
+        self.timer.push(0.0f);
+        self.stamp.push(-10);
+        return self.kind.length() - 1;
+    }
+
+    fn condition(&mut self, fact: Int) -> Int {
+        return self.add_node(0, fact, 0.0f, 0, 0);
+    }
+
+    fn action(&mut self, id: Int) -> Int {
+        return self.add_node(1, id, 0.0f, 0, 0);
+    }
+
+    fn sequence(&mut self, kids: &Vec<Int>) -> Int {
+        return self.group(2, kids);
+    }
+
+    fn selector(&mut self, kids: &Vec<Int>) -> Int {
+        return self.group(3, kids);
+    }
+
+    fn group(&mut self, kind: Int, kids: &Vec<Int>) -> Int {
+        let start = self.pool.length();
+        var i = 0;
+        while i < kids.length() {
+            self.pool.push(kids.get(i));
+            i = i + 1;
+        }
+        return self.add_node(kind, 0, 0.0f, start, kids.length());
+    }
+
+    // The common small groups, so a tree can be written in one line.
+    fn sequence2(&mut self, a: Int, b: Int) -> Int {
+        var kids = Vec<Int> { data: [], len: 0 };
+        kids.push(a);
+        kids.push(b);
+        return self.group(2, &kids);
+    }
+
+    fn chain(&mut self, kids: &Vec<Int>) -> Int {
+        return self.group(8, kids);
+    }
+
+    fn chain2(&mut self, a: Int, b: Int) -> Int {
+        var kids = Vec<Int> { data: [], len: 0 };
+        kids.push(a);
+        kids.push(b);
+        return self.group(8, &kids);
+    }
+
+    fn chain3(&mut self, a: Int, b: Int, c: Int) -> Int {
+        var kids = Vec<Int> { data: [], len: 0 };
+        kids.push(a);
+        kids.push(b);
+        kids.push(c);
+        return self.group(8, &kids);
+    }
+
+    fn sequence3(&mut self, a: Int, b: Int, c: Int) -> Int {
+        var kids = Vec<Int> { data: [], len: 0 };
+        kids.push(a);
+        kids.push(b);
+        kids.push(c);
+        return self.group(2, &kids);
+    }
+
+    fn selector2(&mut self, a: Int, b: Int) -> Int {
+        var kids = Vec<Int> { data: [], len: 0 };
+        kids.push(a);
+        kids.push(b);
+        return self.group(3, &kids);
+    }
+
+    fn selector3(&mut self, a: Int, b: Int, c: Int) -> Int {
+        var kids = Vec<Int> { data: [], len: 0 };
+        kids.push(a);
+        kids.push(b);
+        kids.push(c);
+        return self.group(3, &kids);
+    }
+
+    fn invert(&mut self, kid: Int) -> Int {
+        return self.add_node(4, kid, 0.0f, 0, 0);
+    }
+
+    fn succeed(&mut self, kid: Int) -> Int {
+        return self.add_node(5, kid, 0.0f, 0, 0);
+    }
+
+    fn wait(&mut self, seconds: Float) -> Int {
+        return self.add_node(6, 0, seconds, 0, 0);
+    }
+
+    fn cooldown(&mut self, seconds: Float, kid: Int) -> Int {
+        return self.add_node(7, kid, seconds, 0, 0);
+    }
+
+    fn set_root(&mut self, node: Int) {
+        self.root = node;
+    }
+
+    // Tells the tree whether fact `id` holds now (facts not mentioned are false).
+    fn set_fact(&mut self, id: Int, value: Bool) {
+        while self.facts.length() <= id {
+            self.facts.push(0);
+        }
+        var v = 0;
+        if value { v = 1; }
+        self.facts.set(id, v);
+    }
+
+    fn fact(&self, id: Int) -> Bool {
+        if id < 0 || id >= self.facts.length() { return false; }
+        return self.facts.get(id) != 0;
+    }
+
+    // Reports that action `id` has ended, well (true) or badly (false); the next tick sees it, and after that the action is running again.
+    fn finish_action(&mut self, id: Int, succeeded: Bool) {
+        while self.results.length() <= id {
+            self.results.push(2);
+        }
+        var v = 0;
+        if succeeded { v = 1; }
+        self.results.set(id, v);
+    }
+
+    // Reads the tree from its root with `dt` seconds passed. Returns the root's status (1 success, 0 failure, 2 running); `active_action` says what to do.
+    fn tick(&mut self, dt: Float) -> Int {
+        self.tick_no = self.tick_no + 1;
+        self.clock = self.clock + dt;
+        self.active = -1;
+        if self.root < 0 { return 0; }
+        return self.eval(self.root, dt);
+    }
+
+    // The action the last tick settled on (still running), or -1 when it found none.
+    fn active_action(&self) -> Int {
+        return self.active;
+    }
+
+    fn eval(&mut self, node: Int, dt: Float) -> Int {
+        let k = self.kind.get(node);
+        if k == 0 {
+            if self.fact(self.arg.get(node)) { return 1; }
+            return 0;
+        }
+        if k == 1 {
+            let id = self.arg.get(node);
+            var status = 2;
+            if id >= 0 && id < self.results.length() { status = self.results.get(id); }
+            if status == 2 {
+                self.active = id;
+            } else {
+                // a report is used once
+                self.results.set(id, 2);
+            }
+            return status;
+        }
+        if k == 2 || k == 3 {
+            var i = 0;
+            // a sequence stops at anything but success, a selector at anything but failure
+            while i < self.count.get(node) {
+                let s = self.eval(self.pool.get(self.first.get(node) + i), dt);
+                if k == 2 && s != 1 { return s; }
+                if k == 3 && s != 0 { return s; }
+                i = i + 1;
+            }
+            if k == 2 { return 1; }
+            return 0;
+        }
+        if k == 4 {
+            let s = self.eval(self.arg.get(node), dt);
+            if s == 2 { return 2; }
+            return 1 - s;
+        }
+        if k == 5 {
+            let s = self.eval(self.arg.get(node), dt);
+            if s == 2 { return 2; }
+            return 1;
+        }
+        if k == 6 {
+            // restarts when a tick did not reach it
+            if self.stamp.get(node) != self.tick_no - 1 { self.timer.set(node, 0.0f); }
+            self.stamp.set(node, self.tick_no);
+            self.timer.set(node, self.timer.get(node) + dt);
+            if self.timer.get(node) >= self.seconds.get(node) {
+                self.timer.set(node, 0.0f);
+                self.stamp.set(node, -10);
+                return 1;
+            }
+            return 2;
+        }
+        if k == 8 {
+            // where the chain is (kept in `timer`), forgotten when a tick did not reach it
+            if self.stamp.get(node) != self.tick_no - 1 { self.timer.set(node, 0.0f); }
+            self.stamp.set(node, self.tick_no);
+            var at = self.timer.get(node) as Int;
+            while at < self.count.get(node) {
+                let s = self.eval(self.pool.get(self.first.get(node) + at), dt);
+                if s == 2 {
+                    self.timer.set(node, at as Float);
+                    return 2;
+                }
+                if s == 0 {
+                    self.timer.set(node, 0.0f);
+                    self.stamp.set(node, -10);
+                    return 0;
+                }
+                at = at + 1;
+            }
+            self.timer.set(node, 0.0f);
+            self.stamp.set(node, -10);
+            return 1;
+        }
+        // cooldown
+        if self.clock < self.timer.get(node) { return 0; }
+        let s = self.eval(self.arg.get(node), dt);
+        if s == 1 { self.timer.set(node, self.clock + self.seconds.get(node)); }
+        return s;
+    }
+}

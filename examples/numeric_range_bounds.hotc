@@ -1,4 +1,4 @@
-// Numeric range bounds -- see IDEAS.md's own "Numeric range bounds" entry. `let x: Int<lo..hi>`
+// Numeric range bounds -- the now-removed IDEAS.md's "Numeric range bounds" entry. `let x: Int<lo..hi>`
 // (exclusive) / `Int<lo..=hi>` (inclusive) checks a literal init at COMPILE time (a real, named
 // error, no bytecode generated) and inserts a real RUNTIME bounds check (throwing) for anything
 // else -- "only literal-vs-literal arithmetic gets proven statically, everything else gets a

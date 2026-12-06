@@ -141,16 +141,16 @@ pub enum TokType {
     // as a real, pervasive local/param name throughout their own field-access-type-resolution
     // logic, found the hard way: reserving `on` broke this compiler's own self-compile).
     EVENT, HANDLE,
-    // `const fn name(...) -> Ret { body }` / `const NAME: Type = expr;` -- see `IDEAS.md`'s own
+    // `const fn name(...) -> Ret { body }` / `const NAME: Type = expr;` -- the now-removed `IDEAS.md`'s
     // "Bounded compile-time evaluation (`const fn`)" entry. `Driver.hotc`'s own `eval_const_expr`/
     // `fold_consts` are the only readers.
     CONST,
-    // `macro name(p1, p2, ...) { expr }`, invoked `name!(arg1, arg2)` -- see `IDEAS.md`'s own
+    // `macro name(p1, p2, ...) { expr }`, invoked `name!(arg1, arg2)` -- the now-removed `IDEAS.md`'s
     // "Macros" entry. `Parser.hotc`'s own `macro_decl`/`expand_macro` are the only readers;
     // checked for a self-hosting collision (grepped all 6 selfhost/*.hotc files for a bare
     // `macro` identifier) before reserving it, same discipline `on`'s own header describes.
     MACRO,
-    // `defer EXPR;` / `using NAME = EXPR;` -- see `IDEAS.md`'s own "`defer`/`using` for resource
+    // `defer EXPR;` / `using NAME = EXPR;` -- the now-removed `IDEAS.md`'s "`defer`/`using` for resource
     // cleanup" entry. `Driver.hotc`'s own `check_defer_placement`/`desugar_defers` are the only
     // readers; checked for a self-hosting collision (grepped all 6 selfhost/*.hotc files for a
     // bare `defer`/`using` identifier) before reserving them, same discipline `on`/`macro`'s own

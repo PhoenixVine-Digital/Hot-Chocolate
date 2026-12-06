@@ -1,4 +1,4 @@
-// `defer`/`using` for resource cleanup -- see IDEAS.md's own "`defer`/`using` for resource
+// `defer`/`using` for resource cleanup -- the now-removed IDEAS.md's "`defer`/`using` for resource
 // cleanup" entry and ARCHITECTURE.md's own entry for the full design. Real, disclosed v1 scope,
 // CHECKED not just documented: `defer EXPR;` is legal ONLY as a direct top-level statement of a
 // fn/method body -- never nested inside `if`/`while`/`for`/`match`/`try` -- a real, named compile

@@ -1,0 +1,854 @@
+// Keeping a running game's state across a code change that alters its structs -- `use hotstate;`. See stdlib/README.md. Depends on `vec`.
+//
+// `hotreload/` swaps method bodies into a running program, but the JVM refuses a change to what a struct holds (a field added, removed or retyped): live
+// objects cannot change class. This is the other way to do it, the way Erlang and Elm do: load the new version's classes beside the old, and COPY the
+// live state across, object by object, by field name.
+//
+//     var code = HotCode::load("build", "game", hot_system_loader());   // the folder `hc --watch` writes the game's classes into, and the game's main class
+//     var state = code.call0("make_world");                           // the first state, made by the game's own code
+//     while running {
+//         if code.poll() {                                            // the classes were rebuilt and have settled
+//             state = code.migrate(&state);                           // the old state, as the new version's structs
+//             print(code.report);                                     // what was dropped, and what was defaulted
+//         }
+//         code.call_with("tick", &state);                             // `fn tick(w: &mut World)` in the game
+//     }
+// Keep the game's classes in a folder of their own, not on the host's class path, or the host would find them first and never reload them.
+// A rebuild that fails to compile writes nothing, so the last good version keeps running. See `examples/hotstate/live` for a runnable host and game.
+//
+// What a migration does (every struct and enum of the game is a class with a public field per member):
+//   * a field in both versions keeps its value; one only in the new version gets a default (zero, "", an empty array or list, the first unit variant of an
+//     enum, or what `set_default("Enemy.health", ...)` says, or what the source declares: `@hot_reload struct Enemy { health: Int = 100 }`); one only in the old version is dropped;
+//   * numbers widen or narrow to the new type (`Int` to `Long` to `Float` to `Double`); a change that makes no sense (a struct that is now a number) takes
+//     the default and is reported;
+//   * the graph is copied as it is: two references to one object stay two references to one object, and cycles are kept;
+//   * arrays, `Vec`s (a different class for each element type) and structs inside structs are followed; Java's `HashMap` and `ArrayList` are rebuilt;
+//   * unit variants of an enum map to the same-named variant of the new enum. Variants are told apart by position, so add new ones at the END of an enum;
+//   * a class that is the very same class in both versions (the engine's, which both share: see `HotCode::load`) is not copied, it is simply kept.
+// Not carried over: anything held only in a Java object this does not know (a window, a file), and the values of local variables on the stack.
+
+extern class JObjectHm = "java.lang.Object" {
+    fn getClass(&self) -> JClassHm;
+    fn toString(&self) -> String;
+}
+
+extern class JLoaderHm = "java.lang.ClassLoader" {
+    static fn getSystemClassLoader() -> JLoaderHm;
+    fn getResourceAsStream(&self, name: String) -> JInStreamHm?;
+}
+
+extern class JInStreamHm = "java.io.InputStream" {
+    fn readAllBytes(&self) -> [Byte];
+    fn close(&self) -> Unit;
+}
+
+extern class JFileInHm = "java.io.FileInputStream" {
+    fn new(path: String) -> Self;
+    fn readAllBytes(&self) -> [Byte];
+    fn close(&self) -> Unit;
+}
+
+extern class JArraysHm = "java.util.Arrays" {
+    static fn equals(a: [Byte], b: [Byte]) -> Bool;
+}
+
+extern class JClassHm = "java.lang.Class" {
+    static fn forName(name: String) -> JClassHm;
+    static fn forName(name: String, init: Bool, loader: JLoaderHm) -> JClassHm;
+    fn getName(&self) -> String;
+    fn getDeclaredFields(&self) -> [JFieldHm];
+    fn getDeclaredField(&self, name: String) -> JFieldHm;
+    fn getDeclaredMethods(&self) -> [JMethodHm];
+    fn isArray(&self) -> Bool;
+    fn isPrimitive(&self) -> Bool;
+    fn getComponentType(&self) -> JClassHm;
+    fn getClassLoader(&self) -> JLoaderHm;
+    fn isInstance(&self, o: JObjectHm) -> Bool;
+}
+
+extern class JFieldHm = "java.lang.reflect.Field" {
+    fn getName(&self) -> String;
+    fn getType(&self) -> JClassHm;
+    fn getModifiers(&self) -> Int;
+    fn get(&self, o: JObjectHm) -> JObjectHm;
+    fn set(&self, o: JObjectHm, v: JObjectHm) -> Unit;
+    fn setAccessible(&self, on: Bool) -> Unit;
+}
+
+extern class JMethodHm = "java.lang.reflect.Method" {
+    fn getName(&self) -> String;
+    fn getParameterCount(&self) -> Int;
+    fn setAccessible(&self, on: Bool) -> Unit;
+    fn invoke(&self, target: JObjectHm, args: [JObjectHm]) -> JObjectHm;
+}
+
+extern class JArrayHm = "java.lang.reflect.Array" {
+    static fn newInstance(component: JClassHm, length: Int) -> JObjectHm;
+    static fn getLength(array: JObjectHm) -> Int;
+    static fn get(array: JObjectHm, index: Int) -> JObjectHm;
+    static fn set(array: JObjectHm, index: Int, value: JObjectHm) -> Unit;
+}
+
+extern class JSystemHm = "java.lang.System" {
+    static fn arraycopy(src: JObjectHm, from: Int, dest: JObjectHm, to: Int, length: Int) -> Unit;
+}
+
+extern class JIdMapHm = "java.util.IdentityHashMap" {
+    fn new() -> Self;
+    fn get(&self, k: JObjectHm) -> JObjectHm;
+    fn put(&self, k: JObjectHm, v: JObjectHm) -> JObjectHm;
+    fn size(&self) -> Int;
+}
+
+extern class JHashMapHm = "java.util.HashMap" {
+    fn new() -> Self;
+    fn put(&self, k: JObjectHm, v: JObjectHm) -> JObjectHm;
+    fn get(&self, k: JObjectHm) -> JObjectHm;
+    fn keySet(&self) -> JSetHm;
+}
+
+extern class JSetHm = "java.util.Set" interface {
+    fn toArray(&self) -> [JObjectHm];
+}
+
+extern class JListHm = "java.util.ArrayList" {
+    fn new() -> Self;
+    fn add(&self, v: JObjectHm) -> Bool;
+    fn toArray(&self) -> [JObjectHm];
+}
+
+extern class JUnsafeHm = "sun.misc.Unsafe" {
+    fn allocateInstance(&self, c: JClassHm) -> JObjectHm;
+}
+
+extern class JNumberHm = "java.lang.Number" {
+    fn intValue(&self) -> Int;
+    fn longValue(&self) -> Long;
+    fn floatValue(&self) -> Float;
+    fn doubleValue(&self) -> Double;
+}
+
+extern class JBooleanHm = "java.lang.Boolean" {
+    static fn valueOf(b: Bool) -> JBooleanHm;
+    fn booleanValue(&self) -> Bool;
+}
+
+extern class JIntegerHm = "java.lang.Integer" {
+    static fn valueOf(n: Int) -> JIntegerHm;
+}
+
+extern class JLongHm = "java.lang.Long" {
+    static fn valueOf(n: Long) -> JLongHm;
+}
+
+extern class JFloatHm = "java.lang.Float" {
+    static fn valueOf(n: Float) -> JFloatHm;
+}
+
+extern class JDoubleHm = "java.lang.Double" {
+    static fn valueOf(n: Double) -> JDoubleHm;
+}
+
+extern class JFileHm = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn toURI(&self) -> JUriHm;
+    fn list(&self) -> [String];
+    fn lastModified(&self) -> Long;
+    fn isDirectory(&self) -> Bool;
+}
+
+extern class JUriHm = "java.net.URI" {
+    fn toURL(&self) -> JUrlHm;
+}
+
+extern class JUrlHm = "java.net.URL" {
+}
+
+extern class JUrlLoaderHm = "java.net.URLClassLoader" {
+    fn new(urls: [JUrlHm], parent: JLoaderHm) -> Self;
+}
+
+extern class JThrowableHm = "java.lang.Throwable" {
+    fn getMessage(&self) -> String;
+    fn toString(&self) -> String;
+    fn getCause(&self) -> JThrowableHm;
+    fn getStackTrace(&self) -> [JStackHm];
+}
+
+extern class JStackHm = "java.lang.StackTraceElement" {
+    fn toString(&self) -> String;
+}
+
+// The first few places a throw came from, for the message that says what went wrong in the game's code ("" when there are none).
+fn hot_where(e: &JThrowableHm) -> String {
+    let frames = e.getStackTrace();
+    var out = "";
+    var i = 0;
+    while i < frames.length && i < 3 {
+        out = out + " | " + frames[i].toString();
+        i = i + 1;
+    }
+    return out;
+}
+
+// Makes a class loader over a directory of compiled classes: classes the parent already has (the engine's, shared) come from the parent, the rest from the
+// directory. A new one each time, so the classes of a rebuild never clash with the ones already loaded.
+fn hot_loader_for(dir: String, parent: &JLoaderHm) -> JLoaderHm {
+    let url = JFileHm::new(dir).toURI().toURL();
+    let urls = [url; 1];
+    return JUrlLoaderHm::new(urls, parent) as JLoaderHm;
+}
+
+// The classes in `dir` that the `parent` loader also has, with different contents (`Vec$String` made by two separate builds, each with only the methods that
+// build calls). The parent's copy is the one that runs, so the game's calls to a method only its own copy has fail with `NoSuchMethodError`. Names, one per
+// entry; the list is empty when nothing is shadowed.
+fn hot_shadowed(dir: String, parent: &JLoaderHm) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    let names = JFileHm::new(dir).list();
+    if names == null { return out; }
+    var i = 0;
+    while i < names.length {
+        let n = names[i];
+        if n.endsWith(".class") && n.indexOf("$") >= 0 {
+            try {
+                let theirs = parent.getResourceAsStream(n);
+                if theirs != null {
+                    let a = theirs.readAllBytes();
+                    theirs.close();
+                    let f = JFileInHm::new(dir + "/" + n);
+                    let b = f.readAllBytes();
+                    f.close();
+                    if !JArraysHm::equals(a, b) { out.push(n.substring(0, n.length() - 6)); }
+                }
+            } catch (e: JThrowableHm) {
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hot_shadow_hint(names: &Vec<String>) -> String {
+    if names.length() == 0 { return ""; }
+    var s = " (the host's own copy of ";
+    var i = 0;
+    while i < names.length() {
+        if i > 0 { s = s + ", "; }
+        s = s + names.get(i);
+        i = i + 1;
+    }
+    return s + " runs in place of the game's, and the two builds differ: a method only the game's calls is missing. Make the host not use the same generic type, or give both the same methods)";
+}
+
+// ---- the migration ----
+
+pub struct HotMigrator {
+    old_loader: JLoaderHm,
+    new_loader: JLoaderHm,
+    seen: JIdMapHm,
+    unsafe_: JUnsafeHm,
+    number: JClassHm,
+    boolean: JClassHm,
+    string: JClassHm,
+    // what happened, one line each: a field defaulted, dropped, or changed to something that does not fit
+    notes: Vec<String>,
+    // `Class.field` -> value for fields that only the new version has
+    default_keys: Vec<String>,
+    default_values: Vec<JObjectHm>,
+    // objects copied (not counting ones kept as they were)
+    copied: Int,
+}
+
+impl HotMigrator {
+    // A migrator from the classes of `old_loader` to those of `new_loader` (the same class names in each).
+    static fn new(old_loader: &JLoaderHm, new_loader: &JLoaderHm) -> HotMigrator {
+        let unsafe_class = JClassHm::forName("sun.misc.Unsafe");
+        let field = unsafe_class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        let u = field.get(null as JObjectHm) as JUnsafeHm;
+        return HotMigrator {
+            old_loader: old_loader as JLoaderHm, new_loader: new_loader as JLoaderHm, seen: JIdMapHm::new(), unsafe_: u,
+            number: JClassHm::forName("java.lang.Number"), boolean: JClassHm::forName("java.lang.Boolean"), string: JClassHm::forName("java.lang.String"),
+            notes: Vec<String> { data: [], len: 0 }, default_keys: Vec<String> { data: [], len: 0 }, default_values: Vec<JObjectHm> { data: [], len: 0 }, copied: 0,
+        };
+    }
+
+    // The value a new field gets when the old version had no such field: `key` is `"Class.field"`, the value is boxed (`hot_box_int(100)`).
+    fn set_default(&mut self, key: String, value: JObjectHm) {
+        self.default_keys.push(key);
+        self.default_values.push(value);
+    }
+
+    fn note(&mut self, text: String) {
+        var i = 0;
+        while i < self.notes.length() {
+            if self.notes.get(i) == text { return; }
+            i = i + 1;
+        }
+        self.notes.push(text);
+    }
+
+    // ---- finding things ----
+
+    // The new version's class with this name, or null.
+    fn new_class(&self, name: String) -> JClassHm {
+        try {
+            return JClassHm::forName(name, false, self.new_loader);
+        } catch (e: JThrowableHm) {
+            return null as JClassHm;
+        }
+    }
+
+    fn is_old_class(&self, cls: &JClassHm) -> Bool {
+        let l = cls.getClassLoader();
+        if l == null { return false; }
+        return l == self.old_loader;
+    }
+
+    fn find_field(&self, cls: &JClassHm, name: String) -> JFieldHm {
+        let fields = cls.getDeclaredFields();
+        var i = 0;
+        while i < fields.length {
+            if fields[i].getName() == name { return fields[i]; }
+            i = i + 1;
+        }
+        return null as JFieldHm;
+    }
+
+    fn default_for_key(&self, key: String) -> JObjectHm {
+        var i = 0;
+        while i < self.default_keys.length() {
+            if self.default_keys.get(i) == key { return self.default_values.get(i); }
+            i = i + 1;
+        }
+        return null as JObjectHm;
+    }
+
+    // ---- values ----
+
+    // A number or flag as the primitive `target` ("int", "long", "float", "double", "boolean", ...), boxed; null when it cannot be one.
+    fn box_as(&self, v: &JObjectHm, target: String) -> JObjectHm {
+        if v == null { return null as JObjectHm; }
+        if self.boolean.isInstance(v) {
+            if target == "boolean" { return v; }
+            return null as JObjectHm;
+        }
+        if self.number.isInstance(v) {
+            let n = v as JNumberHm;
+            if target == "int" { return JIntegerHm::valueOf(n.intValue()) as JObjectHm; }
+            if target == "long" { return JLongHm::valueOf(n.longValue()) as JObjectHm; }
+            if target == "float" { return JFloatHm::valueOf(n.floatValue()) as JObjectHm; }
+            if target == "double" { return JDoubleHm::valueOf(n.doubleValue()) as JObjectHm; }
+        }
+        return null as JObjectHm;
+    }
+
+    fn zero_of(&self, target: String) -> JObjectHm {
+        if target == "boolean" { return JBooleanHm::valueOf(false) as JObjectHm; }
+        if target == "long" { return JLongHm::valueOf(0L) as JObjectHm; }
+        if target == "float" { return JFloatHm::valueOf(0.0f) as JObjectHm; }
+        if target == "double" { return JDoubleHm::valueOf(0.0) as JObjectHm; }
+        return JIntegerHm::valueOf(0) as JObjectHm;
+    }
+
+    // What a field of type `to` holds when nothing says: zero, "", an empty array, a struct of defaults, the first unit variant of an enum.
+    fn make_default(&mut self, to: &JClassHm, depth: Int) -> JObjectHm {
+        if to.isPrimitive() { return self.zero_of(to.getName()); }
+        if to == self.string { return "" as JObjectHm; }
+        if to.isArray() { return JArrayHm::newInstance(to.getComponentType(), 0); }
+        if self.is_new_class(&to) && depth < 6 {
+            // an enum: the first static member that is a value of this very class
+            let fields = to.getDeclaredFields();
+            var i = 0;
+            while i < fields.length {
+                let f = fields[i];
+                if (f.getModifiers() & 8) != 0 && f.getType() == to {
+                    f.setAccessible(true);
+                    return f.get(null as JObjectHm);
+                }
+                i = i + 1;
+            }
+            let fresh = self.unsafe_.allocateInstance(to);
+            self.fill_defaults(&fresh, &to, depth + 1);
+            return fresh;
+        }
+        return null as JObjectHm;
+    }
+
+    // A class of the game or its libraries (made by `hc`), as opposed to one of Java's or the graphics libraries': the ones a default can be built for.
+    fn is_new_class(&self, cls: &JClassHm) -> Bool {
+        let l = cls.getClassLoader();
+        if l == null { return false; }
+        let n = cls.getName();
+        if n.startsWith("java.") || n.startsWith("javax.") || n.startsWith("jdk.") || n.startsWith("sun.") || n.startsWith("org.lwjgl") { return false; }
+        return true;
+    }
+
+    fn fill_defaults(&mut self, obj: &JObjectHm, cls: &JClassHm, depth: Int) {
+        let fields = cls.getDeclaredFields();
+        var i = 0;
+        while i < fields.length {
+            let f = fields[i];
+            if (f.getModifiers() & 8) == 0 {
+                f.setAccessible(true);
+                f.set(obj, self.make_default(&f.getType(), depth));
+            }
+            i = i + 1;
+        }
+    }
+
+    // `v` (from the old version) as something that fits a field of type `to` in the new one; null when nothing sensible does.
+    fn adapt(&mut self, v: &JObjectHm, to: &JClassHm) -> JObjectHm {
+        if to.isPrimitive() { return self.box_as(v, to.getName()); }
+        if v == null { return null as JObjectHm; }
+        let moved = self.migrate(v);
+        if moved == null { return null as JObjectHm; }
+        if to.isInstance(moved) { return moved; }
+        return null as JObjectHm;
+    }
+
+    // The new version's copy of the old object `v` (the same object each time it is met, however many places refer to it).
+    fn migrate(&mut self, v: &JObjectHm) -> JObjectHm {
+        if v == null { return null as JObjectHm; }
+        let known = self.seen.get(v);
+        if known != null { return known; }
+        let cls = v.getClass();
+        if cls.isArray() { return self.migrate_array(v, &cls); }
+        if !self.is_old_class(&cls) { return self.migrate_foreign(v, &cls); }
+        let target = self.new_class(cls.getName());
+        if target == null {
+            self.note("class " + cls.getName() + " no longer exists: its objects were dropped");
+            return null as JObjectHm;
+        }
+        // an enum's unit variant is a single shared object: the new enum's variant of that name
+        let fields = cls.getDeclaredFields();
+        var i = 0;
+        while i < fields.length {
+            let f = fields[i];
+            if (f.getModifiers() & 8) != 0 && f.getType() == cls {
+                f.setAccessible(true);
+                if f.get(null as JObjectHm) == v {
+                    let nf = self.find_field(&target, f.getName());
+                    if nf != null {
+                        nf.setAccessible(true);
+                        let variant = nf.get(null as JObjectHm);
+                        self.seen.put(v, variant);
+                        return variant;
+                    }
+                    self.note("enum value " + cls.getName() + "." + f.getName() + " no longer exists: the first value was used");
+                    let first = self.make_default(&target, 0);
+                    self.seen.put(v, first);
+                    return first;
+                }
+            }
+            i = i + 1;
+        }
+        let fresh = self.unsafe_.allocateInstance(target);
+        self.seen.put(v, fresh);
+        self.copied = self.copied + 1;
+        // the new version's fields, each from the old one of the same name
+        let new_fields = target.getDeclaredFields();
+        var k = 0;
+        while k < new_fields.length {
+            let nf = new_fields[k];
+            if (nf.getModifiers() & 8) == 0 {
+                nf.setAccessible(true);
+                let key = cls.getName() + "." + nf.getName();
+                let of = self.find_field(&cls, nf.getName());
+                var value = null as JObjectHm;
+                var found = false;
+                if of != null {
+                    of.setAccessible(true);
+                    value = self.adapt(&of.get(v), &nf.getType());
+                    if value != null || (!nf.getType().isPrimitive() && of.get(v) == null) {
+                        found = true;
+                    } else {
+                        self.note(key + " changed to a type the old value does not fit: defaulted");
+                    }
+                }
+                if !found {
+                    value = self.default_for_key(key);
+                    if value != null {
+                        value = self.adapt_default(&value, &nf.getType());
+                    }
+                    if value == null {
+                        value = self.make_default(&nf.getType(), 0);
+                        if of == null { self.note(key + " is new: defaulted"); }
+                    }
+                }
+                nf.set(fresh, value);
+            }
+            k = k + 1;
+        }
+        // fields the new version dropped
+        k = 0;
+        while k < fields.length {
+            let f = fields[k];
+            if (f.getModifiers() & 8) == 0 && self.find_field(&target, f.getName()) == null {
+                self.note(cls.getName() + "." + f.getName() + " no longer exists: dropped");
+            }
+            k = k + 1;
+        }
+        return fresh;
+    }
+
+    fn adapt_default(&mut self, value: &JObjectHm, to: &JClassHm) -> JObjectHm {
+        if to.isPrimitive() { return self.box_as(value, to.getName()); }
+        if to.isInstance(value) { return value; }
+        return null as JObjectHm;
+    }
+
+    fn migrate_array(&mut self, v: &JObjectHm, cls: &JClassHm) -> JObjectHm {
+        let part = cls.getComponentType();
+        let n = JArrayHm::getLength(v);
+        if part.isPrimitive() {
+            let copy = JArrayHm::newInstance(part, n);
+            JSystemHm::arraycopy(v, 0, copy, 0, n);
+            self.seen.put(v, copy);
+            return copy;
+        }
+        var new_part = cls.getComponentType();
+        if self.is_old_class(&part) {
+            new_part = self.new_class(part.getName());
+            if new_part == null {
+                self.note("class " + part.getName() + " no longer exists: its array was emptied");
+                new_part = JClassHm::forName("java.lang.Object");
+                let empty = JArrayHm::newInstance(new_part, 0);
+                self.seen.put(v, empty);
+                return empty;
+            }
+        }
+        let copy = JArrayHm::newInstance(new_part, n);
+        self.seen.put(v, copy);
+        var i = 0;
+        while i < n {
+            JArrayHm::set(copy, i, self.migrate(&JArrayHm::get(v, i)));
+            i = i + 1;
+        }
+        return copy;
+    }
+
+    // An object of a Java class: kept as it is, except the two collections games use, which may hold structs.
+    fn migrate_foreign(&mut self, v: &JObjectHm, cls: &JClassHm) -> JObjectHm {
+        let name = cls.getName();
+        if name == "java.util.HashMap" {
+            let old = v as JHashMapHm;
+            let copy = JHashMapHm::new();
+            self.seen.put(v, copy as JObjectHm);
+            let keys = old.keySet().toArray();
+            var i = 0;
+            while i < keys.length {
+                copy.put(self.migrate(&keys[i]), self.migrate(&old.get(keys[i])));
+                i = i + 1;
+            }
+            return copy as JObjectHm;
+        }
+        if name == "java.util.ArrayList" {
+            let old = v as JListHm;
+            let copy = JListHm::new();
+            self.seen.put(v, copy as JObjectHm);
+            let items = old.toArray();
+            var i = 0;
+            while i < items.length {
+                copy.add(self.migrate(&items[i]));
+                i = i + 1;
+            }
+            return copy as JObjectHm;
+        }
+        return v;
+    }
+
+    // Copies the values of a class's static (global) variables from the old version to the new: the game's own `static` state (`only` is the one variable
+    // to copy, or "" for all of them). Variables that are only in one version are left as the new version's own start-up set them.
+    fn migrate_statics(&mut self, class_name: String, only: String) {
+        var old_class = null as JClassHm;
+        try {
+            old_class = JClassHm::forName(class_name, false, self.old_loader);
+        } catch (e: JThrowableHm) {
+            return;
+        }
+        let new_class = self.new_class(class_name);
+        if new_class == null { return; }
+        let fields = old_class.getDeclaredFields();
+        var i = 0;
+        while i < fields.length {
+            let f = fields[i];
+            let mods = f.getModifiers();
+            if (mods & 8) != 0 && (mods & 16) == 0 && (only == "" || only == f.getName()) {
+                let nf = self.find_field(&new_class, f.getName());
+                if nf != null && (nf.getModifiers() & 8) != 0 {
+                    f.setAccessible(true);
+                    nf.setAccessible(true);
+                    let value = self.adapt(&f.get(null as JObjectHm), &nf.getType());
+                    if value != null || !nf.getType().isPrimitive() { nf.set(null as JObjectHm, value); }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    // The notes as lines of text, one per thing worth knowing, then a line with how many objects were copied.
+    fn report_text(&self) -> String {
+        var out = "";
+        var i = 0;
+        while i < self.notes.length() {
+            out = out + self.notes.get(i) + "\n";
+            i = i + 1;
+        }
+        return out + "migrated " + "{self.copied}" + " objects";
+    }
+}
+
+pub fn hot_box_int(n: Int) -> JObjectHm {
+    return JIntegerHm::valueOf(n) as JObjectHm;
+}
+
+pub fn hot_box_long(n: Long) -> JObjectHm {
+    return JLongHm::valueOf(n) as JObjectHm;
+}
+
+pub fn hot_box_float(n: Float) -> JObjectHm {
+    return JFloatHm::valueOf(n) as JObjectHm;
+}
+
+pub fn hot_box_double(n: Double) -> JObjectHm {
+    return JDoubleHm::valueOf(n) as JObjectHm;
+}
+
+pub fn hot_box_bool(b: Bool) -> JObjectHm {
+    return JBooleanHm::valueOf(b) as JObjectHm;
+}
+
+// ---- the reloadable code ----
+
+// A directory of compiled classes (what `hc --watch` writes) that is loaded again when it is rebuilt, with the running state moved across (see the top of
+// this file). Classes the `parent` loader already has (the engine, `Vec` of numbers) are shared with it and not reloaded; the game's own are, so build the
+// game's classes with `hc` as usual and keep the program that runs the loop (the harness) small and separate.
+pub struct HotCode {
+    dir: String,
+    main_class: String,
+    parent: JLoaderHm,
+    loader: JLoaderHm,
+    // the loader before the last reload, kept for the migration
+    previous: JLoaderHm,
+    // the newest file time as loaded, and as last seen while waiting for a build to finish writing
+    stamp: Long,
+    pending: Long,
+    // `poll` looks at the directory every `every` calls
+    every: Int,
+    countdown: Int,
+    // how many times it has reloaded, the last error from a call into the game's code ("" when it went well), and the last migration's report
+    reloads: Int,
+    error: String,
+    report: String,
+    // `Class.field` defaults for the next migration, and classes whose `static` variables are carried over
+    default_keys: Vec<String>,
+    default_values: Vec<JObjectHm>,
+    static_classes: Vec<String>,
+    static_only: Vec<String>,
+}
+
+impl HotCode {
+    // Loads the classes in `dir`; `main_class` is the class that holds the game's top-level functions (the name of its source file: `game` for `game.hotc`).
+    // `parent` is the loader whose classes are shared (usually `hot_system_loader()`).
+    static fn load(dir: String, main_class: String, parent: JLoaderHm) -> HotCode {
+        let first = hot_loader_for(dir, &parent);
+        let spare = hot_loader_for(dir, &parent);
+        var c = HotCode { dir: dir, main_class: main_class, parent: parent, loader: first, previous: spare, stamp: 0L, pending: 0L, every: 10, countdown: 1, reloads: 0, error: "", report: "", default_keys: Vec<String> { data: [], len: 0 }, default_values: Vec<JObjectHm> { data: [], len: 0 }, static_classes: Vec<String> { data: [], len: 0 }, static_only: Vec<String> { data: [], len: 0 } };
+        c.stamp = c.newest();
+        c.pending = c.stamp;
+        return c;
+    }
+
+    // Looks at the directory every `n` calls to `poll` (10 as made).
+    fn set_every(&mut self, n: Int) {
+        self.every = n;
+        if self.every < 1 { self.every = 1; }
+        self.countdown = 1;
+    }
+
+    // The default a field gets in the next migration if the old version has no such field (`"Enemy.health"`, `hot_box_int(100)`).
+    fn set_default(&mut self, key: String, value: JObjectHm) {
+        self.default_keys.push(key);
+        self.default_values.push(value);
+    }
+
+    // Carry every `static` variable of this class over in each migration (the game's own class, `game`, if it keeps its state in statics). A static that is
+    // really a constant would be carried over too, and keep its old value: use `keep_static` for the variables that hold state.
+    fn keep_statics(&mut self, class_name: String) {
+        self.static_classes.push(class_name);
+        self.static_only.push("");
+    }
+
+    // Carry just the static variable `var_name` of this class over.
+    fn keep_static(&mut self, class_name: String, var_name: String) {
+        self.static_classes.push(class_name);
+        self.static_only.push(var_name);
+    }
+
+    // The latest time any `.class` file in the directory was changed (0 for none).
+    fn newest(&self) -> Long {
+        let names = JFileHm::new(self.dir).list();
+        var best = 0L;
+        if names == null { return best; }
+        var i = 0;
+        while i < names.length {
+            let n = names[i];
+            if n.endsWith(".class") {
+                let t = JFileHm::new(self.dir + "/" + n).lastModified();
+                if t > best { best = t; }
+            }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    // Call each frame. When classes in the directory have changed and the build has stopped writing, loads them anew and returns true: then call `migrate`
+    // with the state, before calling into the game again.
+    fn poll(&mut self) -> Bool {
+        self.countdown = self.countdown - 1;
+        if self.countdown > 0 { return false; }
+        self.countdown = self.every;
+        let now = self.newest();
+        if now == self.stamp {
+            self.pending = now;
+            return false;
+        }
+        if now != self.pending {
+            self.pending = now;
+            return false;
+        }
+        self.stamp = now;
+        self.previous = self.loader as JLoaderHm;
+        self.loader = hot_loader_for(self.dir, &self.parent);
+        self.reloads = self.reloads + 1;
+        return true;
+    }
+
+    // The old state as the new version's classes (see the top of this file). `state` is whatever the game's code gave back from `make_world` and the like.
+    fn migrate(&mut self, state: &JObjectHm) -> JObjectHm {
+        var m = HotMigrator::new(&self.previous, &self.loader);
+        var i = 0;
+        while i < self.default_keys.length() {
+            m.set_default(self.default_keys.get(i), self.default_values.get(i));
+            i = i + 1;
+        }
+        self.declared_defaults(&mut m);
+        let moved = m.migrate(state);
+        i = 0;
+        while i < self.static_classes.length() {
+            m.migrate_statics(self.static_classes.get(i), self.static_only.get(i));
+            i = i + 1;
+        }
+        self.report = m.report_text();
+        return moved;
+    }
+
+    // The defaults the game's source declares (`@hot_reload struct Enemy { health: Int = 100 }`): for each the compiler writes a function
+    // `hot_default__Enemy__health()` in the game's class, which gives the value. Defaults set with `set_default` come first and win.
+    fn declared_defaults(&mut self, m: &mut HotMigrator) {
+        var cls = null as JClassHm;
+        try {
+            cls = JClassHm::forName(self.main_class, true, self.loader);
+        } catch (e: JThrowableHm) {
+            return;
+        }
+        let methods = cls.getDeclaredMethods();
+        var i = 0;
+        while i < methods.length {
+            let name = methods[i].getName();
+            if name.startsWith("hot_default__") && methods[i].getParameterCount() == 0 {
+                let rest = name.substring(13);
+                let cut = rest.indexOf("__");
+                if cut > 0 {
+                    methods[i].setAccessible(true);
+                    try {
+                        m.set_default(rest.substring(0, cut) + "." + rest.substring(cut + 2), methods[i].invoke(null as JObjectHm, [null as JObjectHm; 0]));
+                    } catch (e: JThrowableHm) {
+                        self.error = name + " threw: " + e.getMessage();
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    // Calls the game's top-level function `name` with these arguments (boxed: `hot_box_float(dt)`; a state object as it is). Returns what it returned (boxed,
+    // or null for nothing). If it throws, `error` says what and null is returned, so a mistake in the code being edited does not end the session.
+    fn call(&mut self, name: String, args: &[JObjectHm]) -> JObjectHm {
+        self.error = "";
+        var cls = null as JClassHm;
+        try {
+            cls = JClassHm::forName(self.main_class, true, self.loader);
+        } catch (e: JThrowableHm) {
+            self.error = "class " + self.main_class + " could not be loaded: " + e.getMessage();
+            return null as JObjectHm;
+        }
+        let methods = cls.getDeclaredMethods();
+        var i = 0;
+        while i < methods.length {
+            let m = methods[i];
+            if m.getName() == name && m.getParameterCount() == args.length {
+                m.setAccessible(true);
+                try {
+                    return m.invoke(null as JObjectHm, args);
+                } catch (e: JThrowableHm) {
+                    let inner = e.getCause();
+                    if inner != null {
+                        self.error = name + " threw: " + inner.getMessage() + hot_where(&inner);
+                        if inner.toString().indexOf("NoSuchMethodError") >= 0 {
+                            self.error = self.error + hot_shadow_hint(&hot_shadowed(self.dir, &self.parent));
+                        }
+                    } else {
+                        self.error = name + " threw: " + e.getMessage();
+                    }
+                    return null as JObjectHm;
+                }
+            }
+            i = i + 1;
+        }
+        self.error = "no function " + name + " with " + "{args.length}" + " parameters in " + self.main_class;
+        return null as JObjectHm;
+    }
+
+    fn call0(&mut self, name: String) -> JObjectHm {
+        return self.call(name, &[null as JObjectHm; 0]);
+    }
+
+    fn call_with(&mut self, name: String, state: &JObjectHm) -> JObjectHm {
+        return self.call(name, &[state; 1]);
+    }
+
+    // `name(state, dt)`: the usual per-frame call.
+    fn call_with_dt(&mut self, name: String, state: &JObjectHm, dt: Float) -> JObjectHm {
+        var args = [state; 2];
+        args[1] = hot_box_float(dt);
+        return self.call(name, &args);
+    }
+}
+
+pub fn hot_system_loader() -> JLoaderHm {
+    return JLoaderHm::getSystemClassLoader();
+}
+
+// The value of the field `name` of a struct (or enum) object of the game's, boxed: for looking at a state from outside (a debug panel, a test). Null when
+// there is no such field.
+pub fn hot_field(obj: &JObjectHm, name: String) -> JObjectHm {
+    if obj == null { return null as JObjectHm; }
+    let fields = obj.getClass().getDeclaredFields();
+    var i = 0;
+    while i < fields.length {
+        if fields[i].getName() == name {
+            fields[i].setAccessible(true);
+            return fields[i].get(obj);
+        }
+        i = i + 1;
+    }
+    return null as JObjectHm;
+}
+
+// The text form of a boxed value ("" for null).
+pub fn hot_text(v: &JObjectHm) -> String {
+    if v == null { return ""; }
+    return v.toString();
+}

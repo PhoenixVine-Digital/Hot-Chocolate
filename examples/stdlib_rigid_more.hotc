@@ -1,0 +1,307 @@
+// `rigid` extras (spheres and capsules, hinge limits and motors, the world that runs the rounds for you) checked with `use testing;`.
+// A good run prints one line: "rigid more: N passed, 0 failed".
+use rigid;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("rigid more");
+    let dt = 1.0f / 60.0f;
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+
+    t.section("spheres");
+    var ball = RigidBody::sphere(0.0f, 3.0f, 0.0f, 0.5f, 1.0f);
+    var steps = 0;
+    while steps < 240 {
+        ball.integrate(-18.0f, dt);
+        ball.collide_box(&floor, 0.0f, 0.6f);
+        steps = steps + 1;
+    }
+    t.near("a ball rests on the floor", ball.py, 0.0f, 0.02f);
+    t.check("and knows it", ball.grounded && rb_abs(ball.vy) < 0.1f);
+    var roller = RigidBody::sphere(0.0f, 0.0f, 0.0f, 0.5f, 1.0f);
+    roller.vx = 3.0f;
+    steps = 0;
+    while steps < 90 {
+        roller.integrate(-18.0f, dt);
+        roller.collide_box(&floor, 0.0f, 0.8f);
+        steps = steps + 1;
+    }
+    t.check("a ball that grips starts to roll: speed settles at 5/7 of the start", roller.vx > 2.0f && roller.vx < 2.3f);
+    t.near("and spins at v / r", roller.wz, 0.0f - roller.vx / 0.5f, 0.3f);
+    var skid = RigidBody::sphere(0.0f, 0.0f, 0.0f, 0.5f, 1.0f);
+    skid.vx = 3.0f;
+    steps = 0;
+    while steps < 60 {
+        skid.integrate(-18.0f, dt);
+        skid.collide_box(&floor, 0.0f, 0.0f);
+        steps = steps + 1;
+    }
+    t.check("with no friction it slides without turning", skid.vx > 2.99f && rb_abs(skid.wz) < 0.01f);
+    var a = RigidBody::sphere(0.0f, 0.0f, 0.0f, 0.5f, 1.0f);
+    var b = RigidBody::sphere(0.9f, 0.0f, 0.0f, 0.5f, 1.0f);
+    a.vx = 2.0f;
+    b.vx = -2.0f;
+    t.check("two balls collide", a.collide_body(&mut b, 1.0f, 0.0f));
+    t.check("and swap speeds", a.vx < -1.9f && b.vx > 1.9f);
+    t.near("and end apart", b.px - a.px, 1.0f, 0.01f);
+    var crate = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var onbox = RigidBody::sphere(0.0f, 1.6f, 0.0f, 0.5f, 1.0f);
+    steps = 0;
+    while steps < 240 {
+        onbox.integrate(-18.0f, dt);
+        var rounds = 0;
+        while rounds < 3 {
+            crate.collide_box(&floor, 0.0f, 0.6f);
+            crate.collide_body(&mut onbox, 0.0f, 0.6f);
+            rounds = rounds + 1;
+        }
+        crate.integrate(-18.0f, dt);
+        steps = steps + 1;
+    }
+    t.check("a ball comes to rest on top of a box", onbox.py > 0.95f && onbox.py < 1.1f && rb_abs(onbox.px) < 0.3f);
+    var inside = RigidBody::sphere(0.1f, 0.1f, 0.0f, 0.3f, 1.0f);
+    let ci = rb_contacts(&inside, &RigidBody::fixed_box(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f));
+    t.check("a ball whose centre is inside a box is pushed out through the nearest face", ci.length() == 1 && ci.get(0).depth > 0.3f);
+    t.check("bounds of a ball", rb_abs(ball.bounds().max_x - ball.bounds().min_x - 1.0f) < 0.001f);
+
+    t.section("capsules");
+    var cap = RigidBody::capsule(0.0f, 2.0f, 0.0f, 0.4f, 0.6f, 1.0f);
+    cap.set_axis_angle(0.0f, 0.0f, 1.0f, 1.2f);
+    cap.set_damping(0.0f, 0.5f);
+    steps = 0;
+    while steps < 480 {
+        cap.integrate(-18.0f, dt);
+        cap.collide_box(&floor, 0.0f, 0.6f);
+        steps = steps + 1;
+    }
+    let cm = cap.matrix();
+    t.check("a tilted capsule falls over and lies on its side", rb_abs(cm[4]) < 0.05f && rb_abs(cap.py + 0.1f) < 0.04f);
+    var lying = RigidBody::capsule(0.0f, -0.1f, 0.0f, 0.4f, 0.6f, 1.0f);
+    lying.set_axis_angle(0.0f, 0.0f, 1.0f, 3.14159265f / 2.0f);
+    t.check("a capsule on its side touches the floor at both ends and the middle", rb_contacts(&lying, &RigidBody::fixed_box(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f)).length() >= 2);
+    let lb = lying.bounds();
+    t.near("bounds of a capsule lying along x", lb.max_x, 1.0f, 0.001f);
+    t.near("and its height", lb.max_y, 0.3f, 0.001f);
+    var upright = RigidBody::capsule(0.0f, 2.0f, 0.0f, 0.4f, 0.6f, 1.0f);
+    steps = 0;
+    while steps < 240 {
+        upright.integrate(-18.0f, dt);
+        upright.collide_box(&floor, 0.0f, 0.6f);
+        steps = steps + 1;
+    }
+    t.near("an upright capsule lands on its lower cap", upright.py, -0.5f + 0.4f + 0.6f, 0.03f);
+    var c1 = RigidBody::capsule(0.0f, 0.0f, 0.0f, 0.3f, 0.5f, 1.0f);
+    var c2 = RigidBody::capsule(0.5f, 0.0f, 0.0f, 0.3f, 0.5f, 1.0f);
+    t.check("two capsules side by side that overlap are pushed apart", rb_contacts(&c1, &c2).length() == 1 && rb_contacts(&c1, &c2).get(0).nx < -0.99f && rb_abs(rb_contacts(&c1, &c2).get(0).depth - 0.1f) < 0.001f);
+    var cross = RigidBody::capsule(0.0f, 0.0f, 0.0f, 0.2f, 1.0f, 1.0f);
+    var bar = RigidBody::capsule(0.0f, 0.3f, 0.0f, 0.2f, 1.0f, 1.0f);
+    bar.set_axis_angle(0.0f, 0.0f, 1.0f, 3.14159265f / 2.0f);                   // horizontal, 0.3 above the upright one's axis: they cross
+    t.check("crossing capsules touch where the axes pass", rb_contacts(&cross, &bar).length() == 1 && rb_contacts(&cross, &bar).get(0).depth > 0.09f);
+    var far = RigidBody::capsule(5.0f, 0.0f, 0.0f, 0.3f, 0.5f, 1.0f);
+    t.check("far apart: nothing", rb_contacts(&c1, &far).length() == 0);
+
+    t.section("round bodies on a heightfield");
+    var hill = Heightfield::new(-10.0f, -10.0f, 2.0f, 11, 11);
+    var gi = 0;
+    while gi < 11 {
+        var gj = 0;
+        while gj < 11 {
+            hill.set(gi, gj, 1.0f);
+            gj = gj + 1;
+        }
+        gi = gi + 1;
+    }
+    var sb = RigidBody::sphere(0.0f, 4.0f, 0.0f, 0.5f, 1.0f);
+    var cb = RigidBody::capsule(3.0f, 4.0f, 0.0f, 0.4f, 0.6f, 1.0f);
+    cb.set_axis_angle(0.0f, 0.0f, 1.0f, 1.2f);
+    cb.set_damping(0.0f, 0.5f);
+    steps = 0;
+    while steps < 480 {
+        sb.integrate(-18.0f, dt);
+        sb.collide_heightfield(&hill, 0.0f, 0.6f);
+        cb.integrate(-18.0f, dt);
+        cb.collide_heightfield(&hill, 0.0f, 0.6f);
+        steps = steps + 1;
+    }
+    t.near("a ball rests on the ground", sb.py, 1.5f, 0.03f);
+    t.check("a capsule ends up lying on it", rb_abs(cb.matrix()[4]) < 0.06f && rb_abs(cb.py - 1.4f) < 0.05f);
+    t.section("hinge limits and motors");
+    var door = RigidBody::new(0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f);
+    var hinge = HingeJoint::pinned(&door, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    t.near("the angle starts at 0", hinge.angle_pinned(&door), 0.0f, 0.001f);
+    hinge.set_limits(0.0f - 0.3f, 1.0f);
+    door.apply_impulse(0.0f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f);                       // pushes it round the positive way
+    var top = -10.0f;
+    steps = 0;
+    while steps < 180 {
+        door.integrate(0.0f, dt);
+        hinge.solve_pinned(&mut door, dt);
+        let ang = hinge.angle_pinned(&door);
+        if ang > top { top = ang; }
+        steps = steps + 1;
+    }
+    t.check("a push the positive way turns it up to the upper limit and no further", top > 0.9f && top < 1.06f);
+    t.near("where it stays against the stop", hinge.angle_pinned(&door), 1.0f, 0.06f);
+    var door2 = RigidBody::new(0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f);
+    var hinge2 = HingeJoint::pinned(&door2, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    hinge2.set_limits(0.0f - 0.3f, 1.0f);
+    door2.apply_impulse(0.0f, 0.0f, 3.0f, 1.0f, 0.0f, 0.0f);                       // the other way
+    var bottom = 10.0f;
+    steps = 0;
+    while steps < 180 {
+        door2.integrate(0.0f, dt);
+        hinge2.solve_pinned(&mut door2, dt);
+        let ang = hinge2.angle_pinned(&door2);
+        if ang < bottom { bottom = ang; }
+        steps = steps + 1;
+    }
+    t.check("and the other way stops at the lower limit", bottom < -0.25f && bottom > -0.36f);
+    var door3 = RigidBody::new(0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f);
+    var free = HingeJoint::pinned(&door3, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    door3.apply_impulse(0.0f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f);
+    steps = 0;
+    var passed = -10.0f;
+    while steps < 60 {
+        door3.integrate(0.0f, dt);
+        free.solve_pinned(&mut door3, dt);
+        if free.angle_pinned(&door3) > passed { passed = free.angle_pinned(&door3); }
+        steps = steps + 1;
+    }
+    t.check("without limits the same push turns it well past that", passed > 1.5f);
+    free.set_limits(0.0f - 0.1f, 0.1f);
+    free.clear_limits();
+    t.check("clear_limits", !free.has_limit);
+    var wheel = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.1f, 1.0f);
+    var axle = HingeJoint::pinned(&wheel, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    axle.set_motor(2.0f, 100.0f);
+    steps = 0;
+    while steps < 60 {
+        wheel.integrate(0.0f, dt);
+        axle.solve_pinned(&mut wheel, dt);
+        steps = steps + 1;
+    }
+    t.near("a motor turns it at the set speed (2 rad/s for a second)", axle.angle_pinned(&wheel), 2.0f, 0.25f);
+    t.near("spin about the axle", wheel.wz, 2.0f, 0.1f);
+    var weak = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.1f, 1.0f);
+    var weak_axle = HingeJoint::pinned(&weak, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    weak_axle.set_motor(20.0f, 0.5f);
+    steps = 0;
+    while steps < 60 {
+        weak.integrate(0.0f, dt);
+        weak_axle.solve_pinned(&mut weak, dt);
+        steps = steps + 1;
+    }
+    t.check("a weak motor can only speed it up as fast as its torque allows", weak.wz > 0.5f && weak.wz < 20.0f * 0.5f);
+    var back = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.1f, 1.0f);
+    var back_axle = HingeJoint::pinned(&back, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    back_axle.set_motor(0.0f - 2.0f, 100.0f);
+    steps = 0;
+    while steps < 30 {
+        back.integrate(0.0f, dt);
+        back_axle.solve_pinned(&mut back, dt);
+        steps = steps + 1;
+    }
+    t.check("a negative speed turns it the other way", back_axle.angle_pinned(&back) < -0.8f);
+    var post = RigidBody::fixed_box(0.0f, 0.0f, 0.0f, 0.2f, 1.0f, 0.2f);
+    var flap = RigidBody::new(0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.05f, 1.0f);
+    var door_hinge = HingeJoint::between(&flap, &post, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    door_hinge.set_limits(0.0f - 0.5f, 0.5f);
+    flap.apply_impulse(0.0f, 0.0f, -4.0f, 1.0f, 0.0f, 0.0f);
+    var peak = 0.0f;
+    steps = 0;
+    while steps < 120 {
+        flap.integrate(0.0f, dt);
+        door_hinge.solve(&mut flap, &mut post, dt);
+        let ang = door_hinge.angle(&flap, &post);
+        if ang > peak { peak = ang; }
+        steps = steps + 1;
+    }
+    t.check("a limit works between two bodies too", peak > 0.4f && peak < 0.56f);
+
+    t.section("the world");
+    var world = RigidWorld::new(-18.0f);
+    world.add_static(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);
+    let crate_id = world.add_body(RigidBody::new(0.0f, 2.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f));
+    let ball_id = world.add_body(RigidBody::sphere(5.0f, 2.0f, 0.0f, 0.4f, 1.0f));
+    steps = 0;
+    while steps < 120 {
+        world.step(dt);
+        steps = steps + 1;
+    }
+    t.near("a crate dropped in the world lands on the fixed box", world.body(crate_id).py, 0.0f, 0.03f);
+    t.near("and so does a ball", world.body(ball_id).py, -0.1f, 0.03f);
+    t.check("both are counted", world.count() == 2);
+    steps = 0;
+    while steps < 120 {
+        world.step(dt);
+        steps = steps + 1;
+    }
+    t.check("once settled they fall asleep", world.awake_count() == 0);
+    var thrown = world.body(ball_id);
+    thrown.apply_impulse(3.0f, 0.0f, 0.0f, 5.0f, -0.1f, 0.0f);
+    steps = 0;
+    while steps < 10 {
+        world.step(dt);
+        steps = steps + 1;
+    }
+    t.check("a push wakes a body and it moves", world.body(ball_id).px > 5.1f && world.awake_count() >= 1);
+
+    var tower = RigidWorld::new(-18.0f);
+    tower.add_static(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);
+    let low = tower.add_body(RigidBody::new(0.0f, 0.02f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f));
+    let high = tower.add_body(RigidBody::new(0.0f, 1.05f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f));
+    steps = 0;
+    while steps < 180 {
+        tower.step(dt);
+        steps = steps + 1;
+    }
+    t.near("a box stays up on another", tower.body(high).py, 1.0f, 0.06f);
+    t.near("the lower one holds it", tower.body(low).py, 0.0f, 0.04f);
+
+    var gate = RigidWorld::new(0.0f);
+    let leaf = gate.add_body(RigidBody::new(0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f));
+    let pivot = gate.add_hinge(leaf, 0 - 1, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    gate.set_hinge_limits(pivot, 0.0f - 0.3f, 1.0f);
+    var shove = gate.body(leaf);
+    shove.apply_impulse(0.0f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f);
+    var reach = 0.0f;
+    steps = 0;
+    while steps < 180 {
+        gate.step(dt);
+        if gate.hinge_angle(pivot) > reach { reach = gate.hinge_angle(pivot); }
+        steps = steps + 1;
+    }
+    t.check("a hinge in the world stops at its limit", reach > 0.9f && reach < 1.06f);
+    t.near("and stays there", gate.hinge_angle(pivot), 1.0f, 0.06f);
+
+    var rope = RigidWorld::new(-18.0f);
+    let link_a = rope.add_body(RigidBody::new(0.5f, 5.0f, 0.0f, 0.5f, 0.1f, 0.1f, 1.0f));
+    let link_b = rope.add_body(RigidBody::new(1.5f, 5.0f, 0.0f, 0.5f, 0.1f, 0.1f, 1.0f));
+    rope.add_ball(link_a, 0 - 1, 0.0f, 5.0f, 0.0f);
+    rope.add_ball(link_a, link_b, 1.0f, 5.0f, 0.0f);
+    t.check("joined bodies are known to be joined", rope.linked(link_a, link_b) && rope.linked(link_b, link_a));
+    steps = 0;
+    var lowest = 5.0f;
+    while steps < 120 {
+        rope.step(dt);
+        if rope.body(link_b).py < lowest { lowest = rope.body(link_b).py; }
+        steps = steps + 1;
+    }
+    t.check("a two-link rope swings down under gravity", lowest < 3.6f);
+    let ax = rope.body(link_a).px;
+    let ay = rope.body(link_a).py;
+    t.check("and the first link stays within reach of its pin", ax * ax + (ay - 5.0f) * (ay - 5.0f) < 0.7f * 0.7f);
+
+    var hills = RigidWorld::new(-18.0f);
+    var slope = Heightfield::new(-10.0f, -10.0f, 2.0f, 11, 11);
+    hills.set_ground(slope);
+    let rock = hills.add_body(RigidBody::sphere(0.0f, 3.0f, 0.0f, 0.5f, 1.0f));
+    steps = 0;
+    while steps < 150 {
+        hills.step(dt);
+        steps = steps + 1;
+    }
+    t.near("a ball comes to rest on a heightfield ground", hills.body(rock).py, 0.5f, 0.04f);
+    t.finish_and_exit();
+}

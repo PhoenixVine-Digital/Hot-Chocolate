@@ -302,6 +302,7 @@ fn pp_primary(b: &PbBuilder) {
         return;
     }
     if pp_at(b, Tk::LBRACKET) { pp_array_literal(b); return; }
+    if pp_at(b, Tk::LBRACE) { pp_brace_comprehension(b); return; }
     if pp_at_kw(b, "arena") {
         // `arena Name[count]` array allocation
         let m = b.mark();
@@ -413,7 +414,34 @@ fn pp_interpolated_string(b: &PbBuilder) {
     m.done(El::STRING_INTERP_EXPR);
 }
 
-// `[]`, `[a, b]`, `[value; count]`, `[expr for x in xs if cond]`
+// `{x for x in xs}` (set) and `{k: v for x in xs}` (map): a comprehension in braces
+fn pp_brace_comprehension(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer(); // {
+    pp_expression(b);
+    if pp_at(b, Tk::COLON) {
+        b.advanceLexer();
+        pp_expression(b);
+    }
+    if pp_at_kw(b, "for") {
+        while pp_at_kw(b, "for") {
+            b.advanceLexer();
+            pp_expect(b, Tk::IDENT, "a loop variable name");
+            pp_expect_kw(b, "in");
+            pp_expression(b);
+            if pp_at_kw(b, "if") {
+                b.advanceLexer();
+                pp_expression(b);
+            }
+        }
+    } else {
+        pp_expect_kw(b, "for");
+    }
+    pp_expect(b, Tk::RBRACE, "'}'");
+    m.done(El::COMPREHENSION_EXPR);
+}
+
+// `[]`, `[a, b]`, `[value; count]`, `[expr for x in xs if cond]`, `[expr for x in xs for y in ys]`
 fn pp_array_literal(b: &PbBuilder) {
     let m = b.mark();
     b.advanceLexer(); // [
@@ -429,13 +457,16 @@ fn pp_array_literal(b: &PbBuilder) {
         pp_expression(b);
     } else {
         if pp_at_kw(b, "for") {
-            b.advanceLexer();
-            pp_expect(b, Tk::IDENT, "a loop variable name");
-            pp_expect_kw(b, "in");
-            pp_expression(b);
-            if pp_at_kw(b, "if") {
+            // one or more `for x in xs [if cond]` clauses
+            while pp_at_kw(b, "for") {
                 b.advanceLexer();
+                pp_expect(b, Tk::IDENT, "a loop variable name");
+                pp_expect_kw(b, "in");
                 pp_expression(b);
+                if pp_at_kw(b, "if") {
+                    b.advanceLexer();
+                    pp_expression(b);
+                }
             }
             is_comprehension = true;
         } else {
@@ -472,6 +503,7 @@ fn pp_struct_lit_fields(b: &PbBuilder) {
     var going = true;
     while going && !pp_at(b, Tk::RBRACE) && !b.eof() {
         let before = b.getCurrentOffset();
+        pp_leading_annotations(b);       // `@server secret: 7,` (a side marker)
         let fm = b.mark();
         pp_expect(b, Tk::IDENT, "a field name");
         pp_expect(b, Tk::COLON, "':'");
@@ -550,11 +582,46 @@ fn pp_looks_like_generic_variant_general(b: &PbBuilder) -> Bool {
     return matched;
 }
 
+// `<Int>::new(` -- generic type arguments followed by `::`, a method name and `(`: a static call on a generic type (`Deque<Int>::new()`). Told apart from the enum
+// variant literal `Result<Int, String>::Ok { ... }` (see `pp_looks_like_generic_variant_general`) by the `(`. A speculative parse, then rolled back.
+fn pp_looks_like_generic_static_call(b: &PbBuilder) -> Bool {
+    let m = b.mark();
+    b.advanceLexer(); // '<'
+    pp_type_ref(b);
+    while pp_at(b, Tk::COMMA) {
+        b.advanceLexer();
+        pp_type_ref(b);
+    }
+    var matched = false;
+    if pp_at_op(b, ">") {
+        b.advanceLexer();
+        if pp_at(b, Tk::COLONCOLON) {
+            b.advanceLexer();
+            if !b.eof() {
+                b.advanceLexer(); // the method's name
+                matched = pp_at(b, Tk::LPAREN);
+            }
+        }
+    }
+    m.rollbackTo();
+    return matched;
+}
+
 // An identifier-led primary: a struct literal (plain, generic, or enum-variant), a static call or field
 // (`Type::name`), or just a name reference.
 fn pp_ident_led(b: &PbBuilder) {
     let m = b.mark();
     b.advanceLexer(); // the identifier itself
+    // `lib.Config { x: 1 }` -- a struct literal named through its module path
+    var q = 0;
+    while pp_la(b, q, Tk::DOT) && pp_la(b, q + 1, Tk::IDENT) { q = q + 2; }
+    if q > 0 && pp_la(b, q, Tk::LBRACE) && pp_la(b, q + 1, Tk::IDENT) && pp_la(b, q + 2, Tk::COLON) {
+        var k = 0;
+        while k < q { b.advanceLexer(); k = k + 1; }
+        pp_struct_lit_fields(b);
+        m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
     if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_la_is_op(b, 2, ">") && pp_la(b, 3, Tk::LBRACE) {
         // `Name<T> { ... }`
         b.advanceLexer(); // <
@@ -622,6 +689,21 @@ fn pp_ident_led(b: &PbBuilder) {
         pp_expect(b, Tk::IDENT, "a variant name");
         pp_struct_lit_fields(b);
         m.done(El::STRUCT_LIT_EXPR);
+        return;
+    }
+    if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_looks_like_generic_static_call(b) {
+        // `Deque<Int>::new()` -- a static call on a generic type with its type arguments written out
+        b.advanceLexer(); // <
+        pp_type_ref(b);
+        while pp_at(b, Tk::COMMA) {
+            b.advanceLexer();
+            pp_type_ref(b);
+        }
+        pp_expect_op(b, ">");
+        pp_expect(b, Tk::COLONCOLON, "'::'");
+        pp_member_name(b, "a method name");
+        pp_arg_list(b);
+        m.done(El::STATIC_CALL_EXPR);
         return;
     }
     if pp_at_op(b, "<") && pp_la(b, 1, Tk::IDENT) && pp_looks_like_generic_variant_general(b) {

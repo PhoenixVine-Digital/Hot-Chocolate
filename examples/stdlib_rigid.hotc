@@ -1,0 +1,278 @@
+// `use rigid;` -- boxes that turn -- checked with `use testing;`. A good run prints one line: "rigid: N passed, 0 failed".
+use rigid;
+use testing;
+use vec;
+
+fn up_alignment(b: &RigidBody) -> Float {
+    // how much one of the box's own axes points straight up or straight down (1.0 = lying flat on a face)
+    let m = b.matrix();
+    var best = 0.0f;
+    var i = 0;
+    while i < 3 {
+        var v = m[3 + i];
+        if v < 0.0f { v = 0.0f - v; }
+        if v > best { best = v; }
+        i = i + 1;
+    }
+    return best;
+}
+
+fn main() {
+    var t = Tests::new("rigid");
+    let dt = 1.0f / 60.0f;
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+
+    t.section("turning");
+    var spinner = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    spinner.wz = 3.14159265f;
+    var i = 0;
+    while i < 60 {
+        spinner.integrate(0.0f, dt);
+        i = i + 1;
+    }
+    let sm = spinner.matrix();
+    t.check("half a turn a second: after one second the x axis points the other way", sm[0] < -0.99f && sm[3] < 0.05f && sm[3] > -0.05f);
+    t.near("and the box stays the same size (unit quaternion)", spinner.qx * spinner.qx + spinner.qy * spinner.qy + spinner.qz * spinner.qz + spinner.qw * spinner.qw, 1.0f, 0.0001f);
+    var hit = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    hit.apply_impulse(0.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f);                       // a push up at the right-hand side
+    t.near("an off-centre push moves it", hit.vy, 1.0f, 0.0001f);
+    t.near("and spins it about z (I = 1/6, torque 0.5: 3 a second)", hit.wz, 3.0f, 0.001f);
+    var centre = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    centre.apply_impulse(0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    t.check("a push through the centre does not", centre.wz == 0.0f && centre.wx == 0.0f);
+    var wall = RigidBody::fixed_box(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    wall.apply_impulse(5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    wall.integrate(-18.0f, dt);
+    t.check("an immovable body ignores both", wall.vx == 0.0f && wall.py == 0.0f);
+    let pt = hit.point_velocity(1.5f, 0.0f, 0.0f);
+    t.near("point velocity includes the spin (1 + 3 * 1.5)", pt[1], 5.5f, 0.001f);
+    var turned = RigidBody::new(1.0f, 2.0f, 3.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    turned.set_axis_angle(0.0f, 1.0f, 0.0f, 3.14159265f / 2.0f);
+    let w = turned.to_world(1.0f, 0.0f, 0.0f);
+    t.check("to_world turns then moves", rb_abs(w[0] - 1.0f) < 0.001f && rb_abs(w[1] - 2.0f) < 0.001f && rb_abs(w[2] - 2.0f) < 0.001f);
+    let l = turned.to_local(w[0], w[1], w[2]);
+    t.check("to_local undoes it", rb_abs(l[0] - 1.0f) < 0.001f && rb_abs(l[1]) < 0.001f && rb_abs(l[2]) < 0.001f);
+    var diamond = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    diamond.set_axis_angle(0.0f, 1.0f, 0.0f, 3.14159265f / 4.0f);
+    let bnd = diamond.bounds();
+    t.near("bounds of a box turned 45 degrees", bnd.max_x, 0.70711f, 0.001f);
+    t.near("bounds keep the height", bnd.max_y, 0.5f, 0.001f);
+
+    t.section("contacts");
+    var a = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var b = RigidBody::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    let cs = rb_contacts(&a, &b);
+    t.check("face to face gives contacts at the four corners (from both boxes) that push a away from b", cs.length() >= 4 && cs.get(0).nx < -0.99f && rb_abs(cs.get(0).depth - 0.1f) < 0.001f);
+    var far = RigidBody::new(3.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    t.check("apart: no contacts", rb_contacts(&a, &far).length() == 0);
+    var d45 = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    d45.set_axis_angle(0.0f, 1.0f, 0.0f, 3.14159265f / 4.0f);
+    var block = RigidBody::new(1.1f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       // its near face is at x = 0.6, the diamond's corner at 0.707
+    let cd = rb_contacts(&d45, &block);
+    t.check("a corner against a face: contacts at the corner, pushing the diamond back", cd.length() >= 1 && cd.get(0).nx < -0.9f && cd.get(0).depth > 0.09f && cd.get(0).depth < 0.12f);
+    var d2 = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    d2.set_axis_angle(0.0f, 1.0f, 0.0f, 3.14159265f / 4.0f);
+    var edge = RigidBody::new(1.3f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    edge.set_axis_angle(0.0f, 1.0f, 0.0f, 3.14159265f / 4.0f);
+    t.check("two diamonds touching corner to corner", rb_contacts(&d2, &edge).length() >= 1 && rb_contacts(&d2, &edge).get(0).depth > 0.05f);
+    t.check("and they separate when slightly further", rb_contacts(&d2, &RigidBody::new(1.5f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f)).length() == 0);
+    a.vx = 2.0f;
+    b.vx = -2.0f;
+    t.check("two boxes collide", a.collide_body(&mut b, 1.0f, 0.0f));
+    t.check("and swap speeds", a.vx < -1.9f && b.vx > 1.9f);
+    t.near("and end apart", b.px - a.px, 1.0f, 0.01f);
+    t.check("no turning from a head-on hit", rb_abs(a.wy) < 0.01f && rb_abs(a.wz) < 0.01f && rb_abs(b.wz) < 0.01f);
+    var heavy = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 9.0f);
+    var light = RigidBody::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    heavy.vx = 2.0f;
+    heavy.collide_body(&mut light, 0.0f, 0.0f);
+    t.check("a plastic hit shares momentum like Body (1.8 each)", rb_abs(heavy.vx - 1.8f) < 0.05f && rb_abs(light.vx - 1.8f) < 0.05f);
+    var off = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var target = RigidBody::new(0.9f, 0.6f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       // overlaps only the upper part of off's right face
+    off.vx = 3.0f;
+    off.collide_body(&mut target, 0.0f, 0.0f);
+    t.check("a hit off-centre sets the other box turning", rb_abs(target.wz) > 0.3f);
+
+    t.section("falling and settling");
+    var crate = RigidBody::new(0.0f, 3.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var steps = 0;
+    while steps < 300 {
+        crate.integrate(-18.0f, dt);
+        crate.collide_box(&floor, 0.0f, 0.6f);
+        steps = steps + 1;
+    }
+    t.near("a box dropped flat rests on its face", crate.py, 0.0f, 0.03f);
+    t.check("level and still", up_alignment(&crate) > 0.999f && rb_abs(crate.vy) < 0.1f && crate.grounded);
+    var tilted = RigidBody::new(0.0f, 3.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    tilted.set_euler(0.0f, 0.0f, 0.5f);
+    tilted.set_damping(0.0f, 0.5f);
+    steps = 0;
+    while steps < 480 {
+        tilted.integrate(-18.0f, dt);
+        tilted.collide_box(&floor, 0.1f, 0.6f);
+        steps = steps + 1;
+    }
+    t.check("a tilted box lands, topples and lies flat", up_alignment(&tilted) > 0.99f && rb_abs(tilted.py) < 0.05f);
+    var plank = RigidBody::new(0.0f, 3.0f, 0.0f, 1.5f, 0.2f, 0.5f, 1.0f);
+    plank.set_euler(0.4f, 0.0f, 0.7f);
+    plank.set_damping(0.0f, 0.5f);
+    steps = 0;
+    while steps < 480 {
+        plank.integrate(-18.0f, dt);
+        plank.collide_box(&floor, 0.1f, 0.6f);
+        steps = steps + 1;
+    }
+    let rest_height = plank.py;
+    t.check("a long plank ends up lying flat on one of its faces", up_alignment(&plank) > 0.99f && (rb_abs(rest_height + 0.3f) < 0.06f || rb_abs(rest_height) < 0.06f || rb_abs(rest_height - 1.0f) < 0.06f));
+    var rolly = RigidBody::new(0.0f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    rolly.vx = 6.0f;
+    steps = 0;
+    while steps < 120 {
+        rolly.integrate(-18.0f, dt);
+        rolly.collide_box(&floor, 0.0f, 0.5f);
+        steps = steps + 1;
+    }
+    t.check("friction stops a sliding box", rolly.vx < 0.5f && rolly.px > 0.5f);
+    var slick = RigidBody::new(0.0f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    slick.vx = 6.0f;
+    steps = 0;
+    while steps < 120 {
+        slick.integrate(-18.0f, dt);
+        slick.collide_box(&floor, 0.0f, 0.0f);
+        steps = steps + 1;
+    }
+    t.check("without friction it keeps going", slick.vx > 5.9f);
+
+    t.section("stacks");
+    var low = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var high = RigidBody::new(0.05f, 1.2f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    steps = 0;
+    while steps < 360 {
+        low.integrate(-18.0f, dt);
+        high.integrate(-18.0f, dt);
+        var rounds = 0;
+        while rounds < 4 {
+            low.collide_box(&floor, 0.0f, 0.6f);
+            high.collide_box(&floor, 0.0f, 0.6f);
+            low.collide_body(&mut high, 0.0f, 0.6f);
+            rounds = rounds + 1;
+        }
+        steps = steps + 1;
+    }
+    t.check("two boxes stack and stay stacked (four collision rounds a step)", rb_abs(low.py) < 0.05f && rb_abs(high.py - 1.0f) < 0.08f && rb_abs(high.px - low.px) < 0.3f);
+    t.check("both are still level", up_alignment(&low) > 0.99f && up_alignment(&high) > 0.99f);
+
+    t.section("sleeping");
+    var rest = RigidBody::new(0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    steps = 0;
+    var slept = -1;
+    while steps < 300 {
+        rest.integrate(-18.0f, dt);
+        rest.collide_box(&floor, 0.0f, 0.6f);
+        rest.rest(dt);
+        if rest.is_asleep() && slept < 0 { slept = steps; }
+        steps = steps + 1;
+    }
+    t.check("a settled box falls asleep", rest.is_asleep() && slept >= 30);
+    let y0 = rest.py;
+    rest.integrate(-18.0f, dt);
+    rest.collide_box(&floor, 0.0f, 0.6f);
+    t.check("and is left alone", rest.py == y0);
+    rest.apply_impulse(0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    t.check("an impulse wakes it", !rest.is_asleep() && rest.vy > 1.9f);
+    var sl2 = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    sl2.sleep();
+    var fast = RigidBody::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    fast.vx = -5.0f;
+    fast.collide_body(&mut sl2, 0.0f, 0.0f);
+    t.check("a hard hit wakes a sleeper", !sl2.is_asleep() && sl2.vx < -1.0f);
+
+    t.section("layers");
+    var p = RigidBody::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var q = RigidBody::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    p.set_layers(1, 1);
+    q.set_layers(2, 2);
+    t.check("bodies that do not share a mask pass through", !p.collide_body(&mut q, 0.0f, 0.0f));
+
+    t.section("ground");
+    var hill = Heightfield::new(-10.0f, -10.0f, 2.0f, 11, 11);
+    var gi = 0;
+    while gi < 11 {
+        var gj = 0;
+        while gj < 11 {
+            hill.set(gi, gj, 1.0f);
+            gj = gj + 1;
+        }
+        gi = gi + 1;
+    }
+    var onfield = RigidBody::new(0.0f, 4.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    onfield.set_euler(0.3f, 0.2f, 0.4f);
+    onfield.set_damping(0.0f, 0.5f);
+    steps = 0;
+    while steps < 480 {
+        onfield.integrate(-18.0f, dt);
+        onfield.collide_heightfield(&hill, 0.1f, 0.6f);
+        steps = steps + 1;
+    }
+    t.check("a box comes to rest on a heightfield, flat", up_alignment(&onfield) > 0.99f && rb_abs(onfield.py - 1.5f) < 0.06f);
+
+    t.section("joints");
+    // a bar hanging from a pin at its end: a pendulum
+    var bar = RigidBody::new(1.0f, 5.0f, 0.0f, 1.0f, 0.1f, 0.1f, 1.0f);
+    let pin = BallJoint::pinned(&bar, 0.0f, 5.0f, 0.0f);
+    var worst = 0.0f;
+    var lowest = 5.0f;
+    steps = 0;
+    while steps < 240 {
+        bar.integrate(-10.0f, dt);
+        pin.solve_pinned(&mut bar, dt);
+        let e = bar.to_world(-1.0f, 0.0f, 0.0f);
+        let off_by = rb_len(e[0], e[1] - 5.0f, e[2]);
+        if off_by > worst { worst = off_by; }
+        if bar.py < lowest { lowest = bar.py; }
+        steps = steps + 1;
+    }
+    t.check("a pinned bar stays pinned at its end", worst < 0.08f);
+    t.check("and swings down (its centre goes to a metre below the pin)", lowest < 4.1f && lowest > 3.9f);
+    // two boxes joined end to end by a ball joint
+    var c1 = RigidBody::new(0.0f, 5.0f, 0.0f, 0.5f, 0.1f, 0.1f, 1.0f);
+    var c2 = RigidBody::new(1.0f, 5.0f, 0.0f, 0.5f, 0.1f, 0.1f, 1.0f);
+    let link = BallJoint::between(&c1, &c2, 0.5f, 5.0f, 0.0f);
+    let top = BallJoint::pinned(&c1, -0.5f, 5.0f, 0.0f);
+    var gap = 0.0f;
+    steps = 0;
+    while steps < 240 {
+        c1.integrate(-10.0f, dt);
+        c2.integrate(-10.0f, dt);
+        top.solve_pinned(&mut c1, dt);
+        link.solve(&mut c1, &mut c2, dt);
+        let ea = c1.to_world(0.5f, 0.0f, 0.0f);
+        let eb = c2.to_world(-0.5f, 0.0f, 0.0f);
+        let g = rb_len(ea[0] - eb[0], ea[1] - eb[1], ea[2] - eb[2]);
+        if g > gap { gap = g; }
+        steps = steps + 1;
+    }
+    t.check("a two-link chain holds together", gap < 0.15f);
+    // a door on a vertical hinge: pushing it turns it about y only
+    var door = RigidBody::new(0.5f, 1.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f);
+    let hinge = HingeJoint::pinned(&door, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    door.apply_impulse(0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f);
+    var pin_error = 0.0f;
+    var swing = 0.0f;
+    steps = 0;
+    while steps < 120 {
+        door.integrate(-10.0f, dt);
+        hinge.solve_pinned(&mut door, dt);
+        let sm2 = door.matrix();
+        if rb_abs(sm2[2]) > swing { swing = rb_abs(sm2[2]); }
+        let h = door.to_world(-0.5f, 0.0f, 0.0f);
+        let pe = rb_len(h[0], h[1] - 1.0f, h[2]);
+        if pe > pin_error { pin_error = pe; }
+        steps = steps + 1;
+    }
+    let dm = door.matrix();
+    t.check("the hinge point stays where it was (and gravity does not drop the door)", pin_error < 0.05f && rb_abs(door.py - 1.0f) < 0.05f);
+    t.check("the door stays upright", dm[4] > 0.99f);
+    t.check("and it swung round the hinge", swing > 0.5f);
+    t.finish_and_exit();
+}

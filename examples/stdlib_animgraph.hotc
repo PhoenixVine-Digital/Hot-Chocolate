@@ -1,0 +1,166 @@
+// `animgraph` (clips built in code, events, root motion, blend space, additive clips, look-at, state machine) checked with `use testing;`.
+// A good run prints one line: "animgraph: N passed, 0 failed". Needs the graphics libraries on the class path (the same as any `model` program).
+use animgraph;
+use model;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("animgraph");
+
+    // a three-bone character: root, spine one up, head one more up
+    var m = model_empty();
+    let root = anim_add_node(&mut m, "root", 0 - 1, 0.0f, 0.0f, 0.0f);
+    let spine = anim_add_node(&mut m, "spine", root, 0.0f, 1.0f, 0.0f);
+    let head = anim_add_node(&mut m, "head", spine, 0.0f, 1.0f, 0.0f);
+    let idle = anim_add_clip(&mut m, "idle", 1.0f);
+    let walk = anim_add_clip(&mut m, "walk", 1.0f);
+    anim_track(&mut m, walk, root, 0);
+    anim_key(&mut m, walk, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    anim_key(&mut m, walk, 1.0f, 2.0f, 0.0f, 0.0f, 0.0f);
+    anim_set_stride(&mut m, walk, 2.0f);
+    let run = anim_add_clip(&mut m, "run", 0.5f);
+    anim_track(&mut m, run, root, 0);
+    anim_key(&mut m, run, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    anim_key(&mut m, run, 0.5f, 3.0f, 0.0f, 0.0f, 0.0f);
+    let lean = anim_add_clip(&mut m, "lean", 1.0f);
+    anim_track(&mut m, lean, spine, 1);
+    anim_key(&mut m, lean, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    anim_key(&mut m, lean, 1.0f, 0.0f, 0.0f, 0.70710678f, 0.70710678f);
+    let jump = anim_add_clip(&mut m, "jump", 0.5f);
+    anim_track(&mut m, jump, spine, 0);
+    anim_key(&mut m, jump, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+    anim_key(&mut m, jump, 0.5f, 0.0f, 2.0f, 0.0f, 0.0f);
+    var joints = vec_of(root);
+    joints.push(spine);
+    joints.push(head);
+    var ibm = vec_of(Mat4::identity());
+    ibm.push(Mat4::translation(0.0f, -1.0f, 0.0f));
+    ibm.push(Mat4::translation(0.0f, -2.0f, 0.0f));
+    m.skins.push(ModelSkin { joints: joints, ibm: ibm });
+
+    t.section("building");
+    t.check("three bones and five clips", m.nodes.length() == 3 && m.anims.length() == 5);
+    t.check("a clip is found by name", m.animation("walk") == walk && m.animation("nothing") == 0 - 1);
+    t.near("a position track moves the root", m.trs_at(walk, 0.5f).get(0), 1.0f, 0.001f);
+    t.near("the clip repeats", m.trs_at(walk, 1.25f).get(0), 0.5f, 0.001f);
+    t.near("a rotation track turns the spine (halfway is 45 degrees)", m.trs_at(lean, 0.5f).get(15), 0.38268f, 0.001f);
+
+    t.section("events");
+    var events = AnimEvents::new();
+    events.add(walk, 0.75f, "right");
+    events.add(walk, 0.25f, "left");
+    let both = events.between(&m, walk, 0.0f - 0.01f, 1.0f);
+    t.check("both footsteps in one loop, in time order", both.length() == 2 && both.get(0) == "left" && both.get(1) == "right");
+    t.check("only one in part of a loop", events.between(&m, walk, 0.3f, 0.8f).length() == 1 && events.between(&m, walk, 0.3f, 0.8f).get(0) == "right");
+    t.check("one in the next loop round", events.between(&m, walk, 0.8f, 1.3f).length() == 1 && events.between(&m, walk, 0.8f, 1.3f).get(0) == "left");
+    let more = events.between(&m, walk, 0.9f, 2.1f);
+    t.check("across two loops", more.length() == 2 && more.get(0) == "left" && more.get(1) == "right");
+    t.check("the start of a span is not counted again", events.between(&m, walk, 0.25f, 0.5f).length() == 0);
+    t.check("time going backwards gives none", events.between(&m, walk, 1.0f, 0.5f).length() == 0);
+    t.check("another clip has none", events.between(&m, run, 0.0f, 5.0f).length() == 0);
+
+    t.section("root motion");
+    t.near("half a loop moves the root a metre", anim_root_motion(&m, walk, 0.25f, 0.75f, root).x, 1.0f, 0.001f);
+    t.near("over the loop point", anim_root_motion(&m, walk, 0.75f, 1.25f, root).x, 1.0f, 0.01f);
+    t.near("two loops", anim_root_motion(&m, walk, 0.0f, 2.0f, root).x, 4.0f, 0.01f);
+    t.near("a clip that does not move the root gives nothing", anim_root_motion(&m, idle, 0.0f, 3.0f, root).x, 0.0f, 0.001f);
+    var drawn = m.trs_at(walk, 0.5f);
+    anim_strip_root(&mut drawn, &m, root, 1.0f, 0.0f, 1.0f);
+    t.near("stripped, the drawn root stays at home", drawn.get(0), 0.0f, 0.001f);
+
+    t.section("blend space");
+    var space = BlendSpace::new();
+    space.add(run, 5.0f);
+    space.add(idle, 0.0f);
+    space.add(walk, 2.0f);
+    t.check("clips are kept in order of their points", space.clips.get(0) == idle && space.clips.get(1) == walk && space.clips.get(2) == run);
+    t.near("halfway between idle and walk", space.locate(1.0f)[2], 0.5f, 0.001f);
+    t.near("a loop lasts as long as the two either side mixed", space.duration(&m, 3.5f), 0.75f, 0.001f);
+    t.near("phase moves on in step", space.advance(&m, 3.5f, 0.0f, 0.375f), 0.5f, 0.001f);
+    t.near("phase wraps", space.advance(&m, 2.0f, 0.9f, 0.2f), 0.1f, 0.001f);
+    t.near("at a clip's own point it is that clip", space.trs(&m, 2.0f, 0.5f).get(0), 1.0f, 0.001f);
+    t.near("at the top end it holds the last clip", space.trs(&m, 9.0f, 0.5f).get(0), 1.5f, 0.001f);
+    t.near("between walk and run both are mixed", space.trs(&m, 3.5f, 0.5f).get(0), 1.25f, 0.001f);
+
+    t.section("additive");
+    let rest = m.trs_at(0 - 1, 0.0f);
+    t.near("a full lean turns the spine 90 degrees", anim_additive(&rest, &m, lean, 0.99999f, 1.0f).get(15), 0.70710678f, 0.001f);
+    t.near("half the weight, 45", anim_additive(&rest, &m, lean, 0.99999f, 0.5f).get(15), 0.38268f, 0.001f);
+    t.near("no weight changes nothing", anim_additive(&rest, &m, lean, 0.99999f, 0.0f).get(15), 0.0f, 0.001f);
+    t.near("positions add", anim_additive(&rest, &m, walk, 0.5f, 1.0f).get(0), 1.0f, 0.001f);
+    let base_walk = m.trs_at(walk, 0.5f);
+    t.near("on top of another pose", anim_additive(&base_walk, &m, lean, 0.99999f, 1.0f).get(0), 1.0f, 0.001f);
+
+    t.section("looking and bending");
+    var pose = m.pose_from(&rest);
+    t.near("the head starts two up", m.node_position(&pose, head).y, 2.0f, 0.001f);
+    t.near("and the skin matrix of its joint is the plain one", pose.skin_mats.get(0).get(32), 1.0f, 0.001f);
+    anim_look_at(&m, &mut pose, head, 2.0f, 2.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 3.0f);
+    t.near("turned to face +x: the front now points along x", pose.world.get(head).m02, 1.0f, 0.001f);
+    t.near("the head stays where it was", m.node_position(&pose, head).y, 2.0f, 0.001f);
+    t.near("the skinned parts follow", pose.skin_mats.get(0).get(32), 0.0f, 0.001f);
+    var limited = m.pose_from(&rest);
+    anim_look_at(&m, &mut limited, head, 2.0f, 2.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.5f);
+    t.near("held to the largest angle (0.5 rad): x", limited.world.get(head).m02, 0.47943f, 0.001f);
+    t.near("and z", limited.world.get(head).m22, 0.87758f, 0.001f);
+    var half = m.pose_from(&rest);
+    anim_look_at(&m, &mut half, head, 2.0f, 2.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 3.0f);
+    t.near("a weight of 0 leaves it", half.world.get(head).m22, 1.0f, 0.001f);
+    var bent = m.pose_from(&rest);
+    m.ik_two_bone(&mut bent, root, spine, head, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    t.check("ik now reaches the skin too (it used to change only the bones)", rb_abs_skin(&bent.skin_mats.get(0), 35) > 0.1f);
+    t.near("and the end reached the target", m.node_position(&bent, head).x, 1.0f, 0.05f);
+
+    t.section("state machine");
+    var machine = AnimMachine::new();
+    let s_idle = machine.add_state("idle", idle, true);
+    let s_walk = machine.add_state("walk", walk, true);
+    let s_jump = machine.add_state("jump", jump, false);
+    let t1 = machine.add_transition(s_idle, s_walk, 0.2f);
+    machine.when_greater(t1, "speed", 0.5f);
+    let t2 = machine.add_transition(s_walk, s_idle, 0.2f);
+    machine.when_less(t2, "speed", 0.5f);
+    let t3 = machine.add_transition(0 - 1, s_jump, 0.1f);
+    machine.when_trigger(t3, "jump");
+    let t4 = machine.add_transition(s_jump, s_idle, 0.2f);
+    machine.when_finished(t4);
+    let dt = 1.0f / 60.0f;
+    t.check("it starts in the first state", !machine.update(dt, &m) && machine.state() == s_idle && machine.state_name() == "idle");
+    machine.set("speed", 1.0f);
+    t.check("a parameter above its value changes the state", machine.update(dt, &m) && machine.state() == s_walk);
+    t.check("it fades in", machine.animator.fading());
+    t.check("and plays that clip", machine.clip() == walk);
+    machine.set("speed", 0.0f);
+    t.check("below it, back again", machine.update(dt, &m) && machine.state_name() == "idle");
+    machine.trigger("jump");
+    t.check("a trigger from any state", machine.update(dt, &m) && machine.state() == s_jump);
+    t.near("and is used up", machine.get("jump"), 0.0f, 0.001f);
+    t.check("it does not leave before the clip ends", !machine.update(0.2f, &m) && machine.state() == s_jump);
+    t.check("then it moves on by itself", machine.update(0.4f, &m) && machine.state() == s_idle);
+    var once = AnimMachine::new();
+    once.add_state("jump", jump, false);
+    var n = 0;
+    while n < 120 {
+        once.update(dt, &m);
+        n = n + 1;
+    }
+    t.check("a clip that does not loop holds its last frame", once.trs(&m).get(11) > 1.95f);
+    var flagged = AnimMachine::new();
+    let f_idle = flagged.add_state("idle", idle, true);
+    let f_walk = flagged.add_state("walk", walk, true);
+    let ft = flagged.add_transition(f_idle, f_walk, 0.0f);
+    flagged.when_true(ft, "moving");
+    flagged.update(dt, &m);
+    t.check("a flag is false until set", flagged.state() == f_idle);
+    flagged.set_bool("moving", true);
+    flagged.update(dt, &m);
+    t.check("then it changes", flagged.state() == f_walk);
+    t.finish_and_exit();
+}
+
+fn rb_abs_skin(mats: &Vec<Float>, i: Int) -> Float {
+    var v = mats.get(i);
+    if v < 0.0f { v = 0.0f - v; }
+    return v;
+}

@@ -1,0 +1,22 @@
+// Expected (with `--side client`): a compile error -- the method `Player::heal_server` is server code, which a client build leaves out, but the client's `main` calls it.
+struct Player {
+    hp: Int,
+}
+
+impl Player {
+    @server
+    fn heal_server(&mut self, n: Int) {
+        self.hp = self.hp + n;
+    }
+
+    fn show(&self) {
+        print("hp {self.hp}");
+    }
+}
+
+@client
+fn main() {
+    var p = Player { hp: 3 };
+    p.heal_server(2);
+    p.show();
+}

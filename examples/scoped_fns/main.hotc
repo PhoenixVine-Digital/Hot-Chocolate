@@ -1,0 +1,13 @@
+// Functions and statics may share a name across modules, like types do (see scoped_modules). `audio` and `video` each have `describe()` and a static `LEVEL`;
+// this file has neither, so it says which it means with `import module.name as Alias;`.
+import audio.describe as audio_describe;
+import video.describe as video_describe;
+import video.LEVEL as VIDEO_LEVEL;
+
+fn main() {
+    print(audio_report());
+    print(video_report());
+    print(audio_describe());
+    print(video_describe());
+    print(VIDEO_LEVEL);
+}

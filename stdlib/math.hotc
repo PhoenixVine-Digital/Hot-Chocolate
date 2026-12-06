@@ -124,6 +124,39 @@ impl Vec2 {
     fn lerp(&self, o: &Vec2, t: Float) -> Vec2 {
         return Vec2 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t };
     }
+
+    // --- more (see examples/stdlib_math.hotc) ---
+    fn neg(&self) -> Vec2 { return Vec2 { x: -self.x, y: -self.y }; }
+    fn distance(&self, o: &Vec2) -> Float { return self.sub(o).length(); }
+    // The same length turned a quarter turn anticlockwise (x right, y up): (1, 0) becomes (0, 1).
+    fn perp(&self) -> Vec2 { return Vec2 { x: -self.y, y: self.x }; }
+    // The flat "cross product": positive when `o` is anticlockwise of `self`, negative when clockwise, 0 when they line up.
+    fn cross(&self, o: &Vec2) -> Float { return self.x * o.y - self.y * o.x; }
+    // The direction in radians, from -pi to pi (0 along +x, pi/2 along +y).
+    fn angle(&self) -> Float { return Math::atan2(self.y as Double, self.x as Double) as Float; }
+    static fn from_angle(rad: Float) -> Vec2 { return Vec2 { x: cos_float(rad), y: sin_float(rad) }; }
+    fn rotate(&self, rad: Float) -> Vec2 {
+        let c = cos_float(rad);
+        let s = sin_float(rad);
+        return Vec2 { x: self.x * c - self.y * s, y: self.x * s + self.y * c };
+    }
+    // Bounces off a surface whose normal is `n` (n of length 1).
+    fn reflect(&self, n: &Vec2) -> Vec2 { return self.sub(&n.scale(2.0f * self.dot(n))); }
+    // The part of `self` that lies along `onto` (a zero `onto` gives zero).
+    fn project(&self, onto: &Vec2) -> Vec2 {
+        let d = onto.length_sq();
+        if d == 0.0f { return Vec2 { x: 0.0f, y: 0.0f }; }
+        return onto.scale(self.dot(onto) / d);
+    }
+    // Shortens it to `max` if it is longer (a shorter one is left alone).
+    fn clamp_length(&self, max: Float) -> Vec2 {
+        let len = self.length();
+        if len <= max || len == 0.0f { return Vec2 { x: self.x, y: self.y }; }
+        return self.scale(max / len);
+    }
+    fn approx_eq(&self, o: &Vec2, eps: Float) -> Bool {
+        return abs_float(self.x - o.x) <= eps && abs_float(self.y - o.y) <= eps;
+    }
 }
 
 pub struct Vec3 {
@@ -153,6 +186,33 @@ impl Vec3 {
     }
     fn lerp(&self, o: &Vec3, t: Float) -> Vec3 {
         return Vec3 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t, z: self.z + (o.z - self.z) * t };
+    }
+
+    // --- more (see examples/stdlib_math.hotc) ---
+    fn neg(&self) -> Vec3 { return Vec3 { x: -self.x, y: -self.y, z: -self.z }; }
+    fn distance(&self, o: &Vec3) -> Float { return self.sub(o).length(); }
+    fn reflect(&self, n: &Vec3) -> Vec3 { return self.sub(&n.scale(2.0f * self.dot(n))); }
+    fn project(&self, onto: &Vec3) -> Vec3 {
+        let d = onto.length_sq();
+        if d == 0.0f { return Vec3 { x: 0.0f, y: 0.0f, z: 0.0f }; }
+        return onto.scale(self.dot(onto) / d);
+    }
+    fn clamp_length(&self, max: Float) -> Vec3 {
+        let len = self.length();
+        if len <= max || len == 0.0f { return Vec3 { x: self.x, y: self.y, z: self.z }; }
+        return self.scale(max / len);
+    }
+    // The angle between two directions in radians (0 to pi); 0 if either has no length.
+    fn angle_to(&self, o: &Vec3) -> Float {
+        let d = self.length() * o.length();
+        if d == 0.0f { return 0.0f; }
+        var c = self.dot(o) / d;
+        if c > 1.0f { c = 1.0f; }
+        if c < -1.0f { c = -1.0f; }
+        return acos_float(c);
+    }
+    fn approx_eq(&self, o: &Vec3, eps: Float) -> Bool {
+        return abs_float(self.x - o.x) <= eps && abs_float(self.y - o.y) <= eps && abs_float(self.z - o.z) <= eps;
     }
 }
 
@@ -317,6 +377,98 @@ impl Mat4 {
             w: self.m30 * v.x + self.m31 * v.y + self.m32 * v.z + self.m33 * v.w,
         };
     }
+
+    // --- more (see examples/stdlib_math.hotc) ---
+    // Looks along -z like `perspective`, but with no shrinking with distance (for 2D and tools).
+    static fn orthographic(left: Float, right: Float, bottom: Float, top: Float, near: Float, far: Float) -> Mat4 {
+        return Mat4 {
+            m00: 2.0f / (right - left), m01: 0.0f, m02: 0.0f, m03: -(right + left) / (right - left),
+            m10: 0.0f, m11: 2.0f / (top - bottom), m12: 0.0f, m13: -(top + bottom) / (top - bottom),
+            m20: 0.0f, m21: 0.0f, m22: -2.0f / (far - near), m23: -(far + near) / (far - near),
+            m30: 0.0f, m31: 0.0f, m32: 0.0f, m33: 1.0f,
+        };
+    }
+
+    // Move, then turn, then size: the usual way to place an object (the matrix is T * R * S).
+    static fn compose(pos: &Vec3, rot: &Quaternion, scale: &Vec3) -> Mat4 {
+        let r = rot.to_mat4();
+        return Mat4 {
+            m00: r.m00 * scale.x, m01: r.m01 * scale.y, m02: r.m02 * scale.z, m03: pos.x,
+            m10: r.m10 * scale.x, m11: r.m11 * scale.y, m12: r.m12 * scale.z, m13: pos.y,
+            m20: r.m20 * scale.x, m21: r.m21 * scale.y, m22: r.m22 * scale.z, m23: pos.z,
+            m30: 0.0f, m31: 0.0f, m32: 0.0f, m33: 1.0f,
+        };
+    }
+
+    fn transpose(&self) -> Mat4 {
+        return Mat4 {
+            m00: self.m00, m01: self.m10, m02: self.m20, m03: self.m30,
+            m10: self.m01, m11: self.m11, m12: self.m21, m13: self.m31,
+            m20: self.m02, m21: self.m12, m22: self.m22, m23: self.m32,
+            m30: self.m03, m31: self.m13, m32: self.m23, m33: self.m33,
+        };
+    }
+
+    // The matrix's "volume scale": 0 means it squashes space flat and cannot be undone.
+    fn determinant(&self) -> Float {
+        let s0 = self.m00 * self.m11 - self.m10 * self.m01;
+        let s1 = self.m00 * self.m12 - self.m10 * self.m02;
+        let s2 = self.m00 * self.m13 - self.m10 * self.m03;
+        let s3 = self.m01 * self.m12 - self.m11 * self.m02;
+        let s4 = self.m01 * self.m13 - self.m11 * self.m03;
+        let s5 = self.m02 * self.m13 - self.m12 * self.m03;
+        let c5 = self.m22 * self.m33 - self.m32 * self.m23;
+        let c4 = self.m21 * self.m33 - self.m31 * self.m23;
+        let c3 = self.m21 * self.m32 - self.m31 * self.m22;
+        let c2 = self.m20 * self.m33 - self.m30 * self.m23;
+        let c1 = self.m20 * self.m32 - self.m30 * self.m22;
+        let c0 = self.m20 * self.m31 - self.m30 * self.m21;
+        return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+    }
+
+    // The matrix that undoes this one (`m.multiply(&m.inverse())` is the identity). A matrix with determinant 0 has no inverse; it gives the identity.
+    fn inverse(&self) -> Mat4 {
+        let s0 = self.m00 * self.m11 - self.m10 * self.m01;
+        let s1 = self.m00 * self.m12 - self.m10 * self.m02;
+        let s2 = self.m00 * self.m13 - self.m10 * self.m03;
+        let s3 = self.m01 * self.m12 - self.m11 * self.m02;
+        let s4 = self.m01 * self.m13 - self.m11 * self.m03;
+        let s5 = self.m02 * self.m13 - self.m12 * self.m03;
+        let c5 = self.m22 * self.m33 - self.m32 * self.m23;
+        let c4 = self.m21 * self.m33 - self.m31 * self.m23;
+        let c3 = self.m21 * self.m32 - self.m31 * self.m22;
+        let c2 = self.m20 * self.m33 - self.m30 * self.m23;
+        let c1 = self.m20 * self.m32 - self.m30 * self.m22;
+        let c0 = self.m20 * self.m31 - self.m30 * self.m21;
+        let det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+        if det == 0.0f { return Mat4::identity(); }
+        let id = 1.0f / det;
+        return Mat4 {
+            m00: (self.m11 * c5 - self.m12 * c4 + self.m13 * c3) * id,
+            m01: (-self.m01 * c5 + self.m02 * c4 - self.m03 * c3) * id,
+            m02: (self.m31 * s5 - self.m32 * s4 + self.m33 * s3) * id,
+            m03: (-self.m21 * s5 + self.m22 * s4 - self.m23 * s3) * id,
+            m10: (-self.m10 * c5 + self.m12 * c2 - self.m13 * c1) * id,
+            m11: (self.m00 * c5 - self.m02 * c2 + self.m03 * c1) * id,
+            m12: (-self.m30 * s5 + self.m32 * s2 - self.m33 * s1) * id,
+            m13: (self.m20 * s5 - self.m22 * s2 + self.m23 * s1) * id,
+            m20: (self.m10 * c4 - self.m11 * c2 + self.m13 * c0) * id,
+            m21: (-self.m00 * c4 + self.m01 * c2 - self.m03 * c0) * id,
+            m22: (self.m30 * s4 - self.m31 * s2 + self.m33 * s0) * id,
+            m23: (-self.m20 * s4 + self.m21 * s2 - self.m23 * s0) * id,
+            m30: (-self.m10 * c3 + self.m11 * c1 - self.m12 * c0) * id,
+            m31: (self.m00 * c3 - self.m01 * c1 + self.m02 * c0) * id,
+            m32: (-self.m30 * s3 + self.m31 * s1 - self.m32 * s0) * id,
+            m33: (self.m20 * s3 - self.m21 * s1 + self.m22 * s0) * id,
+        };
+    }
+
+    fn approx_eq(&self, o: &Mat4, eps: Float) -> Bool {
+        return abs_float(self.m00 - o.m00) <= eps && abs_float(self.m01 - o.m01) <= eps && abs_float(self.m02 - o.m02) <= eps && abs_float(self.m03 - o.m03) <= eps
+            && abs_float(self.m10 - o.m10) <= eps && abs_float(self.m11 - o.m11) <= eps && abs_float(self.m12 - o.m12) <= eps && abs_float(self.m13 - o.m13) <= eps
+            && abs_float(self.m20 - o.m20) <= eps && abs_float(self.m21 - o.m21) <= eps && abs_float(self.m22 - o.m22) <= eps && abs_float(self.m23 - o.m23) <= eps
+            && abs_float(self.m30 - o.m30) <= eps && abs_float(self.m31 - o.m31) <= eps && abs_float(self.m32 - o.m32) <= eps && abs_float(self.m33 - o.m33) <= eps;
+    }
 }
 
 pub struct Quaternion {
@@ -414,5 +566,41 @@ impl Quaternion {
             z: s0 * self.z + s1 * oz,
             w: s0 * self.w + s1 * ow,
         };
+    }
+
+    // --- more (see examples/stdlib_math.hotc) ---
+    // Turns by `yaw` about the up axis (y), then `pitch` about x, then `roll` about z (radians).
+    static fn from_euler(yaw: Float, pitch: Float, roll: Float) -> Quaternion {
+        let qy = Quaternion::from_axis_angle(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }, yaw);
+        let qx = Quaternion::from_axis_angle(&Vec3 { x: 1.0f, y: 0.0f, z: 0.0f }, pitch);
+        let qz = Quaternion::from_axis_angle(&Vec3 { x: 0.0f, y: 0.0f, z: 1.0f }, roll);
+        return qy.multiply(&qx).multiply(&qz);
+    }
+
+    // The opposite turn (for a normalized quaternion this is also its inverse).
+    fn conjugate(&self) -> Quaternion { return Quaternion { x: -self.x, y: -self.y, z: -self.z, w: self.w }; }
+
+    // The turn that undoes this one, for any quaternion (a zero one gives the identity).
+    fn inverse(&self) -> Quaternion {
+        let l = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w;
+        if l == 0.0f { return Quaternion::identity(); }
+        return Quaternion { x: -self.x / l, y: -self.y / l, z: -self.z / l, w: self.w / l };
+    }
+
+    fn dot(&self, o: &Quaternion) -> Float { return self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w; }
+
+    // Turns a direction or point by this rotation (this quaternion should be normalized).
+    fn rotate(&self, v: &Vec3) -> Vec3 {
+        let u = Vec3 { x: self.x, y: self.y, z: self.z };
+        let t = u.cross(v).scale(2.0f);
+        return v.add(&t.scale(self.w)).add(&u.cross(&t));
+    }
+
+    // The angle of the turn in radians (0 to 2 pi).
+    fn angle(&self) -> Float {
+        var w = self.w;
+        if w > 1.0f { w = 1.0f; }
+        if w < -1.0f { w = -1.0f; }
+        return 2.0f * acos_float(w);
     }
 }

@@ -1,0 +1,123 @@
+// `use builder;`, `use csv;`, `use encoding;` and `use regex;` checked with `use testing;`. A good run prints one line: "text: N passed, 0 failed".
+use builder;
+use csv;
+use encoding;
+use regex;
+use testing;
+use vec;
+use option;
+use result;
+
+extern class Ch = "java.lang.Character" {
+    static fn toString(code: Int) -> String;
+}
+
+fn q() -> String {
+    return Ch::toString(34);
+}
+
+fn re(source: String) -> Regex {
+    return regex_compile(source).expect("bad pattern " + source);
+}
+
+fn main() {
+    var t = Tests::new("text");
+
+    t.section("StringBuilder");
+    var sb = StringBuilder::new();
+    t.check("starts empty", sb.is_empty() && sb.length() == 0);
+    sb.append("ab");
+    sb.append_int(42);
+    sb.append_float(1.5f);
+    sb.append_line("!");
+    t.eq_str("pieces", sb.to_string(), "ab421.5!\n");
+    sb.insert(0, ">");
+    t.eq_str("insert", sb.to_string(), ">ab421.5!\n");
+    sb.truncate(3);
+    t.eq_str("truncate", sb.to_string(), ">ab");
+    sb.clear();
+    t.check("clear", sb.is_empty());
+    var i = 0;
+    while i < 20000 { sb.append("x"); i = i + 1; }
+    t.eq_int("a long one", sb.length(), 20000);
+
+    t.section("csv");
+    let rows = csv_parse("name,age\nAnn,31\n\"Smith, Bob\",40\n", ",");
+    t.eq_int("rows", rows.length(), 3);
+    t.eq_str("header", rows.get(0).get(0), "name");
+    t.eq_str("quoted comma", rows.get(2).get(0), "Smith, Bob");
+    t.eq_str("last cell", rows.get(2).get(1), "40");
+    let tricky = csv_parse("a,\"he said \"\"hi\"\"\",\"two\nlines\"\r\nx,,z", ",");
+    t.eq_int("crlf rows", tricky.length(), 2);
+    t.eq_str("doubled quote", tricky.get(0).get(1), "he said " + q() + "hi" + q());
+    t.eq_str("line break in a cell", tricky.get(0).get(2), "two\nlines");
+    t.check("empty middle cell", tricky.get(1).length() == 3 && tricky.get(1).get(1) == "");
+    t.eq_str("escape plain", csv_escape("plain", ","), "plain");
+    t.check("escape comma", csv_escape("a,b", ",").length() == 5);
+    let written = csv_write(&rows, ",");
+    let again = csv_parse(written, ",");
+    t.check("write then read", again.length() == 3 && again.get(2).get(0) == "Smith, Bob" && again.get(1).get(1) == "31");
+    let semi = csv_parse("a;b\nc;d", ";");
+    t.check("other separator", semi.get(1).get(1) == "d" && semi.get(0).length() == 2);
+    t.eq_int("empty text", csv_parse("", ",").length(), 0);
+    t.eq_int("no trailing blank row", csv_parse("a,b\n", ",").length(), 1);
+
+    t.section("encoding");
+    t.eq_str("base64", base64_encode("hello"), "aGVsbG8=");
+    t.eq_str("base64 back", base64_decode("aGVsbG8="), "hello");
+    t.check("base64 valid", base64_valid("aGVsbG8=") && !base64_valid("***"));
+    t.eq_str("hex", hex_encode("hi"), "6869");
+    t.eq_str("hex back", hex_decode("6869"), "hi");
+    t.eq_int("bad hex", hex_decode_bytes("6g").length(), 0);
+    t.eq_int("odd hex", hex_decode_bytes("686").length(), 0);
+    t.eq_str("hex upper case reads", hex_decode("4A4b"), "JK");
+    t.eq_str("utf-8 round trip", base64_decode(base64_encode("héllo ☃")), "héllo ☃");
+    t.eq_int("utf-8 bytes", text_to_bytes("é").length(), 2);
+    t.eq_str("url encode", url_encode("a b&c=d/é"), "a+b%26c%3Dd%2F%C3%A9");
+    t.eq_str("url decode", url_decode("a+b%26c%3Dd%2F%C3%A9"), "a b&c=d/é");
+    var raw = vec_of(0);
+    raw.push(255);
+    raw.push(16);
+    t.eq_str("bytes to hex", hex_encode_bytes(&raw), "00ff10");
+    t.eq_str("bytes to base64", base64_encode_bytes(&raw), "AP8Q");
+
+    t.section("regex");
+    let mail = re("(\\w+)@(\\w+)\\.com");
+    t.check("is_match whole", mail.is_match("ann@example.com") && !mail.is_match("mail ann@example.com now"));
+    t.check("contains", mail.contains("mail ann@example.com now") && !mail.contains("nothing here"));
+    match mail.find("mail ann@example.com now") {
+        Some { value: m } => {
+            t.eq_str("group 0", m.group(0), "ann@example.com");
+            t.eq_str("group 1", m.group(1), "ann");
+            t.eq_str("group 2", m.group(2), "example");
+            t.check("start and end", m.start == 5 && m.end == 20 && m.group_count() == 2);
+            t.eq_str("out of range group", m.group(9), "");
+        }
+        None => { t.fail("find", "no match"); }
+    }
+    t.check("find none", !mail.find("zzz").is_some());
+    let numbers = re("\\d+");
+    let all = numbers.matches_in("a1 b22 c333");
+    t.check("matches_in", all.length() == 3 && all.get(1) == "22" && all.get(2) == "333");
+    let found = numbers.find_all("a1 b22");
+    t.check("find_all", found.length() == 2 && found.get(1).start == 4);
+    t.eq_str("replace_all with group", re("(\\w+)@(\\w+)").replace_all("a@b c@d", "<$1>"), "<a> <c>");
+    t.eq_str("replace_first", numbers.replace_first("1 2 3", "#"), "# 2 3");
+    let parts = re(",\\s*").split("a, b,c");
+    t.check("split", parts.length() == 3 && parts.get(0) == "a" && parts.get(1) == "b" && parts.get(2) == "c");
+    match numbers.find_from("1 22 333", 2) {
+        Some { value: m } => { t.eq_str("find_from", m.text(), "22"); }
+        None => { t.fail("find_from", "no match"); }
+    }
+    match regex_compile_ignore_case("hello") {
+        Ok { value: r } => { t.check("ignore case", r.is_match("HeLLo")); }
+        Err { error: why } => { t.fail("ignore case", why); }
+    }
+    match regex_compile("(unclosed") {
+        Ok { value: r } => { t.fail("bad pattern", "should not compile"); }
+        Err { error: why } => { t.check("bad pattern is an error", why.length() > 0); }
+    }
+    let plain = re(regex_escape("a.b"));
+    t.check("escape", plain.is_match("a.b") && !plain.is_match("axb"));
+    t.finish_and_exit();
+}

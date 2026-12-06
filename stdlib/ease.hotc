@@ -1,0 +1,116 @@
+// Easing curves -- `use ease;`. See stdlib/README.md. No dependencies.
+//
+//     let id = ease_id("out_back");        // a curve by name: "linear", or in_ / out_ / in_out_ plus quad, cubic, quart, sine, expo, circ, back, elastic, bounce
+//     let y = ease(id, 0.3f);              // how far along it LOOKS when it is 0.3 of the way: 0.0 to 1.0 in, a number (a little past 1.0 for some) out
+//     let z = ease_out_bounce(0.7f);       // the common ones also by function
+//
+// A curve takes how far along something is (0.0 at the start, 1.0 at the end) and says how far along it looks: `in_*` starts slow, `out_*` ends slow, `in_out_*` does both.
+// `back` pulls back first / overshoots, `elastic` wobbles, `bounce` hits the end and bounces back. Curves are chosen by name or number so a scene file or a kind's choice
+// field can name one. Every curve is a pure function of its arguments. In/out/in-out of a family are built from the "in" curve, mirrored, so in-out is symmetric (0.5 in the middle).
+// `tween` builds tweens, damping and key tracks on these; the scene module's animator keys can name any of them.
+
+extern class __TwMath = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+    static fn sin(x: Double) -> Double;
+    static fn cos(x: Double) -> Double;
+    static fn pow(base: Double, exp: Double) -> Double;
+}
+
+pub fn tween_clamp01(t: Float) -> Float {
+    if t < 0.0f { return 0.0f; }
+    if t > 1.0f { return 1.0f; }
+    return t;
+}
+
+// The "in" curve of family `f` (1 quad, 2 cubic, 3 quart, 4 sine, 5 expo, 6 circ, 7 back, 8 elastic, 9 bounce) at `t` (0.0 to 1.0).
+fn ease_in_family(f: Int, t: Float) -> Float {
+    if f == 1 { return t * t; }
+    if f == 2 { return t * t * t; }
+    if f == 3 { return t * t * t * t; }
+    if f == 4 { return 1.0f - __TwMath::cos((t as Double) * 1.5707963267948966) as Float; }
+    if f == 5 {
+        if t <= 0.0f { return 0.0f; }
+        return __TwMath::pow(2.0, ((t as Double) * 10.0) - 10.0) as Float;
+    }
+    if f == 6 { return 1.0f - __TwMath::sqrt((1.0f - t * t) as Double) as Float; }
+    if f == 7 { return (2.70158f * t * t * t) - (1.70158f * t * t); }
+    if f == 8 {
+        if t <= 0.0f { return 0.0f; }
+        if t >= 1.0f { return 1.0f; }
+        return 0.0f - (__TwMath::pow(2.0, ((t as Double) * 10.0) - 10.0) * __TwMath::sin(((t as Double) * 10.0 - 10.75) * 2.0943951023931953)) as Float;
+    }
+    if f == 9 { return 1.0f - tween_bounce_out(1.0f - t); }
+    return t;
+}
+
+fn tween_bounce_out(t: Float) -> Float {
+    let n = 7.5625f;
+    let d = 2.75f;
+    if t < 1.0f / d { return n * t * t; }
+    if t < 2.0f / d {
+        let u = t - 1.5f / d;
+        return n * u * u + 0.75f;
+    }
+    if t < 2.5f / d {
+        let u = t - 2.25f / d;
+        return n * u * u + 0.9375f;
+    }
+    let u = t - 2.625f / d;
+    return n * u * u + 0.984375f;
+}
+
+// The curve numbered `id` at `t` (clamped to 0.0 to 1.0): 0 is linear, then `3 * family + mode` with mode 0 in, 1 out, 2 in-out (see `ease_id`).
+pub fn ease(id: Int, t: Float) -> Float {
+    let x = tween_clamp01(t);
+    if id <= 0 { return x; }
+    let f = id / 3;
+    let m = id % 3;
+    if m == 0 { return ease_in_family(f, x); }
+    if m == 1 { return 1.0f - ease_in_family(f, 1.0f - x); }
+    if x < 0.5f { return ease_in_family(f, 2.0f * x) / 2.0f; }
+    return 1.0f - ease_in_family(f, 2.0f - 2.0f * x) / 2.0f;
+}
+
+fn tween_has_prefix(s: String, prefix: String) -> Bool {
+    return s.length() >= prefix.length() && s.substring(0, prefix.length()) == prefix;
+}
+
+// The number of a curve named like "linear", "in_quad", "out_back", "in_out_cubic" (an unknown name is linear, 0).
+pub fn ease_id(name: String) -> Int {
+    if name == "linear" { return 0; }
+    var mode = 0;
+    var family = name;
+    if tween_has_prefix(name, "in_out_") { mode = 2; family = name.substring(7, name.length()); }
+    else if tween_has_prefix(name, "out_") { mode = 1; family = name.substring(4, name.length()); }
+    else if tween_has_prefix(name, "in_") { mode = 0; family = name.substring(3, name.length()); }
+    var f = 0;
+    if family == "quad" { f = 1; }
+    if family == "cubic" { f = 2; }
+    if family == "quart" { f = 3; }
+    if family == "sine" { f = 4; }
+    if family == "expo" { f = 5; }
+    if family == "circ" { f = 6; }
+    if family == "back" { f = 7; }
+    if family == "elastic" { f = 8; }
+    if family == "bounce" { f = 9; }
+    if f == 0 { return 0; }
+    return f * 3 + mode;
+}
+
+pub fn ease_in_quad(t: Float) -> Float { return ease(3, t); }
+pub fn ease_out_quad(t: Float) -> Float { return ease(4, t); }
+pub fn ease_in_out_quad(t: Float) -> Float { return ease(5, t); }
+pub fn ease_in_cubic(t: Float) -> Float { return ease(6, t); }
+pub fn ease_out_cubic(t: Float) -> Float { return ease(7, t); }
+pub fn ease_in_out_cubic(t: Float) -> Float { return ease(8, t); }
+pub fn ease_in_sine(t: Float) -> Float { return ease(12, t); }
+pub fn ease_out_sine(t: Float) -> Float { return ease(13, t); }
+pub fn ease_in_out_sine(t: Float) -> Float { return ease(14, t); }
+pub fn ease_in_expo(t: Float) -> Float { return ease(15, t); }
+pub fn ease_out_expo(t: Float) -> Float { return ease(16, t); }
+pub fn ease_in_back(t: Float) -> Float { return ease(21, t); }
+pub fn ease_out_back(t: Float) -> Float { return ease(22, t); }
+pub fn ease_in_out_back(t: Float) -> Float { return ease(23, t); }
+pub fn ease_out_elastic(t: Float) -> Float { return ease(25, t); }
+pub fn ease_out_bounce(t: Float) -> Float { return ease(28, t); }
+

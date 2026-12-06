@@ -36,6 +36,12 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // one line per finished test with its time, so a slow one shows while the run is still going (`-PslowTests=10` prints only tests over 10 seconds)
+    val slowSeconds = (project.findProperty("slowTests") as String?)?.toDouble() ?: 0.0
+    afterTest(KotlinClosure2<TestDescriptor, TestResult, Unit>({ d, r ->
+        val secs = (r.endTime - r.startTime) / 1000.0
+        if (secs >= slowSeconds) println("TESTTIME %7.1fs %s > %s".format(secs, d.className?.substringAfterLast('.'), d.name))
+    }))
 }
 
 intellijPlatform {
@@ -108,6 +114,11 @@ val stageHcFrontEndSources = tasks.register<Sync>("stageHcFrontEndSources") {
 val stageHcFrontEndStdlib = tasks.register<Sync>("stageHcFrontEndStdlib") {
     from(hcRoot.resolve("stdlib")) { include("*.hotc") }
     into(hcFrontEndDir.map { it.dir("classes/stdlib") })
+    // the list of topics, for the editor to read the bundled stdlib back out of the jar (a jar cannot be listed like a folder)
+    doLast {
+        val dir = hcFrontEndDir.get().dir("classes/stdlib").asFile
+        File(dir, "index.txt").writeText(dir.listFiles { f -> f.name.endsWith(".hotc") }!!.map { it.name }.sorted().joinToString("\n"))
+    }
 }
 
 val buildHcFrontEnd = tasks.register<JavaExec>("buildHcFrontEnd") {

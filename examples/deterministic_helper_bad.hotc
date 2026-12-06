@@ -1,0 +1,21 @@
+// `@deterministic` also catches a plain helper that reaches a non-deterministic operation (here two helpers deep).
+// Expected: a compile error naming `roll_dice` -- not a run.
+use random;
+
+fn fresh_rng() -> Random {
+    return random_new(7L);
+}
+
+fn roll_dice() -> Int {
+    let r = fresh_rng();
+    return r.int(1, 6);
+}
+
+@deterministic
+fn simulate(x: Int) -> Int {
+    return x + roll_dice();
+}
+
+fn main() {
+    print(simulate(1));
+}

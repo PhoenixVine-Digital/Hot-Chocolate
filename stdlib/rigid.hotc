@@ -1,0 +1,1522 @@
+// Boxes that turn -- `use rigid;`. See stdlib/README.md. Depends on `vec`, `math` and `collision`.
+//
+// `physics`' `Body` never rotates. A `RigidBody` is a box that does: it has an orientation and an angular velocity, so crates tumble, topple off edges, spin when
+// hit off-centre, and lie on slopes at an angle. Use it where that matters, and `Body` (cheaper, steadier) where it does not.
+//
+//     var crate = RigidBody::new(0.0f, 5.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);       // centre, half sizes, mass
+//     crate.set_euler(0.3f, 0.0f, 0.4f);                                           // turn it (yaw, pitch, roll in radians)
+//     let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);
+//     while running {
+//         crate.integrate(-18.0f, step);                                           // gravity, movement and turning
+//         crate.collide_box(&floor, 0.2f, 0.5f);                                   // bounce, friction
+//         crate.rest(step);                                                        // lets it fall asleep when it settles
+//     }
+//     draw with crate.model_matrix()
+//
+// Contacts are worked out between oriented boxes (up to 8 contact points, each given an impulse, with Coulomb friction) and resolved with a few passes of
+// sequential impulses. It is a simple solver: good for crates, doors, rolling-about debris and ragdoll-ish chains, not a stacking-stable engine. Each
+// `collide_*` call settles one contact on its own, so things that rest on each other (a stack, a box between two walls) need the whole set of collide calls
+// run a few times per step: three or four rounds hold a stack of two or three boxes, and with `rest` they then sleep. A single round is fine for a box on
+// a floor. Shapes are boxes, spheres (`RigidBody::sphere`) and capsules (`RigidBody::capsule`); a sphere or capsule rolls and spins like the box does. Mass 0 (or
+// less) makes a body immovable. Use a fixed time step (see `gameloop`).
+//
+// Joints: `BallJoint` pins a point of one body to a point of another (or to a fixed spot in the world); `HingeJoint` also keeps an axis shared, so a door
+// swings about its hinge and a wheel turns on its axle. Call `solve` once a step after `integrate`. A hinge can have limits (`set_limits`) and a motor
+// (`set_motor`).
+//
+// `RigidWorld` (at the bottom) does the bookkeeping for you: add bodies, fixed boxes, a ground and joints, then call `step(dt)` once a frame.
+
+extern class __RbMath = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+    static fn atan2(y: Double, x: Double) -> Double;
+    static fn sin(x: Double) -> Double;
+    static fn cos(x: Double) -> Double;
+}
+
+fn rb_len(x: Float, y: Float, z: Float) -> Float {
+    return __RbMath::sqrt((x * x + y * y + z * z) as Double) as Float;
+}
+
+fn rb_abs(x: Float) -> Float {
+    if x < 0.0f { return -x; }
+    return x;
+}
+
+fn rb_cross(ax: Float, ay: Float, az: Float, qx: Float, qy: Float, qz: Float) -> [Float] {
+    return [ay * qz - az * qy, az * qx - ax * qz, ax * qy - ay * qx];
+}
+
+fn rb_dot(a: &[Float], b: &[Float]) -> Float {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn rb_col(m: &[Float], i: Int) -> [Float] {
+    return [m[i], m[3 + i], m[6 + i]];
+}
+
+// One place two boxes touch: the point, the direction (nx, ny, nz) that moves the first body away from the second, and how deep the overlap is there.
+pub struct RbContact {
+    x: Float,
+    y: Float,
+    z: Float,
+    nx: Float,
+    ny: Float,
+    nz: Float,
+    depth: Float,
+}
+
+pub struct RigidBody {
+    px: Float,
+    py: Float,
+    pz: Float,
+    // orientation (a unit quaternion)
+    qx: Float,
+    qy: Float,
+    qz: Float,
+    qw: Float,
+    vx: Float,
+    vy: Float,
+    vz: Float,
+    // angular velocity in the world: the turn axis times radians a second
+    wx: Float,
+    wy: Float,
+    wz: Float,
+    hx: Float,
+    hy: Float,
+    hz: Float,
+    inv_mass: Float,
+    // 1 / moment of inertia about each of the box's own axes
+    ix: Float,
+    iy: Float,
+    iz: Float,
+    lin_damp: Float,
+    ang_damp: Float,
+    grounded: Bool,
+    layer: Int,
+    mask: Int,
+    asleep: Bool,
+    rest_time: Float,
+    // 0 = a box, 1 = a sphere, 2 = a capsule standing along the body's own y axis (`radius`, and `half` the half length of its straight part)
+    shape: Int,
+    radius: Float,
+    half: Float,
+}
+
+impl RigidBody {
+    // A box centred on (x, y, z) reaching `hx`, `hy`, `hz` to each side before it is turned, at rest. `mass` of 0 or less makes it immovable.
+    static fn new(x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float, mass: Float) -> RigidBody {
+        var inv = 0.0f;
+        var ix = 0.0f;
+        var iy = 0.0f;
+        var iz = 0.0f;
+        if mass > 0.0f {
+            inv = 1.0f / mass;
+            // a solid box: I about x = m (hy^2 + hz^2) / 3, and so on
+            ix = 3.0f / (mass * (hy * hy + hz * hz));
+            iy = 3.0f / (mass * (hx * hx + hz * hz));
+            iz = 3.0f / (mass * (hx * hx + hy * hy));
+        }
+        return RigidBody { px: x, py: y, pz: z, qx: 0.0f, qy: 0.0f, qz: 0.0f, qw: 1.0f, vx: 0.0f, vy: 0.0f, vz: 0.0f, wx: 0.0f, wy: 0.0f, wz: 0.0f, hx: hx, hy: hy, hz: hz, inv_mass: inv, ix: ix, iy: iy, iz: iz, lin_damp: 0.0f, ang_damp: 0.0f, grounded: false, layer: 1, mask: -1, asleep: false, rest_time: 0.0f, shape: 0, radius: 0.0f, half: 0.0f };
+    }
+
+    // A box that never moves (a wall or floor made from a position and half sizes), for resolving a body against.
+    static fn fixed_box(x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float) -> RigidBody {
+        return RigidBody::new(x, y, z, hx, hy, hz, 0.0f);
+    }
+
+    // A ball (it can turn too, so it rolls once friction grips it).
+    static fn sphere(x: Float, y: Float, z: Float, radius: Float, mass: Float) -> RigidBody {
+        var b = RigidBody::new(x, y, z, radius, radius, radius, mass);
+        b.shape = 1;
+        b.radius = radius;
+        if mass > 0.0f {
+            let i = 2.5f / (mass * radius * radius);
+            b.ix = i;
+            b.iy = i;
+            b.iz = i;
+        }
+        return b;
+    }
+
+    // A pill: a straight part reaching `half_len` above and below the centre along the body's own y axis, capped with half-balls of `radius`.
+    static fn capsule(x: Float, y: Float, z: Float, radius: Float, half_len: Float, mass: Float) -> RigidBody {
+        var b = RigidBody::new(x, y, z, radius, half_len + radius, radius, mass);
+        b.shape = 2;
+        b.radius = radius;
+        b.half = half_len;
+        if mass > 0.0f {
+            let len = 2.0f * (half_len + radius);
+            b.ix = 12.0f / (mass * (3.0f * radius * radius + len * len));
+            b.iz = b.ix;
+            b.iy = 2.0f / (mass * radius * radius);
+        }
+        return b;
+    }
+
+    // Turns it by `yaw` about the up axis (y), then `pitch` about x, then `roll` about z (radians); the same as `Quaternion::from_euler`.
+    fn set_euler(&mut self, yaw: Float, pitch: Float, roll: Float) {
+        let q = Quaternion::from_euler(yaw, pitch, roll);
+        self.qx = q.x;
+        self.qy = q.y;
+        self.qz = q.z;
+        self.qw = q.w;
+    }
+
+    fn set_axis_angle(&mut self, ax: Float, ay: Float, az: Float, angle: Float) {
+        let q = Quaternion::from_axis_angle(&Vec3 { x: ax, y: ay, z: az }, angle);
+        self.qx = q.x;
+        self.qy = q.y;
+        self.qz = q.z;
+        self.qw = q.w;
+    }
+
+    fn orientation(&self) -> Quaternion {
+        return Quaternion { x: self.qx, y: self.qy, z: self.qz, w: self.qw };
+    }
+
+    // Slows the body down a little all the time (0 = none, 1 = loses nearly all its speed in a second): `linear` for movement, `angular` for turning.
+    fn set_damping(&mut self, linear: Float, angular: Float) {
+        self.lin_damp = linear;
+        self.ang_damp = angular;
+    }
+
+    fn set_layers(&mut self, layer: Int, mask: Int) {
+        self.layer = layer;
+        self.mask = mask;
+    }
+
+    fn collides_with(&self, o: &RigidBody) -> Bool {
+        return (self.layer & o.mask) != 0 && (o.layer & self.mask) != 0;
+    }
+
+    // The turn as a 3 by 3 matrix, row by row: its columns are the box's own x, y and z axes in the world.
+    fn matrix(&self) -> [Float] {
+        let xx = self.qx * self.qx;
+        let yy = self.qy * self.qy;
+        let zz = self.qz * self.qz;
+        let xy = self.qx * self.qy;
+        let xz = self.qx * self.qz;
+        let yz = self.qy * self.qz;
+        let wx = self.qw * self.qx;
+        let wy = self.qw * self.qy;
+        let wz = self.qw * self.qz;
+        return [1.0f - 2.0f * (yy + zz), 2.0f * (xy - wz), 2.0f * (xz + wy), 2.0f * (xy + wz), 1.0f - 2.0f * (xx + zz), 2.0f * (yz - wx), 2.0f * (xz - wy), 2.0f * (yz + wx), 1.0f - 2.0f * (xx + yy)];
+    }
+
+    // Where a point given in the box's own coordinates (from its centre, before turning) is in the world: [x, y, z].
+    fn to_world(&self, lx: Float, ly: Float, lz: Float) -> [Float] {
+        let m = self.matrix();
+        return [self.px + m[0] * lx + m[1] * ly + m[2] * lz, self.py + m[3] * lx + m[4] * ly + m[5] * lz, self.pz + m[6] * lx + m[7] * ly + m[8] * lz];
+    }
+
+    // The opposite: a world point in the box's own coordinates.
+    fn to_local(&self, wx: Float, wy: Float, wz: Float) -> [Float] {
+        let m = self.matrix();
+        let dx = wx - self.px;
+        let dy = wy - self.py;
+        let dz = wz - self.pz;
+        return [m[0] * dx + m[3] * dy + m[6] * dz, m[1] * dx + m[4] * dy + m[7] * dz, m[2] * dx + m[5] * dy + m[8] * dz];
+    }
+
+    // The inverse inertia applied to a world vector (how a torque changes the spin): [x, y, z].
+    fn iinv(&self, x: Float, y: Float, z: Float) -> [Float] {
+        if self.inv_mass == 0.0f { return [0.0f, 0.0f, 0.0f]; }
+        let m = self.matrix();
+        let a = (m[0] * x + m[3] * y + m[6] * z) * self.ix;
+        let b = (m[1] * x + m[4] * y + m[7] * z) * self.iy;
+        let c = (m[2] * x + m[5] * y + m[8] * z) * self.iz;
+        return [m[0] * a + m[1] * b + m[2] * c, m[3] * a + m[4] * b + m[5] * c, m[6] * a + m[7] * b + m[8] * c];
+    }
+
+    // The velocity of the point of the body that is at the world position (x, y, z): [x, y, z].
+    fn point_velocity(&self, x: Float, y: Float, z: Float) -> [Float] {
+        let r = rb_cross(self.wx, self.wy, self.wz, x - self.px, y - self.py, z - self.pz);
+        return [self.vx + r[0], self.vy + r[1], self.vz + r[2]];
+    }
+
+    // A sudden push of (jx, jy, jz) (mass times speed) applied at the world point (x, y, z): it moves the body and, when off-centre, spins it.
+    fn apply_impulse(&mut self, jx: Float, jy: Float, jz: Float, x: Float, y: Float, z: Float) {
+        if self.inv_mass == 0.0f { return; }
+        self.wake();
+        self.vx = self.vx + jx * self.inv_mass;
+        self.vy = self.vy + jy * self.inv_mass;
+        self.vz = self.vz + jz * self.inv_mass;
+        let torque = rb_cross(x - self.px, y - self.py, z - self.pz, jx, jy, jz);
+        let dw = self.iinv(torque[0], torque[1], torque[2]);
+        self.wx = self.wx + dw[0];
+        self.wy = self.wy + dw[1];
+        self.wz = self.wz + dw[2];
+    }
+
+    // The smallest upright box (a `collision` `Aabb`) that holds the turned box: for broad-phase tests and triggers.
+    fn bounds(&self) -> Aabb {
+        let m = self.matrix();
+        if self.shape != 0 {
+            return aabb_from_center(self.px, self.py, self.pz, self.radius + rb_abs(m[1]) * self.half, self.radius + rb_abs(m[4]) * self.half, self.radius + rb_abs(m[7]) * self.half);
+        }
+        let ex = rb_abs(m[0]) * self.hx + rb_abs(m[1]) * self.hy + rb_abs(m[2]) * self.hz;
+        let ey = rb_abs(m[3]) * self.hx + rb_abs(m[4]) * self.hy + rb_abs(m[5]) * self.hz;
+        let ez = rb_abs(m[6]) * self.hx + rb_abs(m[7]) * self.hy + rb_abs(m[8]) * self.hz;
+        return aabb_from_center(self.px, self.py, self.pz, ex, ey, ez);
+    }
+
+    // Position and turn as a matrix for drawing (scale your mesh to the box's size yourself).
+    fn model_matrix(&self) -> Mat4 {
+        return Mat4::compose(&Vec3 { x: self.px, y: self.py, z: self.pz }, &self.orientation(), &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+    }
+
+    // One step of `dt` seconds: gravity (`gravity_y`, negative for down), then the velocity moves the body and the angular velocity turns it.
+    fn integrate(&mut self, gravity_y: Float, dt: Float) {
+        if self.asleep {
+            if self.vx * self.vx + self.vy * self.vy + self.vz * self.vz + self.wx * self.wx + self.wy * self.wy + self.wz * self.wz < 0.00000001f { return; }
+            self.wake();
+        }
+        self.grounded = false;
+        if self.inv_mass == 0.0f { return; }
+        self.vy = self.vy + gravity_y * dt;
+        if self.lin_damp > 0.0f || self.ang_damp > 0.0f {
+            var kl = 1.0f - self.lin_damp * dt;
+            if kl < 0.0f { kl = 0.0f; }
+            var ka = 1.0f - self.ang_damp * dt;
+            if ka < 0.0f { ka = 0.0f; }
+            self.vx = self.vx * kl;
+            self.vy = self.vy * kl;
+            self.vz = self.vz * kl;
+            self.wx = self.wx * ka;
+            self.wy = self.wy * ka;
+            self.wz = self.wz * ka;
+        }
+        self.px = self.px + self.vx * dt;
+        self.py = self.py + self.vy * dt;
+        self.pz = self.pz + self.vz * dt;
+        let h = 0.5f * dt;
+        let nx = self.qx + h * (self.wx * self.qw + self.wy * self.qz - self.wz * self.qy);
+        let ny = self.qy + h * (0.0f - self.wx * self.qz + self.wy * self.qw + self.wz * self.qx);
+        let nz = self.qz + h * (self.wx * self.qy - self.wy * self.qx + self.wz * self.qw);
+        let nw = self.qw + h * (0.0f - self.wx * self.qx - self.wy * self.qy - self.wz * self.qz);
+        let l = __RbMath::sqrt((nx * nx + ny * ny + nz * nz + nw * nw) as Double) as Float;
+        self.qx = nx / l;
+        self.qy = ny / l;
+        self.qz = nz / l;
+        self.qw = nw / l;
+    }
+
+    // ---- sleeping (the same idea as `Body::rest`) ----
+
+    // Call at the end of every step: a body that has hardly moved or turned for half a second goes to sleep, and is then left alone by `integrate` and the
+    // `collide_*` calls until something moving hits it, it is given a velocity (or an `apply_impulse`), or you call `wake()`.
+    fn rest(&mut self, dt: Float) {
+        if self.asleep || self.inv_mass == 0.0f { return; }
+        let moving = self.vx * self.vx + self.vy * self.vy + self.vz * self.vz;
+        let turning = self.wx * self.wx + self.wy * self.wy + self.wz * self.wz;
+        if moving < 0.0225f && turning < 0.0225f {
+            self.rest_time = self.rest_time + dt;
+            if self.rest_time >= 0.5f { self.sleep(); }
+        } else {
+            self.rest_time = 0.0f;
+        }
+    }
+
+    fn sleep(&mut self) {
+        self.asleep = true;
+        self.vx = 0.0f;
+        self.vy = 0.0f;
+        self.vz = 0.0f;
+        self.wx = 0.0f;
+        self.wy = 0.0f;
+        self.wz = 0.0f;
+    }
+
+    fn wake(&mut self) {
+        self.asleep = false;
+        self.rest_time = 0.0f;
+    }
+
+    fn is_asleep(&self) -> Bool {
+        return self.asleep;
+    }
+
+    // ---- collisions ----
+
+    // Resolves this body against a box that does not move. `bounce` is 0 (dead stop) up to 1 (perfectly springy), `friction` 0 (ice) up to 1 or more (grips).
+    // Returns true when they touched.
+    fn collide_box(&mut self, other: &Aabb, bounce: Float, friction: Float) -> Bool {
+        if self.inv_mass == 0.0f || self.asleep { return false; }
+        var fixed = RigidBody::fixed_box((other.min_x + other.max_x) * 0.5f, (other.min_y + other.max_y) * 0.5f, (other.min_z + other.max_z) * 0.5f, (other.max_x - other.min_x) * 0.5f, (other.max_y - other.min_y) * 0.5f, (other.max_z - other.min_z) * 0.5f);
+        let contacts = rb_contacts(self, &fixed);
+        if contacts.length() == 0 { return false; }
+        rb_resolve(self, &mut fixed, &contacts, bounce, friction);
+        return true;
+    }
+
+    // Resolves two bodies against each other. Returns true when they touched. A sleeping one is only woken by something moving fast.
+    fn collide_body(&mut self, other: &mut RigidBody, bounce: Float, friction: Float) -> Bool {
+        if self.asleep && other.asleep { return false; }
+        if self.inv_mass + other.inv_mass == 0.0f { return false; }
+        if !self.collides_with(other) { return false; }
+        let contacts = rb_contacts(self, other);
+        if contacts.length() == 0 { return false; }
+        var self_frozen = false;
+        var other_frozen = false;
+        if self.asleep {
+            if other.vx * other.vx + other.vy * other.vy + other.vz * other.vz > 1.0f { self.wake(); } else { self_frozen = true; }
+        }
+        if other.asleep {
+            if self.vx * self.vx + self.vy * self.vy + self.vz * self.vz > 1.0f { other.wake(); } else { other_frozen = true; }
+        }
+        let a_inv = self.inv_mass;
+        let b_inv = other.inv_mass;
+        if self_frozen { self.inv_mass = 0.0f; }
+        if other_frozen { other.inv_mass = 0.0f; }
+        rb_resolve(self, other, &contacts, bounce, friction);
+        self.inv_mass = a_inv;
+        other.inv_mass = b_inv;
+        return true;
+    }
+
+    // Stands the body on a `Heightfield` (`collision`): every corner of the box that is under the ground is pushed out. Returns true when it touched.
+    fn collide_heightfield(&mut self, field: &Heightfield, bounce: Float, friction: Float) -> Bool {
+        if self.inv_mass == 0.0f || self.asleep { return false; }
+        var contacts = Vec<RbContact> { data: [], len: 0 };
+        let m = self.matrix();
+        if self.shape != 0 {
+            // balls along the body's axis (one for a sphere; both ends and the middle for a capsule)
+            var count = 1;
+            if self.shape == 2 { count = 3; }
+            var n = 0;
+            while n < count {
+                var along = 0.0f;
+                if count == 3 {
+                    if n == 0 { along = 0.0f - self.half; }
+                    if n == 1 { along = self.half; }
+                }
+                let ballx = self.px + m[1] * along;
+                let bally = self.py + m[4] * along;
+                let ballz = self.pz + m[7] * along;
+                let ball = Sphere { x: ballx, y: bally, z: ballz, r: self.radius };
+                let c = heightfield_sphere_contact(field, &ball);
+                if c.hit {
+                    let reach = self.radius - c.depth;
+                    contacts.push(RbContact { x: ballx - c.nx * reach, y: bally - c.ny * reach, z: ballz - c.nz * reach, nx: c.nx, ny: c.ny, nz: c.nz, depth: c.depth });
+                }
+                n = n + 1;
+            }
+            if contacts.length() == 0 { return false; }
+            var ground = RigidBody::fixed_box(self.px, self.py, self.pz, 0.0f, 0.0f, 0.0f);
+            rb_resolve(self, &mut ground, &contacts, bounce, friction);
+            return true;
+        }
+        var k = 0;
+        while k < 8 {
+            var sx = 1.0f;
+            if k % 2 == 0 { sx = -1.0f; }
+            var sy = 1.0f;
+            if (k / 2) % 2 == 0 { sy = -1.0f; }
+            var sz = 1.0f;
+            if k < 4 { sz = -1.0f; }
+            let lx = sx * self.hx;
+            let ly = sy * self.hy;
+            let lz = sz * self.hz;
+            let vx = self.px + m[0] * lx + m[1] * ly + m[2] * lz;
+            let vy = self.py + m[3] * lx + m[4] * ly + m[5] * lz;
+            let vz = self.pz + m[6] * lx + m[7] * ly + m[8] * lz;
+            let h = field.height_at(vx, vz);
+            if vy < h {
+                let ny = field.normal_y(vx, vz);
+                contacts.push(RbContact { x: vx, y: vy, z: vz, nx: 0.0f - field.slope_x(vx, vz) * ny, ny: ny, nz: 0.0f - field.slope_z(vx, vz) * ny, depth: (h - vy) * ny });
+            }
+            k = k + 1;
+        }
+        if contacts.length() == 0 { return false; }
+        var ground = RigidBody::fixed_box(self.px, self.py, self.pz, 0.0f, 0.0f, 0.0f);
+        rb_resolve(self, &mut ground, &contacts, bounce, friction);
+        return true;
+    }
+}
+
+// The 8 corners of a body as 24 numbers (x, y, z of corner 0, then corner 1, ...): corner k has the sign of -1 or +1 along each axis from the bits of k.
+fn rb_corners(b: &RigidBody, m: &[Float]) -> [Float] {
+    var out = [0.0f; 24];
+    var k = 0;
+    while k < 8 {
+        var sx = 1.0f;
+        if k % 2 == 0 { sx = -1.0f; }
+        var sy = 1.0f;
+        if (k / 2) % 2 == 0 { sy = -1.0f; }
+        var sz = 1.0f;
+        if k < 4 { sz = -1.0f; }
+        let lx = sx * b.hx;
+        let ly = sy * b.hy;
+        let lz = sz * b.hz;
+        out[k * 3] = b.px + m[0] * lx + m[1] * ly + m[2] * lz;
+        out[k * 3 + 1] = b.py + m[3] * lx + m[4] * ly + m[5] * lz;
+        out[k * 3 + 2] = b.pz + m[6] * lx + m[7] * ly + m[8] * lz;
+        k = k + 1;
+    }
+    return out;
+}
+
+// Is the point (x, y, z) inside box `b` (with its axes `m`), give or take a little?
+fn rb_inside(b: &RigidBody, m: &[Float], x: Float, y: Float, z: Float) -> Bool {
+    let dx = x - b.px;
+    let dy = y - b.py;
+    let dz = z - b.pz;
+    let margin = 0.01f;
+    if rb_abs(m[0] * dx + m[3] * dy + m[6] * dz) > b.hx + margin { return false; }
+    if rb_abs(m[1] * dx + m[4] * dy + m[7] * dz) > b.hy + margin { return false; }
+    if rb_abs(m[2] * dx + m[5] * dy + m[8] * dz) > b.hz + margin { return false; }
+    return true;
+}
+
+// How far box `b` reaches from its centre along the unit direction (x, y, z).
+fn rb_reach(b: &RigidBody, m: &[Float], x: Float, y: Float, z: Float) -> Float {
+    return b.hx * rb_abs(m[0] * x + m[3] * y + m[6] * z) + b.hy * rb_abs(m[1] * x + m[4] * y + m[7] * z) + b.hz * rb_abs(m[2] * x + m[5] * y + m[8] * z);
+}
+
+// The contact points between two turned boxes (none when they do not overlap): the separating axis test finds the direction of least overlap, then every
+// corner of one box that lies inside the other becomes a contact point (when only edges cross, one point between the two nearest corners is used).
+// The normal of every contact moves `a` away from `b`.
+fn rb_box_contacts(a: &RigidBody, b: &RigidBody) -> Vec<RbContact> {
+    var out = Vec<RbContact> { data: [], len: 0 };
+    let ma = a.matrix();
+    let mb = b.matrix();
+    let dx = b.px - a.px;
+    let dy = b.py - a.py;
+    let dz = b.pz - a.pz;
+    var best_score = 1000000000.0f;
+    var best_pen = 0.0f;
+    var nax = 0.0f;
+    var nay = 0.0f;
+    var naz = 0.0f;
+    var k = 0;
+    while k < 15 {
+        var lx = 0.0f;
+        var ly = 0.0f;
+        var lz = 0.0f;
+        if k < 3 {
+            let c = rb_col(&ma, k);
+            lx = c[0]; ly = c[1]; lz = c[2];
+        } else if k < 6 {
+            let c = rb_col(&mb, k - 3);
+            lx = c[0]; ly = c[1]; lz = c[2];
+        } else {
+            let e = rb_cross(ma[(k - 6) / 3], ma[3 + (k - 6) / 3], ma[6 + (k - 6) / 3], mb[(k - 6) % 3], mb[3 + (k - 6) % 3], mb[6 + (k - 6) % 3]);
+            lx = e[0]; ly = e[1]; lz = e[2];
+        }
+        let len = rb_len(lx, ly, lz);
+        if k >= 6 && len < 0.0001f {
+            k = k + 1;
+            continue;
+        }
+        lx = lx / len;
+        ly = ly / len;
+        lz = lz / len;
+        let pen = rb_reach(a, &ma, lx, ly, lz) + rb_reach(b, &mb, lx, ly, lz) - rb_abs(dx * lx + dy * ly + dz * lz);
+        if pen < 0.0f { return out; }
+        var score = pen;
+        if k >= 6 { score = pen * 1.05f + 0.001f; }
+        if score < best_score {
+            best_score = score;
+            best_pen = pen;
+            nax = lx; nay = ly; naz = lz;
+        }
+        k = k + 1;
+    }
+    // the normal points from `b` to `a`
+    if dx * nax + dy * nay + dz * naz > 0.0f {
+        nax = -nax; nay = -nay; naz = -naz;
+    }
+    let reach_b = rb_reach(b, &mb, nax, nay, naz);
+    let reach_a = rb_reach(a, &ma, nax, nay, naz);
+    let top_b = b.px * nax + b.py * nay + b.pz * naz + reach_b;
+    let bottom_a = a.px * nax + a.py * nay + a.pz * naz - reach_a;
+    let ca = rb_corners(a, &ma);
+    let cb = rb_corners(b, &mb);
+    var i = 0;
+    while i < 8 {
+        let x = ca[i * 3];
+        let y = ca[i * 3 + 1];
+        let z = ca[i * 3 + 2];
+        let depth = top_b - (x * nax + y * nay + z * naz);
+        if depth > 0.0f && rb_inside(b, &mb, x, y, z) {
+            out.push(RbContact { x: x, y: y, z: z, nx: nax, ny: nay, nz: naz, depth: depth });
+        }
+        i = i + 1;
+    }
+    var j = 0;
+    while j < 8 {
+        let x = cb[j * 3];
+        let y = cb[j * 3 + 1];
+        let z = cb[j * 3 + 2];
+        let depth = (x * nax + y * nay + z * naz) - bottom_a;
+        if depth > 0.0f && rb_inside(a, &ma, x, y, z) {
+            out.push(RbContact { x: x, y: y, z: z, nx: nax, ny: nay, nz: naz, depth: depth });
+        }
+        j = j + 1;
+    }
+    if out.length() == 0 {
+        // only edges cross: one point halfway between a's lowest and b's highest corner along the normal
+        var low = 0;
+        var high = 0;
+        var low_v = 1000000000.0f;
+        var high_v = -1000000000.0f;
+        var m = 0;
+        while m < 8 {
+            let va = ca[m * 3] * nax + ca[m * 3 + 1] * nay + ca[m * 3 + 2] * naz;
+            if va < low_v { low_v = va; low = m; }
+            let vb = cb[m * 3] * nax + cb[m * 3 + 1] * nay + cb[m * 3 + 2] * naz;
+            if vb > high_v { high_v = vb; high = m; }
+            m = m + 1;
+        }
+        out.push(RbContact { x: (ca[low * 3] + cb[high * 3]) * 0.5f, y: (ca[low * 3 + 1] + cb[high * 3 + 1]) * 0.5f, z: (ca[low * 3 + 2] + cb[high * 3 + 2]) * 0.5f, nx: nax, ny: nay, nz: naz, depth: best_pen });
+    }
+    return out;
+}
+
+// The contact points between any two bodies (boxes, spheres, capsules): none when they do not touch. The normal of every contact moves `a` away from `b`.
+// Two boxes use the separating axis test; a sphere or capsule against a box is tested with a ball at each end (and one at the nearest point along the
+// middle); two round bodies give one contact where their axes come closest.
+pub fn rb_contacts(a: &RigidBody, b: &RigidBody) -> Vec<RbContact> {
+    if a.shape == 0 && b.shape == 0 { return rb_box_contacts(a, b); }
+    var out = Vec<RbContact> { data: [], len: 0 };
+    if a.shape != 0 && b.shape != 0 {
+        rb_round_round(a, b, &mut out);
+    } else if a.shape != 0 {
+        rb_round_box(a, b, &mut out);
+    } else {
+        var flipped = Vec<RbContact> { data: [], len: 0 };
+        rb_round_box(b, a, &mut flipped);
+        var i = 0;
+        while i < flipped.length() {
+            let c = flipped.get(i);
+            out.push(RbContact { x: c.x, y: c.y, z: c.z, nx: 0.0f - c.nx, ny: 0.0f - c.ny, nz: 0.0f - c.nz, depth: c.depth });
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+fn rb_clamp(v: Float, lo: Float, hi: Float) -> Float {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+// A ball of radius r at (px, py, pz) against a box: adds a contact when they overlap (the normal points from the box to the ball).
+fn rb_ball_box(px: Float, py: Float, pz: Float, r: Float, bx: &RigidBody, m: &[Float], out: &mut Vec<RbContact>) {
+    let dx = px - bx.px;
+    let dy = py - bx.py;
+    let dz = pz - bx.pz;
+    let lx = m[0] * dx + m[3] * dy + m[6] * dz;
+    let ly = m[1] * dx + m[4] * dy + m[7] * dz;
+    let lz = m[2] * dx + m[5] * dy + m[8] * dz;
+    let cx = rb_clamp(lx, 0.0f - bx.hx, bx.hx);
+    let cy = rb_clamp(ly, 0.0f - bx.hy, bx.hy);
+    let cz = rb_clamp(lz, 0.0f - bx.hz, bx.hz);
+    let ex = lx - cx;
+    let ey = ly - cy;
+    let ez = lz - cz;
+    let d2 = ex * ex + ey * ey + ez * ez;
+    if d2 >= r * r { return; }
+    if d2 > 0.0000000001f {
+        let dist = __RbMath::sqrt(d2 as Double) as Float;
+        let nlx = ex / dist;
+        let nly = ey / dist;
+        let nlz = ez / dist;
+        out.push(RbContact { x: bx.px + m[0] * cx + m[1] * cy + m[2] * cz, y: bx.py + m[3] * cx + m[4] * cy + m[5] * cz, z: bx.pz + m[6] * cx + m[7] * cy + m[8] * cz, nx: m[0] * nlx + m[1] * nly + m[2] * nlz, ny: m[3] * nlx + m[4] * nly + m[5] * nlz, nz: m[6] * nlx + m[7] * nly + m[8] * nlz, depth: r - dist });
+        return;
+    }
+    // the centre is inside the box: leave through the nearest face
+    let gx = bx.hx - rb_abs(lx);
+    let gy = bx.hy - rb_abs(ly);
+    let gz = bx.hz - rb_abs(lz);
+    var nlx = 0.0f;
+    var nly = 0.0f;
+    var nlz = 0.0f;
+    var gap = gx;
+    if gx <= gy && gx <= gz {
+        nlx = 1.0f;
+        if lx < 0.0f { nlx = -1.0f; }
+    } else if gy <= gz {
+        gap = gy;
+        nly = 1.0f;
+        if ly < 0.0f { nly = -1.0f; }
+    } else {
+        gap = gz;
+        nlz = 1.0f;
+        if lz < 0.0f { nlz = -1.0f; }
+    }
+    out.push(RbContact { x: px, y: py, z: pz, nx: m[0] * nlx + m[1] * nly + m[2] * nlz, ny: m[3] * nlx + m[4] * nly + m[5] * nlz, nz: m[6] * nlx + m[7] * nly + m[8] * nlz, depth: gap + r });
+}
+
+// A sphere or capsule `a` against box `b`.
+fn rb_round_box(a: &RigidBody, b: &RigidBody, out: &mut Vec<RbContact>) {
+    let mb = b.matrix();
+    let ma = a.matrix();
+    let ux = ma[1];
+    let uy = ma[4];
+    let uz = ma[7];
+    if a.half <= 0.0f || a.shape == 1 {
+        rb_ball_box(a.px, a.py, a.pz, a.radius, b, &mb, out);
+        return;
+    }
+    rb_ball_box(a.px - ux * a.half, a.py - uy * a.half, a.pz - uz * a.half, a.radius, b, &mb, out);
+    rb_ball_box(a.px + ux * a.half, a.py + uy * a.half, a.pz + uz * a.half, a.radius, b, &mb, out);
+    // the point of the axis nearest the box, found by bouncing between the axis and the box a few times
+    var t = 0.5f;
+    var pass = 0;
+    while pass < 6 {
+        let sx = a.px + ux * a.half * (2.0f * t - 1.0f);
+        let sy = a.py + uy * a.half * (2.0f * t - 1.0f);
+        let sz = a.pz + uz * a.half * (2.0f * t - 1.0f);
+        let dx = sx - b.px;
+        let dy = sy - b.py;
+        let dz = sz - b.pz;
+        let cx = rb_clamp(mb[0] * dx + mb[3] * dy + mb[6] * dz, 0.0f - b.hx, b.hx);
+        let cy = rb_clamp(mb[1] * dx + mb[4] * dy + mb[7] * dz, 0.0f - b.hy, b.hy);
+        let cz = rb_clamp(mb[2] * dx + mb[5] * dy + mb[8] * dz, 0.0f - b.hz, b.hz);
+        let qx = b.px + mb[0] * cx + mb[1] * cy + mb[2] * cz;
+        let qy = b.py + mb[3] * cx + mb[4] * cy + mb[5] * cz;
+        let qz = b.pz + mb[6] * cx + mb[7] * cy + mb[8] * cz;
+        // where along the axis is the point nearest q
+        let along = ((qx - a.px) * ux + (qy - a.py) * uy + (qz - a.pz) * uz) / a.half;
+        t = rb_clamp((along + 1.0f) * 0.5f, 0.0f, 1.0f);
+        pass = pass + 1;
+    }
+    if t > 0.05f && t < 0.95f {
+        let k = a.half * (2.0f * t - 1.0f);
+        rb_ball_box(a.px + ux * k, a.py + uy * k, a.pz + uz * k, a.radius, b, &mb, out);
+    }
+}
+
+// Two spheres or capsules: one contact, where their axes (line pieces) come closest.
+fn rb_round_round(a: &RigidBody, b: &RigidBody, out: &mut Vec<RbContact>) {
+    let ma = a.matrix();
+    let mb = b.matrix();
+    let p1 = [a.px - ma[1] * a.half, a.py - ma[4] * a.half, a.pz - ma[7] * a.half];
+    let d1 = [ma[1] * 2.0f * a.half, ma[4] * 2.0f * a.half, ma[7] * 2.0f * a.half];
+    let p2 = [b.px - mb[1] * b.half, b.py - mb[4] * b.half, b.pz - mb[7] * b.half];
+    let d2 = [mb[1] * 2.0f * b.half, mb[4] * 2.0f * b.half, mb[7] * 2.0f * b.half];
+    let r = [p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]];
+    let aa = rb_dot(&d1, &d1);
+    let ee = rb_dot(&d2, &d2);
+    let f = rb_dot(&d2, &r);
+    var s = 0.0f;
+    var t = 0.0f;
+    if aa > 0.000001f && ee > 0.000001f {
+        let c = rb_dot(&d1, &r);
+        let bb = rb_dot(&d1, &d2);
+        let denom = aa * ee - bb * bb;
+        if denom > 0.000001f { s = rb_clamp((bb * f - c * ee) / denom, 0.0f, 1.0f); }
+        t = (bb * s + f) / ee;
+        if t < 0.0f {
+            t = 0.0f;
+            s = rb_clamp((0.0f - c) / aa, 0.0f, 1.0f);
+        } else if t > 1.0f {
+            t = 1.0f;
+            s = rb_clamp((bb - c) / aa, 0.0f, 1.0f);
+        }
+    } else if aa > 0.000001f {
+        s = rb_clamp((0.0f - rb_dot(&d1, &r)) / aa, 0.0f, 1.0f);
+    } else if ee > 0.000001f {
+        t = rb_clamp(f / ee, 0.0f, 1.0f);
+    }
+    let qx = p1[0] + d1[0] * s;
+    let qy = p1[1] + d1[1] * s;
+    let qz = p1[2] + d1[2] * s;
+    let wx = p2[0] + d2[0] * t;
+    let wy = p2[1] + d2[1] * t;
+    let wz = p2[2] + d2[2] * t;
+    let dx = qx - wx;
+    let dy = qy - wy;
+    let dz = qz - wz;
+    let reach = a.radius + b.radius;
+    let dist = rb_len(dx, dy, dz);
+    if dist >= reach { return; }
+    var nx = 0.0f;
+    var ny = 1.0f;
+    var nz = 0.0f;
+    if dist > 0.00001f {
+        nx = dx / dist;
+        ny = dy / dist;
+        nz = dz / dist;
+    }
+    out.push(RbContact { x: wx + nx * b.radius, y: wy + ny * b.radius, z: wz + nz * b.radius, nx: nx, ny: ny, nz: nz, depth: reach - dist });
+}
+
+// 1 / (how hard it is to push the point `ra` from body a (and `rb` from body b) along the unit direction d): the "mass" the constraint sees.
+fn rb_stiffness(a: &RigidBody, b: &RigidBody, ra: &[Float], rb: &[Float], d: &[Float]) -> Float {
+    let c1 = rb_cross(ra[0], ra[1], ra[2], d[0], d[1], d[2]);
+    let i1 = a.iinv(c1[0], c1[1], c1[2]);
+    let x1 = rb_cross(i1[0], i1[1], i1[2], ra[0], ra[1], ra[2]);
+    let c2 = rb_cross(rb[0], rb[1], rb[2], d[0], d[1], d[2]);
+    let i2 = b.iinv(c2[0], c2[1], c2[2]);
+    let x2 = rb_cross(i2[0], i2[1], i2[2], rb[0], rb[1], rb[2]);
+    return a.inv_mass + b.inv_mass + rb_dot(&d, &x1) + rb_dot(&d, &x2);
+}
+
+// Gives body a the impulse j along d at ra, and body b the opposite one at rb.
+fn rb_push(a: &mut RigidBody, b: &mut RigidBody, ra: &[Float], rb: &[Float], d: &[Float], j: Float) {
+    a.vx = a.vx + d[0] * j * a.inv_mass;
+    a.vy = a.vy + d[1] * j * a.inv_mass;
+    a.vz = a.vz + d[2] * j * a.inv_mass;
+    let ta = rb_cross(ra[0], ra[1], ra[2], d[0] * j, d[1] * j, d[2] * j);
+    let wa = a.iinv(ta[0], ta[1], ta[2]);
+    a.wx = a.wx + wa[0];
+    a.wy = a.wy + wa[1];
+    a.wz = a.wz + wa[2];
+    b.vx = b.vx - d[0] * j * b.inv_mass;
+    b.vy = b.vy - d[1] * j * b.inv_mass;
+    b.vz = b.vz - d[2] * j * b.inv_mass;
+    let tb = rb_cross(rb[0], rb[1], rb[2], d[0] * j, d[1] * j, d[2] * j);
+    let wb = b.iinv(tb[0], tb[1], tb[2]);
+    b.wx = b.wx - wb[0];
+    b.wy = b.wy - wb[1];
+    b.wz = b.wz - wb[2];
+}
+
+// The velocity of a relative to b at the world point p: [x, y, z].
+fn rb_relative(a: &RigidBody, b: &RigidBody, p: &[Float]) -> [Float] {
+    let va = a.point_velocity(p[0], p[1], p[2]);
+    let vb = b.point_velocity(p[0], p[1], p[2]);
+    return [va[0] - vb[0], va[1] - vb[1], va[2] - vb[2]];
+}
+
+// Pushes the two bodies apart and changes their velocities so they stop going into each other, with sequential impulses (several passes over the contacts).
+fn rb_resolve(a: &mut RigidBody, b: &mut RigidBody, contacts: &Vec<RbContact>, bounce: Float, friction: Float) {
+    let n = contacts.length();
+    var total_inv = a.inv_mass + b.inv_mass;
+    if total_inv == 0.0f { return; }
+    // per contact: how fast the bodies approach before any impulse (that decides how much bounce there is), and two fixed directions along the surface for
+    // friction (the first is the way they are sliding); the impulses added up so far are kept so that none can be negative (normal) or beyond the friction limit
+    var target = vec_of(0.0f);
+    var acc_n = vec_of(0.0f);
+    var acc_t1 = vec_of(0.0f);
+    var acc_t2 = vec_of(0.0f);
+    var tan = vec_of(0.0f);
+    target.clear();
+    acc_n.clear();
+    acc_t1.clear();
+    acc_t2.clear();
+    tan.clear();
+    var i = 0;
+    while i < n {
+        let c = contacts.get(i);
+        let rel = rb_relative(a, b, &[c.x, c.y, c.z]);
+        let vn = rel[0] * c.nx + rel[1] * c.ny + rel[2] * c.nz;
+        var t = 0.0f;
+        if vn < -1.0f { t = 0.0f - bounce * vn; }
+        target.push(t);
+        acc_n.push(0.0f);
+        acc_t1.push(0.0f);
+        acc_t2.push(0.0f);
+        var tx = rel[0] - vn * c.nx;
+        var ty = rel[1] - vn * c.ny;
+        var tz = rel[2] - vn * c.nz;
+        var tl = rb_len(tx, ty, tz);
+        if tl < 0.0001f {
+            tx = 1.0f;
+            ty = 0.0f;
+            tz = 0.0f;
+            if rb_abs(c.nx) > 0.9f {
+                tx = 0.0f;
+                ty = 1.0f;
+            }
+            let along = tx * c.nx + ty * c.ny + tz * c.nz;
+            tx = tx - along * c.nx;
+            ty = ty - along * c.ny;
+            tz = tz - along * c.nz;
+            tl = rb_len(tx, ty, tz);
+        }
+        tx = tx / tl;
+        ty = ty / tl;
+        tz = tz / tl;
+        let t2 = rb_cross(c.nx, c.ny, c.nz, tx, ty, tz);
+        tan.push(tx);
+        tan.push(ty);
+        tan.push(tz);
+        tan.push(t2[0]);
+        tan.push(t2[1]);
+        tan.push(t2[2]);
+        i = i + 1;
+    }
+    var pass = 0;
+    while pass < 24 {
+        var k = 0;
+        while k < n {
+            let c = contacts.get(k);
+            let p = [c.x, c.y, c.z];
+            let ra = [c.x - a.px, c.y - a.py, c.z - a.pz];
+            let rb = [c.x - b.px, c.y - b.py, c.z - b.pz];
+            let d = [c.nx, c.ny, c.nz];
+            let rel = rb_relative(a, b, &p);
+            let vn = rel[0] * d[0] + rel[1] * d[1] + rel[2] * d[2];
+            let kn = rb_stiffness(a, b, &ra, &rb, &d);
+            if kn > 0.0f {
+                var dj = (target.get(k) - vn) / kn;
+                var next = acc_n.get(k) + dj;
+                if next < 0.0f { next = 0.0f; }
+                dj = next - acc_n.get(k);
+                acc_n.set(k, next);
+                rb_push(a, b, &ra, &rb, &d, dj);
+            }
+            // friction along each of the two surface directions, no stronger than `friction` times the push at this contact
+            let limit = friction * acc_n.get(k);
+            var w = 0;
+            while w < 2 {
+                let td = [tan.get(k * 6 + w * 3), tan.get(k * 6 + w * 3 + 1), tan.get(k * 6 + w * 3 + 2)];
+                let rv = rb_relative(a, b, &p);
+                let vt = rv[0] * td[0] + rv[1] * td[1] + rv[2] * td[2];
+                let kt = rb_stiffness(a, b, &ra, &rb, &td);
+                if kt > 0.0f {
+                    var acc = acc_t1.get(k);
+                    if w == 1 { acc = acc_t2.get(k); }
+                    var nt = acc - vt / kt;
+                    if nt > limit { nt = limit; }
+                    if nt < 0.0f - limit { nt = 0.0f - limit; }
+                    let dt = nt - acc;
+                    if w == 0 { acc_t1.set(k, nt); } else { acc_t2.set(k, nt); }
+                    rb_push(a, b, &ra, &rb, &td, dt);
+                }
+                w = w + 1;
+            }
+            k = k + 1;
+        }
+        pass = pass + 1;
+    }
+    // push them out of each other: the deepest contact decides how far, shared by how light each body is
+    var deepest = 0.0f;
+    var di = 0;
+    var m = 0;
+    while m < n {
+        if contacts.get(m).depth > deepest {
+            deepest = contacts.get(m).depth;
+            di = m;
+        }
+        m = m + 1;
+    }
+    let c0 = contacts.get(di);
+    let share_a = a.inv_mass / total_inv;
+    let share_b = b.inv_mass / total_inv;
+    a.px = a.px + c0.nx * deepest * share_a;
+    a.py = a.py + c0.ny * deepest * share_a;
+    a.pz = a.pz + c0.nz * deepest * share_a;
+    b.px = b.px - c0.nx * deepest * share_b;
+    b.py = b.py - c0.ny * deepest * share_b;
+    b.pz = b.pz - c0.nz * deepest * share_b;
+    if c0.ny > 0.5f { a.grounded = true; }
+    if c0.ny < 0.0f - 0.5f { b.grounded = true; }
+}
+
+// ---- joints ----
+
+// A point of body `a` held to a point of body `b` (or to a fixed spot in the world): the two bodies can turn freely about it, like a ball in a socket. Make
+// it with the world position of the joint while the bodies are where they should be, then call `solve(&mut a, &mut b, dt)` every step after `integrate`
+// (it works on velocities, so a stretched joint is pulled together over a few steps). For a chain, solve each joint in order, and again for stiffness.
+pub struct BallJoint {
+    lax: Float,
+    lay: Float,
+    laz: Float,
+    lbx: Float,
+    lby: Float,
+    lbz: Float,
+    // pinned to the world (the second body is not used) at (wx, wy, wz)
+    fixed: Bool,
+    wx: Float,
+    wy: Float,
+    wz: Float,
+}
+
+impl BallJoint {
+    static fn between(a: &RigidBody, b: &RigidBody, x: Float, y: Float, z: Float) -> BallJoint {
+        let la = a.to_local(x, y, z);
+        let lb = b.to_local(x, y, z);
+        return BallJoint { lax: la[0], lay: la[1], laz: la[2], lbx: lb[0], lby: lb[1], lbz: lb[2], fixed: false, wx: x, wy: y, wz: z };
+    }
+
+    // Pins body `a` at the world point (x, y, z) to that spot.
+    static fn pinned(a: &RigidBody, x: Float, y: Float, z: Float) -> BallJoint {
+        let la = a.to_local(x, y, z);
+        return BallJoint { lax: la[0], lay: la[1], laz: la[2], lbx: 0.0f, lby: 0.0f, lbz: 0.0f, fixed: true, wx: x, wy: y, wz: z };
+    }
+
+    // Between two bodies.
+    fn solve(&self, a: &mut RigidBody, b: &mut RigidBody, dt: Float) {
+        rb_solve_point(a, b, self.lax, self.lay, self.laz, self.lbx, self.lby, self.lbz, dt);
+    }
+
+    // For a joint made with `pinned`.
+    fn solve_pinned(&self, a: &mut RigidBody, dt: Float) {
+        var anchor = RigidBody::fixed_box(self.wx, self.wy, self.wz, 0.0f, 0.0f, 0.0f);
+        rb_solve_point(a, &mut anchor, self.lax, self.lay, self.laz, 0.0f, 0.0f, 0.0f, dt);
+    }
+}
+
+// Brings the two anchor points together: three constraints (along x, y and z), each an impulse that cancels the points' relative velocity and a share of
+// how far apart they are.
+fn rb_solve_point(a: &mut RigidBody, b: &mut RigidBody, lax: Float, lay: Float, laz: Float, lbx: Float, lby: Float, lbz: Float, dt: Float) {
+    if a.inv_mass + b.inv_mass == 0.0f { return; }
+    a.wake();
+    b.wake();
+    let beta = 0.2f / dt;
+    var pass = 0;
+    while pass < 8 {
+        var axis = 0;
+        while axis < 3 {
+            let pa = a.to_world(lax, lay, laz);
+            let pb = b.to_world(lbx, lby, lbz);
+            let ra = [pa[0] - a.px, pa[1] - a.py, pa[2] - a.pz];
+            let rb = [pb[0] - b.px, pb[1] - b.py, pb[2] - b.pz];
+            var d = [0.0f, 0.0f, 0.0f];
+            d[axis] = 1.0f;
+            // each body's own point moves differently, so measure both
+            let vb = b.point_velocity(pb[0], pb[1], pb[2]);
+            let va = a.point_velocity(pa[0], pa[1], pa[2]);
+            let u = va[axis] - vb[axis];
+            let err = pa[axis] - pb[axis];
+            let k = rb_stiffness(a, b, &ra, &rb, &d);
+            if k > 0.0f {
+                let j = (0.0f - (u + beta * err)) / k;
+                rb_push(a, b, &ra, &rb, &d, j);
+            }
+            axis = axis + 1;
+        }
+        pass = pass + 1;
+    }
+}
+
+// A `BallJoint` that also keeps one axis shared by both bodies, so they can only turn about that axis: a door on its hinge, a wheel on its axle.
+// Give the world position of the hinge and the direction of its axis while the bodies are placed as they should be.
+pub struct HingeJoint {
+    ball: BallJoint,
+    // the axis in each body's own coordinates
+    uax: Float,
+    uay: Float,
+    uaz: Float,
+    ubx: Float,
+    uby: Float,
+    ubz: Float,
+    // a direction across the axis, in each body's own coordinates, that was shared when the joint was made (the angle is measured from it)
+    rax: Float,
+    ray: Float,
+    raz: Float,
+    rbx: Float,
+    rby: Float,
+    rbz: Float,
+    has_limit: Bool,
+    lo: Float,
+    hi: Float,
+    has_motor: Bool,
+    speed: Float,
+    max_torque: Float,
+}
+
+fn rb_local_dir(b: &RigidBody, x: Float, y: Float, z: Float) -> [Float] {
+    let m = b.matrix();
+    return [m[0] * x + m[3] * y + m[6] * z, m[1] * x + m[4] * y + m[7] * z, m[2] * x + m[5] * y + m[8] * z];
+}
+
+fn rb_world_dir(b: &RigidBody, x: Float, y: Float, z: Float) -> [Float] {
+    let m = b.matrix();
+    return [m[0] * x + m[1] * y + m[2] * z, m[3] * x + m[4] * y + m[5] * z, m[6] * x + m[7] * y + m[8] * z];
+}
+
+// A direction across the axis (x, y, z) (a unit vector): [x, y, z].
+fn rb_across(x: Float, y: Float, z: Float) -> [Float] {
+    var hx = 1.0f;
+    var hy = 0.0f;
+    if rb_abs(x) > 0.8f {
+        hx = 0.0f;
+        hy = 1.0f;
+    }
+    let along = hx * x + hy * y;
+    let rx = hx - along * x;
+    let ry = hy - along * y;
+    let rz = 0.0f - along * z;
+    let l = rb_len(rx, ry, rz);
+    return [rx / l, ry / l, rz / l];
+}
+
+impl HingeJoint {
+    static fn between(a: &RigidBody, b: &RigidBody, x: Float, y: Float, z: Float, ax: Float, ay: Float, az: Float) -> HingeJoint {
+        let l = rb_len(ax, ay, az);
+        let ua = rb_local_dir(a, ax / l, ay / l, az / l);
+        let ub = rb_local_dir(b, ax / l, ay / l, az / l);
+        let r = rb_across(ax / l, ay / l, az / l);
+        let ra = rb_local_dir(a, r[0], r[1], r[2]);
+        let rb = rb_local_dir(b, r[0], r[1], r[2]);
+        return HingeJoint { ball: BallJoint::between(a, b, x, y, z), uax: ua[0], uay: ua[1], uaz: ua[2], ubx: ub[0], uby: ub[1], ubz: ub[2], rax: ra[0], ray: ra[1], raz: ra[2], rbx: rb[0], rby: rb[1], rbz: rb[2], has_limit: false, lo: 0.0f, hi: 0.0f, has_motor: false, speed: 0.0f, max_torque: 0.0f };
+    }
+
+    // Hinges body `a` to the world at (x, y, z) about the axis (ax, ay, az).
+    static fn pinned(a: &RigidBody, x: Float, y: Float, z: Float, ax: Float, ay: Float, az: Float) -> HingeJoint {
+        let l = rb_len(ax, ay, az);
+        let ua = rb_local_dir(a, ax / l, ay / l, az / l);
+        let r = rb_across(ax / l, ay / l, az / l);
+        let ra = rb_local_dir(a, r[0], r[1], r[2]);
+        return HingeJoint { ball: BallJoint::pinned(a, x, y, z), uax: ua[0], uay: ua[1], uaz: ua[2], ubx: ax / l, uby: ay / l, ubz: az / l, rax: ra[0], ray: ra[1], raz: ra[2], rbx: r[0], rby: r[1], rbz: r[2], has_limit: false, lo: 0.0f, hi: 0.0f, has_motor: false, speed: 0.0f, max_torque: 0.0f };
+    }
+
+    // Keeps the angle between `lo` and `hi` radians (both between -pi and pi; 0 is where the bodies were when the joint was made; the angle is how far body
+    // `a` has turned relative to `b` about the axis, counterclockwise looking against the axis).
+    fn set_limits(&mut self, lo: Float, hi: Float) {
+        self.has_limit = true;
+        self.lo = lo;
+        self.hi = hi;
+    }
+
+    fn clear_limits(&mut self) {
+        self.has_limit = false;
+    }
+
+    // Turns `a` relative to `b` at `speed` radians a second about the axis (negative the other way) with at most `max_torque` of twisting force.
+    fn set_motor(&mut self, speed: Float, max_torque: Float) {
+        self.has_motor = true;
+        self.speed = speed;
+        self.max_torque = max_torque;
+    }
+
+    fn clear_motor(&mut self) {
+        self.has_motor = false;
+    }
+
+    // How far `a` has turned relative to `b` about the axis, in radians from -pi to pi.
+    fn angle(&self, a: &RigidBody, b: &RigidBody) -> Float {
+        let ua = rb_world_dir(a, self.uax, self.uay, self.uaz);
+        let ra = rb_world_dir(a, self.rax, self.ray, self.raz);
+        let rb = rb_world_dir(b, self.rbx, self.rby, self.rbz);
+        let c = rb_cross(rb[0], rb[1], rb[2], ra[0], ra[1], ra[2]);
+        return __RbMath::atan2((c[0] * ua[0] + c[1] * ua[1] + c[2] * ua[2]) as Double, (rb[0] * ra[0] + rb[1] * ra[1] + rb[2] * ra[2]) as Double) as Float;
+    }
+
+    // The same for a joint made with `pinned`.
+    fn angle_pinned(&self, a: &RigidBody) -> Float {
+        let anchor = RigidBody::fixed_box(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        return self.angle(a, &anchor);
+    }
+
+    fn solve(&self, a: &mut RigidBody, b: &mut RigidBody, dt: Float) {
+        var round = 0;
+        let rounds = rb_hinge_rounds(self.has_limit || self.has_motor);
+        while round < rounds {
+            if self.has_limit || self.has_motor {
+                rb_hinge_drive(a, b, self.angle(a, b), self, dt);
+            }
+            self.ball.solve(a, b, dt);
+            rb_solve_axis(a, b, self.uax, self.uay, self.uaz, self.ubx, self.uby, self.ubz, dt);
+            round = round + 1;
+        }
+    }
+
+    fn solve_pinned(&self, a: &mut RigidBody, dt: Float) {
+        var anchor = RigidBody::fixed_box(self.ball.wx, self.ball.wy, self.ball.wz, 0.0f, 0.0f, 0.0f);
+        var round = 0;
+        let rounds = rb_hinge_rounds(self.has_limit || self.has_motor);
+        while round < rounds {
+            if self.has_limit || self.has_motor {
+                // for a pinned hinge `b` is the world: its own copy of the reference direction is the world one
+                rb_hinge_drive_world(a, &mut anchor, self, dt);
+            }
+            self.ball.solve_pinned(a, dt);
+            rb_solve_axis(a, &mut anchor, self.uax, self.uay, self.uaz, self.ubx, self.uby, self.ubz, dt);
+            round = round + 1;
+        }
+    }
+}
+
+// The motor and the limits act on how fast `a` spins about the axis relative to `b`.
+// A hinge with a limit or motor needs a few rounds so the pin, the axis and the limit settle together.
+fn rb_hinge_rounds(limited: Bool) -> Int {
+    if limited { return 10; }
+    return 1;
+}
+
+fn rb_hinge_drive(a: &mut RigidBody, b: &mut RigidBody, theta: Float, j: &HingeJoint, dt: Float) {
+    let u = rb_world_dir(a, j.uax, j.uay, j.uaz);
+    rb_hinge_rows(a, b, &u, theta, j, dt);
+}
+
+fn rb_hinge_drive_world(a: &mut RigidBody, b: &mut RigidBody, j: &HingeJoint, dt: Float) {
+    let u = rb_world_dir(a, j.uax, j.uay, j.uaz);
+    let ra = rb_world_dir(a, j.rax, j.ray, j.raz);
+    let rw = [j.rbx, j.rby, j.rbz];
+    let c = rb_cross(rw[0], rw[1], rw[2], ra[0], ra[1], ra[2]);
+    let theta = __RbMath::atan2((c[0] * u[0] + c[1] * u[1] + c[2] * u[2]) as Double, (rw[0] * ra[0] + rw[1] * ra[1] + rw[2] * ra[2]) as Double) as Float;
+    rb_hinge_rows(a, b, &u, theta, j, dt);
+}
+
+fn rb_hinge_rows(a: &mut RigidBody, b: &mut RigidBody, u: &[Float], theta: Float, j: &HingeJoint, dt: Float) {
+    if a.inv_mass + b.inv_mass == 0.0f { return; }
+    let ia = a.iinv(u[0], u[1], u[2]);
+    let ib = b.iinv(u[0], u[1], u[2]);
+    let k = rb_dot(u, &ia) + rb_dot(u, &ib);
+    if k <= 0.0f { return; }
+    var acc_motor = 0.0f;
+    var acc_lo = 0.0f;
+    var acc_hi = 0.0f;
+    var pass = 0;
+    while pass < 8 {
+        if j.has_motor {
+            let vrel = (a.wx - b.wx) * u[0] + (a.wy - b.wy) * u[1] + (a.wz - b.wz) * u[2];
+            let cap = j.max_torque * dt / (rb_hinge_rounds(true) as Float);
+            var next = acc_motor + (j.speed - vrel) / k;
+            if next > cap { next = cap; }
+            if next < 0.0f - cap { next = 0.0f - cap; }
+            let dj = next - acc_motor;
+            acc_motor = next;
+            a.wx = a.wx + ia[0] * dj;
+            a.wy = a.wy + ia[1] * dj;
+            a.wz = a.wz + ia[2] * dj;
+            b.wx = b.wx - ib[0] * dj;
+            b.wy = b.wy - ib[1] * dj;
+            b.wz = b.wz - ib[2] * dj;
+        }
+        if j.has_limit {
+            // below the lower limit (or about to go below it) the spin is held at or above what keeps it from going further; likewise at the upper limit
+            var vrel = (a.wx - b.wx) * u[0] + (a.wy - b.wy) * u[1] + (a.wz - b.wz) * u[2];
+            var lo_bound = (j.lo - theta) / dt;
+            if theta < j.lo { lo_bound = 0.0f; }
+            var next = acc_lo + (lo_bound - vrel) / k;
+            if next < 0.0f { next = 0.0f; }
+            var dj = next - acc_lo;
+            acc_lo = next;
+            a.wx = a.wx + ia[0] * dj;
+            a.wy = a.wy + ia[1] * dj;
+            a.wz = a.wz + ia[2] * dj;
+            b.wx = b.wx - ib[0] * dj;
+            b.wy = b.wy - ib[1] * dj;
+            b.wz = b.wz - ib[2] * dj;
+            vrel = (a.wx - b.wx) * u[0] + (a.wy - b.wy) * u[1] + (a.wz - b.wz) * u[2];
+            var hi_bound = (j.hi - theta) / dt;
+            if theta > j.hi { hi_bound = 0.0f; }
+            var next2 = acc_hi + (hi_bound - vrel) / k;
+            if next2 > 0.0f { next2 = 0.0f; }
+            dj = next2 - acc_hi;
+            acc_hi = next2;
+            a.wx = a.wx + ia[0] * dj;
+            a.wy = a.wy + ia[1] * dj;
+            a.wz = a.wz + ia[2] * dj;
+            b.wx = b.wx - ib[0] * dj;
+            b.wy = b.wy - ib[1] * dj;
+            b.wz = b.wz - ib[2] * dj;
+        }
+        pass = pass + 1;
+    }
+    // past a limit: turn the bodies back by the overshoot (a position change, so no velocity is added)
+    if j.has_limit {
+        var over = 0.0f;
+        if theta > j.hi { over = j.hi - theta; }
+        if theta < j.lo { over = j.lo - theta; }
+        if over != 0.0f {
+            let ka = rb_dot(u, &ia);
+            let kb = rb_dot(u, &ib);
+            if ka + kb > 0.0f {
+                rb_turn(a, u[0], u[1], u[2], over * ka / (ka + kb));
+                rb_turn(b, u[0], u[1], u[2], 0.0f - over * kb / (ka + kb));
+            }
+        }
+    }
+}
+
+// Turns a body by `angle` radians about the world axis (x, y, z) (a unit vector), keeping its position.
+fn rb_turn(b: &mut RigidBody, x: Float, y: Float, z: Float, angle: Float) {
+    if angle == 0.0f || b.inv_mass == 0.0f { return; }
+    let h = angle * 0.5f;
+    let sn = __RbMath::sin(h as Double) as Float;
+    let cs = __RbMath::cos(h as Double) as Float;
+    let dx = x * sn;
+    let dy = y * sn;
+    let dz = z * sn;
+    // dq * q
+    let nx = cs * b.qx + dx * b.qw + dy * b.qz - dz * b.qy;
+    let ny = cs * b.qy - dx * b.qz + dy * b.qw + dz * b.qx;
+    let nz = cs * b.qz + dx * b.qy - dy * b.qx + dz * b.qw;
+    let nw = cs * b.qw - dx * b.qx - dy * b.qy - dz * b.qz;
+    let l = __RbMath::sqrt((nx * nx + ny * ny + nz * nz + nw * nw) as Double) as Float;
+    b.qx = nx / l;
+    b.qy = ny / l;
+    b.qz = nz / l;
+    b.qw = nw / l;
+}
+
+// Turns the bodies so that their two copies of the axis line up: along two directions across the axis, the relative spin is made equal to a share of the
+// angle between the axes.
+fn rb_solve_axis(a: &mut RigidBody, b: &mut RigidBody, uax: Float, uay: Float, uaz: Float, ubx: Float, uby: Float, ubz: Float, dt: Float) {
+    if a.inv_mass + b.inv_mass == 0.0f { return; }
+    let beta = 0.2f / dt;
+    var pass = 0;
+    while pass < 6 {
+        let ua = rb_world_dir(a, uax, uay, uaz);
+        let ub = rb_world_dir(b, ubx, uby, ubz);
+        // two directions across the axis
+        var hx = 1.0f;
+        var hy = 0.0f;
+        var hz = 0.0f;
+        if rb_abs(ua[0]) > 0.8f {
+            hx = 0.0f;
+            hy = 1.0f;
+        }
+        let t1raw = rb_cross(ua[0], ua[1], ua[2], hx, hy, hz);
+        let l1 = rb_len(t1raw[0], t1raw[1], t1raw[2]);
+        let t1 = [t1raw[0] / l1, t1raw[1] / l1, t1raw[2] / l1];
+        let t2 = rb_cross(ua[0], ua[1], ua[2], t1[0], t1[1], t1[2]);
+        // the turn that would bring a's axis onto b's
+        let err = rb_cross(ua[0], ua[1], ua[2], ub[0], ub[1], ub[2]);
+        var w = 0;
+        while w < 2 {
+            var t = t1;
+            if w == 1 { t = t2; }
+            let ia = a.iinv(t[0], t[1], t[2]);
+            let ib = b.iinv(t[0], t[1], t[2]);
+            let k = rb_dot(&t, &ia) + rb_dot(&t, &ib);
+            if k > 0.0f {
+                let rel = (a.wx - b.wx) * t[0] + (a.wy - b.wy) * t[1] + (a.wz - b.wz) * t[2];
+                let want = beta * (err[0] * t[0] + err[1] * t[1] + err[2] * t[2]);
+                let j = (want - rel) / k;
+                a.wx = a.wx + ia[0] * j;
+                a.wy = a.wy + ia[1] * j;
+                a.wz = a.wz + ia[2] * j;
+                b.wx = b.wx - ib[0] * j;
+                b.wy = b.wy - ib[1] * j;
+                b.wz = b.wz - ib[2] * j;
+            }
+            w = w + 1;
+        }
+        pass = pass + 1;
+    }
+}
+
+// ---- the world ----
+
+// Owns bodies, fixed boxes, an optional heightfield ground and joints, and does a whole step: gravity and movement, a few rounds of collisions (only for
+// bodies whose bounding boxes touch), the joints, then sleeping.
+//
+//     var world = RigidWorld::new(-18.0f);
+//     world.add_static(0.0f, -0.5f, 0.0f, 20.0f, 0.5f, 20.0f);                 // a floor (centre, half sizes)
+//     let crate = world.add_body(RigidBody::new(0.0f, 3.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f));
+//     let ball = world.add_body(RigidBody::sphere(0.2f, 5.0f, 0.0f, 0.3f, 1.0f));
+//     let door = world.add_body(RigidBody::new(4.5f, 1.0f, 0.0f, 0.5f, 1.0f, 0.05f, 2.0f));
+//     let hinge = world.add_hinge(door, -1, 4.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);   // second body -1 is the world
+//     world.set_hinge_limits(hinge, 0.0f, 1.6f);
+//     while running {
+//         world.step(1.0f / 60.0f);
+//         draw with world.body(crate).model_matrix()
+//     }
+//
+// Two bodies joined together do not collide with each other (so a door and its frame, or links of a chain, do not fight). Bodies joined by a joint never fall
+// asleep. `bounce` and `friction` apply to every contact; change them with `set_surface`.
+pub struct RigidWorld {
+    gravity: Float,
+    bounce: Float,
+    friction: Float,
+    rounds: Int,
+    bodies: Vec<RigidBody>,
+    statics: Vec<Aabb>,
+    fields: Vec<Heightfield>,
+    balls: Vec<BallJoint>,
+    ball_a: Vec<Int>,
+    ball_b: Vec<Int>,
+    hinges: Vec<HingeJoint>,
+    hinge_a: Vec<Int>,
+    hinge_b: Vec<Int>,
+}
+
+impl RigidWorld {
+    // `gravity_y` is the pull along y (negative is down).
+    static fn new(gravity_y: Float) -> RigidWorld {
+        return RigidWorld {
+            gravity: gravity_y,
+            bounce: 0.2f,
+            friction: 0.5f,
+            rounds: 4,
+            bodies: Vec<RigidBody> { data: [], len: 0 },
+            statics: Vec<Aabb> { data: [], len: 0 },
+            fields: Vec<Heightfield> { data: [], len: 0 },
+            balls: Vec<BallJoint> { data: [], len: 0 },
+            ball_a: Vec<Int> { data: [], len: 0 },
+            ball_b: Vec<Int> { data: [], len: 0 },
+            hinges: Vec<HingeJoint> { data: [], len: 0 },
+            hinge_a: Vec<Int> { data: [], len: 0 },
+            hinge_b: Vec<Int> { data: [], len: 0 },
+        };
+    }
+
+    // How springy (0 to 1) and how grippy (0 up to 1 or more) every contact is.
+    fn set_surface(&mut self, bounce: Float, friction: Float) {
+        self.bounce = bounce;
+        self.friction = friction;
+    }
+
+    // How many collision rounds each step runs (more holds taller stacks, costs more). At least 1.
+    fn set_rounds(&mut self, rounds: Int) {
+        self.rounds = rounds;
+        if self.rounds < 1 { self.rounds = 1; }
+    }
+
+    // Gives the world a body; the number it returns is how you refer to it afterwards.
+    fn add_body(&mut self, b: RigidBody) -> Int {
+        self.bodies.push(b);
+        return self.bodies.length() - 1;
+    }
+
+    // A box that never moves (centre, half sizes).
+    fn add_static(&mut self, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float) {
+        self.statics.push(aabb_from_center(x, y, z, hx, hy, hz));
+    }
+
+    // Uses a `Heightfield` as ground (replacing an earlier one).
+    fn set_ground(&mut self, field: Heightfield) {
+        self.fields.clear();
+        self.fields.push(field);
+    }
+
+    fn count(&self) -> Int {
+        return self.bodies.length();
+    }
+
+    // The body with this number (changes made through it, such as `apply_impulse`, stay).
+    fn body(&self, i: Int) -> RigidBody {
+        return self.bodies.get(i);
+    }
+
+    // A ball joint at the world point (x, y, z), made while the two bodies are where they should be. `b` of -1 pins `a` to the world. Returns the joint's number.
+    fn add_ball(&mut self, a: Int, b: Int, x: Float, y: Float, z: Float) -> Int {
+        var joint = BallJoint::pinned(&self.bodies.get(a), x, y, z);
+        if b >= 0 { joint = BallJoint::between(&self.bodies.get(a), &self.bodies.get(b), x, y, z); }
+        self.balls.push(joint);
+        self.ball_a.push(a);
+        self.ball_b.push(b);
+        return self.balls.length() - 1;
+    }
+
+    // A hinge at (x, y, z) turning about the axis (ax, ay, az). `b` of -1 hinges `a` to the world. Returns the joint's number.
+    fn add_hinge(&mut self, a: Int, b: Int, x: Float, y: Float, z: Float, ax: Float, ay: Float, az: Float) -> Int {
+        var joint = HingeJoint::pinned(&self.bodies.get(a), x, y, z, ax, ay, az);
+        if b >= 0 { joint = HingeJoint::between(&self.bodies.get(a), &self.bodies.get(b), x, y, z, ax, ay, az); }
+        self.hinges.push(joint);
+        self.hinge_a.push(a);
+        self.hinge_b.push(b);
+        return self.hinges.length() - 1;
+    }
+
+    fn set_hinge_limits(&mut self, hinge: Int, lo: Float, hi: Float) {
+        var j = self.hinges.get(hinge);
+        j.set_limits(lo, hi);
+    }
+
+    fn set_hinge_motor(&mut self, hinge: Int, speed: Float, max_torque: Float) {
+        var j = self.hinges.get(hinge);
+        j.set_motor(speed, max_torque);
+    }
+
+    fn clear_hinge_motor(&mut self, hinge: Int) {
+        var j = self.hinges.get(hinge);
+        j.clear_motor();
+    }
+
+    // How far hinge number `hinge` is turned, in radians.
+    fn hinge_angle(&self, hinge: Int) -> Float {
+        let j = self.hinges.get(hinge);
+        let a = self.bodies.get(self.hinge_a.get(hinge));
+        if self.hinge_b.get(hinge) < 0 { return j.angle_pinned(&a); }
+        let b = self.bodies.get(self.hinge_b.get(hinge));
+        return j.angle(&a, &b);
+    }
+
+    // True when a joint ties these two bodies together.
+    fn linked(&self, i: Int, k: Int) -> Bool {
+        var n = 0;
+        while n < self.balls.length() {
+            if (self.ball_a.get(n) == i && self.ball_b.get(n) == k) || (self.ball_a.get(n) == k && self.ball_b.get(n) == i) { return true; }
+            n = n + 1;
+        }
+        n = 0;
+        while n < self.hinges.length() {
+            if (self.hinge_a.get(n) == i && self.hinge_b.get(n) == k) || (self.hinge_a.get(n) == k && self.hinge_b.get(n) == i) { return true; }
+            n = n + 1;
+        }
+        return false;
+    }
+
+    // How many bodies are awake.
+    fn awake_count(&self) -> Int {
+        var total = 0;
+        var i = 0;
+        while i < self.bodies.length() {
+            let b = self.bodies.get(i);
+            if !b.is_asleep() { total = total + 1; }
+            i = i + 1;
+        }
+        return total;
+    }
+
+    // One step of `dt` seconds (use a fixed one).
+    fn step(&mut self, dt: Float) {
+        let n = self.bodies.length();
+        var i = 0;
+        while i < n {
+            var b = self.bodies.get(i);
+            b.integrate(self.gravity, dt);
+            i = i + 1;
+        }
+        var round = 0;
+        while round < self.rounds {
+            i = 0;
+            while i < n {
+                var b = self.bodies.get(i);
+                let box_b = b.bounds();
+                var s = 0;
+                while s < self.statics.length() {
+                    if aabb_overlaps(&box_b, &self.statics.get(s)) { b.collide_box(&self.statics.get(s), self.bounce, self.friction); }
+                    s = s + 1;
+                }
+                var f = 0;
+                while f < self.fields.length() {
+                    b.collide_heightfield(&self.fields.get(f), self.bounce, self.friction);
+                    f = f + 1;
+                }
+                var k = i + 1;
+                while k < n {
+                    var other = self.bodies.get(k);
+                    let box_o = other.bounds();
+                    if aabb_overlaps(&box_b, &box_o) && !self.linked(i, k) {
+                        b.collide_body(&mut other, self.bounce, self.friction);
+                    }
+                    k = k + 1;
+                }
+                i = i + 1;
+            }
+            round = round + 1;
+        }
+        var h = 0;
+        while h < self.balls.length() {
+            let j = self.balls.get(h);
+            var a = self.bodies.get(self.ball_a.get(h));
+            if self.ball_b.get(h) < 0 {
+                j.solve_pinned(&mut a, dt);
+            } else {
+                var b = self.bodies.get(self.ball_b.get(h));
+                j.solve(&mut a, &mut b, dt);
+            }
+            h = h + 1;
+        }
+        h = 0;
+        while h < self.hinges.length() {
+            let j = self.hinges.get(h);
+            var a = self.bodies.get(self.hinge_a.get(h));
+            if self.hinge_b.get(h) < 0 {
+                j.solve_pinned(&mut a, dt);
+            } else {
+                var b = self.bodies.get(self.hinge_b.get(h));
+                j.solve(&mut a, &mut b, dt);
+            }
+            h = h + 1;
+        }
+        i = 0;
+        while i < n {
+            var b = self.bodies.get(i);
+            b.rest(dt);
+            i = i + 1;
+        }
+    }
+}

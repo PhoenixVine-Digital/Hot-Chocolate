@@ -1,0 +1,19 @@
+// A `cancellable` event: a handler returns a Bool, and `return true;` cancels the event -- the handlers after it are not called and
+// `emit_Name` returns true. An ordinary event (see events_signals.hotc) is unchanged.
+event DamageTaken(target: String, amount: Int) cancellable;
+
+handle DamageTaken(target, amount) {
+    print("shield check for {target}: {amount}");
+    if amount < 5 { return true; }
+}
+
+handle DamageTaken(target, amount) {
+    print("{target} loses {amount} hp");
+}
+
+fn main() {
+    let blocked = emit_DamageTaken("Steve", 3);
+    print("small hit cancelled: {blocked}");
+    let blocked2 = emit_DamageTaken("Steve", 20);
+    print("big hit cancelled: {blocked2}");
+}

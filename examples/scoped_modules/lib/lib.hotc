@@ -1,0 +1,7 @@
+module lib;
+
+pub struct Config { retries: Int }
+
+pub fn lib_describe(c: &Config) -> String {
+    return "lib config, retries {c.retries}";
+}

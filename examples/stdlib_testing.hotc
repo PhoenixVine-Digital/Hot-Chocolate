@@ -1,0 +1,27 @@
+// `use testing;` -- the test runner. Expect three "FAIL" lines (from the deliberately failing inner suite) and a final "testing: ... 0 failed" line.
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("testing");
+    var inner = Tests::new("inner");
+    inner.section("numbers");
+    inner.check("fine", true);
+    inner.eq_int("sum", 2 + 2, 4);
+    inner.eq_int("deliberate failure", 2 + 2, 5);        // prints one FAIL line
+    inner.eq_str("words", "a" + "b", "ab");
+    inner.eq_long("big", (3000000 as Long) * (1000 as Long), (3000 as Long) * (1000000 as Long));
+    inner.eq_bool("flag", true, true);
+    inner.near("close", 1.001f, 1.0f, 0.01f);
+    inner.near("far", 1.5f, 1.0f, 0.01f);                // fails quietly? no: prints a second FAIL line
+    t.eq_int("inner passed", inner.passed(), 6);
+    t.eq_int("inner failed", inner.failed(), 2);
+    t.check("not all passed", !inner.all_passed());
+    t.check("finish says so", !inner.finish());
+    var good = Tests::new("good");
+    good.check("one", true);
+    good.eq_str("two", "x", "x");
+    t.check("a clean suite passes", good.finish() && good.all_passed());
+    t.check("record gives the result back", good.check("again", true) && !inner.check("nope", false));
+    t.finish_and_exit();
+}

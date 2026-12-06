@@ -47,7 +47,7 @@ private fun textOccurrencesOf(target: PsiElement): List<UsageInfo> {
     if (name.isBlank()) return emptyList()
     val file = target.containingFile ?: return emptyList()
     val out = mutableListOf<UsageInfo>()
-    for (f in filesInScope(file)) {
+    for (f in filesInScope(file, withBundledStdlib = false)) {
         for (token in com.intellij.psi.util.PsiTreeUtil.collectElements(f) { el ->
             when (el.node?.elementType) {
                 HCTokenTypes.STRING, HCTokenTypes.ISTRING_PART, HCTokenTypes.LINE_COMMENT, HCTokenTypes.DOC_COMMENT -> el.text.contains(name)

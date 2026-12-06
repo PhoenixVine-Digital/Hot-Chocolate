@@ -1,0 +1,10 @@
+// Expected: a compile error -- `Meters / Seconds` is a MetersPerSecond, and a MetersPerSecond cannot be added to Meters.
+unit Meters(Float);
+unit Seconds(Float);
+unit MetersPerSecond = Meters / Seconds;
+
+fn main() {
+    let v = meters(10.0f) / seconds(2.0f);
+    let bad = v + meters(1.0f);
+    print(bad.value);
+}

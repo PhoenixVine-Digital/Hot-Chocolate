@@ -1,0 +1,21 @@
+// `priority N` after a handler's bindings orders the handlers of one event: highest first, equal ones in declaration order, none written = 0.
+// So a cancelling shield can be declared last in the file and still run first.
+event DamageTaken(target: String, amount: Int) cancellable;
+
+handle DamageTaken(target, amount) {
+    print("{target} loses {amount} hp");
+}
+
+handle DamageTaken(target, amount) priority 100 {
+    print("shield check for {target}: {amount}");
+    if amount < 5 { return true; }
+}
+
+handle DamageTaken(target, amount) priority -10 {
+    print("log (last): {target} took {amount}");
+}
+
+fn main() {
+    print("small hit cancelled: {emit_DamageTaken("Steve", 3)}");
+    print("big hit cancelled: {emit_DamageTaken("Steve", 20)}");
+}

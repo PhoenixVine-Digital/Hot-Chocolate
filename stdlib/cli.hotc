@@ -1,0 +1,341 @@
+// Command-line programs -- `use cli;`. See stdlib/README.md. Depends on `vec`, `collections`, `strings`, `option`, `result`.
+//
+//     fn main(args: [String]) {
+//         var cli = Cli::new("greet", "Says hello.");
+//         cli.flag("shout", "s", "say it loudly");                       // --shout or -s
+//         cli.option("times", "n", "3", "how many times");               // --times 5, --times=5 or -n 5 (default "3")
+//         cli.positional("name", "who to greet");                        // shown in the help; the values come from `parsed.positional(i)`
+//         match cli.parse(args) {
+//             Ok { value: p } => {
+//                 if p.help() { print(cli.help_text()); return; }        // --help or -h
+//                 var i = 0;
+//                 while i < p.get_int("times", 1) { print("hello " + p.positional(0)); i = i + 1; }
+//                 if p.has("shout") { print("!!!"); }
+//             }
+//             Err { error: why } => { print(why); print(cli.help_text()); cli_exit(2); }
+//         }
+//     }
+//
+// Rules: `--name`, `--name=value`, `--name value` (when the option takes a value), `-n value`, several one-letter flags together (`-sv`), `--` ends the options (everything after
+// is a plain argument), and anything not starting with `-` is a plain (positional) argument. A lone `-` is a plain argument too (the usual name for the console).
+// Also here: `env_get`, `cli_exit`, `cli_cwd`, `cli_os_name` and `run_process` to start another program.
+
+extern class __CliSystem = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+    static fn getProperty(key: String) -> String;
+    static fn exit(status: Int) -> Unit;
+}
+extern class __CliRuntime = "java.lang.Runtime" {
+    static fn getRuntime() -> Self;
+    fn exec(&self, command: [String]) -> __CliProcess;
+}
+extern class __CliProcess = "java.lang.Process" {
+    fn getInputStream(&self) -> __CliStream;
+    fn getErrorStream(&self) -> __CliStream;
+    fn waitFor(&self) -> Int;
+}
+extern class __CliStream = "java.io.InputStream" {
+    fn readAllBytes(&self) -> [Byte];
+}
+extern class __CliCharset = "java.nio.charset.Charset" {
+    static fn forName(name: String) -> Self;
+    fn decode(&self, b: __CliBytes) -> __CliChars;
+}
+extern class __CliBytes = "java.nio.ByteBuffer" {
+    static fn wrap(data: [Byte], offset: Int, length: Int) -> Self;
+}
+extern class __CliChars = "java.nio.CharBuffer" {
+    fn toString(&self) -> String;
+}
+extern class __CliException = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+// The value of an environment variable, or `fallback` when it is not set.
+pub fn env_get(name: String, fallback: String) -> String {
+    let v = __CliSystem::getenv(name);
+    if v == null { return fallback; }
+    return v;
+}
+
+// Ends the program at once with this exit code (0 is success).
+pub fn cli_exit(code: Int) {
+    __CliSystem::exit(code);
+}
+
+// The folder the program was started in.
+pub fn cli_cwd() -> String {
+    return __CliSystem::getProperty("user.dir");
+}
+
+// "Windows 11", "Linux" ...
+pub fn cli_os_name() -> String {
+    return __CliSystem::getProperty("os.name");
+}
+
+// What a finished program left: its exit code and what it printed (`output`) and complained about (`errors`).
+pub struct ProcessResult {
+    code: Int,
+    output: String,
+    errors: String,
+}
+
+fn cli_text(raw: [Byte]) -> String {
+    return __CliCharset::forName("UTF-8").decode(__CliBytes::wrap(raw, 0, raw.length)).toString();
+}
+
+// Runs another program and waits for it: `run_process(&command)` where the first item is the program and the rest its arguments. Its printed output is read to the end
+// first and then its error output, so a program that fills its error output before printing much can stall; for tools that is not a concern.
+pub fn run_process(command: &Vec<String>) -> Result<ProcessResult, String> {
+    try {
+        var parts = ["" ; command.length()];
+        var i = 0;
+        while i < command.length() {
+            parts[i] = command.get(i);
+            i = i + 1;
+        }
+        let p = __CliRuntime::getRuntime().exec(parts);
+        let out = cli_text(p.getInputStream().readAllBytes());
+        let err = cli_text(p.getErrorStream().readAllBytes());
+        let code = p.waitFor();
+        return Result<ProcessResult, String>::Ok { value: ProcessResult { code: code, output: out, errors: err } };
+    } catch (e: __CliException) {
+        return Result<ProcessResult, String>::Err { error: e.getMessage() };
+    }
+}
+
+// What the command line said, after `Cli::parse`.
+pub struct Parsed {
+    values: HashMap<String>,
+    flags: HashMap<Int>,
+    plain: Vec<String>,
+    wants_help: Bool,
+}
+
+impl Parsed {
+    // Was this flag given (or this option, with any value)?
+    fn has(&self, name: String) -> Bool {
+        return self.flags.contains_key(name) || self.values.contains_key(name);
+    }
+
+    // The option's value (the default from `Cli::option` when it was not given), or `fallback` for a name that was never declared.
+    fn get(&self, name: String, fallback: String) -> String {
+        return self.values.get_or(name, fallback);
+    }
+
+    // The option's value as a whole number, or `fallback` when it is missing or not one.
+    fn get_int(&self, name: String, fallback: Int) -> Int {
+        if !self.values.contains_key(name) { return fallback; }
+        match str_parse_int(self.values.get_or(name, "")) {
+            Some { value: n } => { return n; }
+            None => { return fallback; }
+        }
+    }
+
+    // The option's value as a decimal number.
+    fn get_float(&self, name: String, fallback: Float) -> Float {
+        if !self.values.contains_key(name) { return fallback; }
+        match str_parse_double(self.values.get_or(name, "")) {
+            Some { value: x } => { return x as Float; }
+            None => { return fallback; }
+        }
+    }
+
+    // The plain arguments (not options), in order.
+    fn positional_count(&self) -> Int {
+        return self.plain.length();
+    }
+
+    // Plain argument `i`, or "" when there are fewer.
+    fn positional(&self, i: Int) -> String {
+        if i < 0 || i >= self.plain.length() { return ""; }
+        return self.plain.get(i);
+    }
+
+    fn positionals(&self) -> Vec<String> {
+        var out = Vec<String> { data: [], len: 0 };
+        var i = 0;
+        while i < self.plain.length() {
+            out.push(self.plain.get(i));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Was `--help` / `-h` given?
+    fn help(&self) -> Bool {
+        return self.wants_help;
+    }
+}
+
+pub struct Cli {
+    name: String,
+    about: String,
+    opt_name: Vec<String>,
+    opt_short: Vec<String>,
+    opt_value: Vec<Int>,       // 1 when it takes a value
+    opt_default: Vec<String>,
+    opt_help: Vec<String>,
+    arg_name: Vec<String>,
+    arg_help: Vec<String>,
+}
+
+impl Cli {
+    static fn new(name: String, about: String) -> Cli {
+        return Cli { name: name, about: about, opt_name: Vec<String> { data: [], len: 0 }, opt_short: Vec<String> { data: [], len: 0 }, opt_value: Vec<Int> { data: [], len: 0 },
+            opt_default: Vec<String> { data: [], len: 0 }, opt_help: Vec<String> { data: [], len: 0 }, arg_name: Vec<String> { data: [], len: 0 }, arg_help: Vec<String> { data: [], len: 0 } };
+    }
+
+    // An on/off switch: `--name`, and `-s` when `short` is a one-letter string ("" for none).
+    fn flag(&mut self, name: String, short: String, help: String) {
+        self.opt_name.push(name);
+        self.opt_short.push(short);
+        self.opt_value.push(0);
+        self.opt_default.push("");
+        self.opt_help.push(help);
+    }
+
+    // An option with a value, which is `default_value` when it is not given.
+    fn option(&mut self, name: String, short: String, default_value: String, help: String) {
+        self.opt_name.push(name);
+        self.opt_short.push(short);
+        self.opt_value.push(1);
+        self.opt_default.push(default_value);
+        self.opt_help.push(help);
+    }
+
+    // Names a plain argument in the help text (`parsed.positional(i)` reads them in the order named).
+    fn positional(&mut self, name: String, help: String) {
+        self.arg_name.push(name);
+        self.arg_help.push(help);
+    }
+
+    fn find_long(&self, name: String) -> Int {
+        var i = 0;
+        while i < self.opt_name.length() {
+            if self.opt_name.get(i) == name { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    fn find_short(&self, letter: String) -> Int {
+        var i = 0;
+        while i < self.opt_name.length() {
+            if self.opt_short.get(i) != "" && self.opt_short.get(i) == letter { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // The usage text for `--help`.
+    fn help_text(&self) -> String {
+        var out = "{self.name} -- {self.about}\n\nUsage: {self.name}";
+        if self.opt_name.length() > 0 { out = out + " [options]"; }
+        var a = 0;
+        while a < self.arg_name.length() {
+            out = out + " <" + self.arg_name.get(a) + ">";
+            a = a + 1;
+        }
+        out = out + "\n";
+        if self.opt_name.length() > 0 {
+            out = out + "\nOptions:\n";
+            var i = 0;
+            while i < self.opt_name.length() {
+                var line = "  ";
+                if self.opt_short.get(i) != "" { line = line + "-" + self.opt_short.get(i) + ", "; } else { line = line + "    "; }
+                line = line + "--" + self.opt_name.get(i);
+                if self.opt_value.get(i) == 1 { line = line + " <value>"; }
+                line = str_pad_right(line, 28, " ") + self.opt_help.get(i);
+                if self.opt_value.get(i) == 1 && self.opt_default.get(i) != "" { line = line + " (default " + self.opt_default.get(i) + ")"; }
+                out = out + line + "\n";
+                i = i + 1;
+            }
+            out = out + str_pad_right("  -h, --help", 28, " ") + "show this help\n";
+        }
+        if self.arg_name.length() > 0 {
+            out = out + "\nArguments:\n";
+            var j = 0;
+            while j < self.arg_name.length() {
+                out = out + str_pad_right("  " + self.arg_name.get(j), 28, " ") + self.arg_help.get(j) + "\n";
+                j = j + 1;
+            }
+        }
+        return out;
+    }
+
+    // Reads the command line (`main`'s `args`). An error says what was wrong ("unknown option --x", "--times needs a value").
+    fn parse(&self, args: [String]) -> Result<Parsed, String> {
+        var values = hash_map_empty("");
+        var flags = hash_map_empty(0);
+        var plain = Vec<String> { data: [], len: 0 };
+        var wants_help = false;
+        var i = 0;
+        while i < self.opt_name.length() {
+            if self.opt_value.get(i) == 1 { values.register(self.opt_name.get(i), self.opt_default.get(i)); }
+            i = i + 1;
+        }
+        var only_plain = false;
+        var k = 0;
+        while k < args.length {
+            let a = args[k];
+            k = k + 1;
+            if only_plain || a == "-" || !str_starts_with(a, "-") {
+                plain.push(a);
+            } else if a == "--" {
+                only_plain = true;
+            } else if a == "--help" || a == "-h" {
+                wants_help = true;
+            } else if str_starts_with(a, "--") {
+                var name = a.substring(2, a.length());
+                var inline = "";
+                var has_inline = false;
+                let eq = name.indexOf("=");
+                if eq >= 0 {
+                    inline = name.substring(eq + 1, name.length());
+                    name = name.substring(0, eq);
+                    has_inline = true;
+                }
+                let at = self.find_long(name);
+                if at < 0 { return Result<Parsed, String>::Err { error: "unknown option --" + name }; }
+                if self.opt_value.get(at) == 1 {
+                    if has_inline {
+                        values.register(name, inline);
+                    } else if k < args.length {
+                        values.register(name, args[k]);
+                        k = k + 1;
+                    } else {
+                        return Result<Parsed, String>::Err { error: "--" + name + " needs a value" };
+                    }
+                } else {
+                    if has_inline { return Result<Parsed, String>::Err { error: "--" + name + " does not take a value" }; }
+                    flags.register(name, 1);
+                }
+            } else {
+                // one or more one-letter options: `-sv`, or `-n 5`
+                var c = 1;
+                while c < a.length() {
+                    let letter = a.substring(c, c + 1);
+                    let at = self.find_short(letter);
+                    if at < 0 { return Result<Parsed, String>::Err { error: "unknown option -" + letter }; }
+                    if self.opt_value.get(at) == 1 {
+                        let rest = a.substring(c + 1, a.length());
+                        if rest != "" {
+                            values.register(self.opt_name.get(at), rest);
+                        } else if k < args.length {
+                            values.register(self.opt_name.get(at), args[k]);
+                            k = k + 1;
+                        } else {
+                            return Result<Parsed, String>::Err { error: "-" + letter + " needs a value" };
+                        }
+                        c = a.length();
+                    } else {
+                        flags.register(self.opt_name.get(at), 1);
+                        c = c + 1;
+                    }
+                }
+            }
+        }
+        return Result<Parsed, String>::Ok { value: Parsed { values: values, flags: flags, plain: plain, wants_help: wants_help } };
+    }
+}

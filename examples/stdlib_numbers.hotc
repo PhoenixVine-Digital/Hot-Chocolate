@@ -1,0 +1,67 @@
+// `use bigint;` and `use fraction;` checked with `use testing;`. A good run prints one line: "numbers: N passed, 0 failed".
+use bigint;
+use fraction;
+use testing;
+use result;
+
+fn main() {
+    var t = Tests::new("numbers");
+
+    t.section("bigint");
+    t.eq_str("30 factorial", bigint_factorial(30).text(), "265252859812191058636308480000000");
+    t.eq_int("1000 factorial has 2568 digits", bigint_factorial(1000).digit_count(), 2568);
+    let a = bigint_parse("123456789012345678901234567890").expect("parses");
+    t.eq_str("add", a.add(&bigint_from_int(10)).text(), "123456789012345678901234567900");
+    t.eq_str("sub below zero", bigint_from_int(5).sub(&bigint_from_int(8)).text(), "-3");
+    t.eq_str("mul", a.mul(&a).text(), "15241578753238836750495351562536198787501905199875019052100");
+    t.eq_str("div", a.div(&bigint_from_int(10)).text(), "12345678901234567890123456789");
+    t.eq_str("rem keeps the left sign", bigint_from_int(-7).rem(&bigint_from_int(3)).text(), "-1");
+    t.eq_str("modulo is never negative", bigint_from_int(-7).modulo(&bigint_from_int(3)).text(), "2");
+    t.eq_str("divide by zero is 0", a.div(&bigint_zero()).text(), "0");
+    t.eq_str("pow", bigint_from_int(2).pow(100).text(), "1267650600228229401496703205376");
+    t.eq_str("mod_pow", bigint_from_int(4).mod_pow(&bigint_from_int(13), &bigint_from_int(497)).text(), "445");
+    t.eq_str("gcd", bigint_from_int(48).gcd(&bigint_from_int(180)).text(), "12");
+    t.eq_str("sqrt rounds down", bigint_from_int(99).sqrt().text(), "9");
+    t.check("sign and zero", bigint_from_int(-4).sign() == -1 && bigint_zero().is_zero() && !a.is_zero());
+    t.check("compare", bigint_from_int(3).lt(&a) && a.cmp(&a) == 0 && a.eq(&a) && !a.le(&bigint_from_int(3)));
+    t.check("primes", bigint_from_int(97).is_prime() && !bigint_from_int(91).is_prime() && bigint_parse("170141183460469231731687303715884105727").expect("m127").is_prime());
+    t.check("fits a Long", bigint_from_long(123456789012L).fits_long() && !a.fits_long());
+    t.eq_long("to_long", bigint_from_long(123456789012L).to_long(), 123456789012L);
+    t.eq_str("neg and abs", bigint_from_int(9).neg().abs().text(), "9");
+    t.eq_int("bit length", bigint_from_int(255).bit_length(), 8);
+    match bigint_parse("12x4") {
+        Ok { value: v } => { t.fail("bad digits", "should be an error"); }
+        Err { error: why } => { t.eq_str("bad digits", why, "not a whole number: 12x4"); }
+    }
+    t.eq_str("a plus sign and spaces are fine", bigint_parse(" +42 ").expect("42").text(), "42");
+
+    t.section("fraction");
+    t.eq_str("lowest terms", fraction(6, 8).text(), "3/4");
+    t.eq_str("the bottom is never negative", fraction(1, -2).text(), "-1/2");
+    t.eq_str("whole", fraction(10, 5).text(), "2");
+    t.eq_str("add", fraction(1, 2).add(&fraction(1, 3)).text(), "5/6");
+    t.eq_str("sub", fraction(1, 2).sub(&fraction(1, 3)).text(), "1/6");
+    t.eq_str("mul", fraction(2, 3).mul(&fraction(3, 4)).text(), "1/2");
+    t.eq_str("div", fraction(1, 2).div(&fraction(1, 4)).text(), "2");
+    t.eq_str("zero bottom", fraction(1, 0).text(), "0");
+    t.eq_str("divide by zero", fraction(1, 2).div(&fraction(0, 5)).text(), "0");
+    t.eq_str("inverse", fraction(3, 4).inverse().text(), "4/3");
+    t.eq_str("neg and abs", fraction(-3, 4).neg().text() + " " + fraction(-3, 4).abs().text(), "3/4 3/4");
+    t.check("compare", fraction(1, 3).lt(&fraction(1, 2)) && fraction(1, 2).cmp(&fraction(2, 4)) == 0 && fraction(2, 4).eq(&fraction(1, 2)) && fraction(1, 2).le(&fraction(1, 2)));
+    t.check("is_whole", fraction(4, 2).is_whole() && !fraction(1, 2).is_whole());
+    t.eq_long("floor", fraction(7, 2).floor(), 3L);
+    t.eq_long("floor of a negative", fraction(-7, 2).floor(), -4L);
+    t.near("to_float", fraction(1, 4).to_float(), 0.25f, 0.0001f);
+    t.eq_str("whole number", fraction_whole(7).text(), "7");
+    t.eq_str("parse", fraction_parse(" 6/8 ").expect("parses").text(), "3/4");
+    t.eq_str("parse a whole number", fraction_parse("5").expect("parses").text(), "5");
+    match fraction_parse("a/b") {
+        Ok { value: v } => { t.fail("not a fraction", "should be an error"); }
+        Err { error: why } => { t.eq_str("not a fraction", why, "not a fraction: a/b"); }
+    }
+    match fraction_parse("1/0") {
+        Ok { value: v } => { t.fail("zero bottom parse", "should be an error"); }
+        Err { error: why } => { t.check("zero bottom parse", why.contains("cannot be 0")); }
+    }
+    t.finish_and_exit();
+}

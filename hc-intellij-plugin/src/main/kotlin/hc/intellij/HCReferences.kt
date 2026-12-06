@@ -151,9 +151,43 @@ private fun findStdlibDir(file: PsiFile): PsiDirectory? {
 // reachable through the plain same-directory heuristic below. Same disclosed heuristic as
 // `HCAnnotator.collectTopLevelValueNames`'s own header for the same-directory half (real multi-
 // file `hc run <dir>` programs share one flat namespace across every file in a directory).
-internal fun filesInScope(file: PsiFile): List<PsiFile> {
+// The files compiled together with [file] from its own tree: the same-directory siblings, or, for a file that declares `module a.b.c;` inside
+// directories named like the tail of that path (`selfhost/parser/Parser.hotc` with `module hc.selfhost.parser;`), every `.hotc`/`.hc` file under the
+// highest directory that still matches (`selfhost/`). The compiler treats a whole directory tree as one program, so a file such as the parser, whose
+// types live in `selfhost/ast`, is only understood next to the rest of its tree.
+private val MODULE_DECL = Regex("""^\s*module\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;""", RegexOption.MULTILINE)
+
+internal fun siblingFiles(file: PsiFile): List<PsiFile> {
     val sameDir = file.containingDirectory?.files?.filter { it !== file && it.language == HCLanguage } ?: emptyList()
-    val stdlib = findStdlibDir(file)?.files?.filter { it !== file && it.language == HCLanguage } ?: emptyList()
+    val parts = MODULE_DECL.find(file.text)?.groupValues?.get(1)?.split('.') ?: return sameDir
+    var dir = file.containingDirectory?.virtualFile ?: return sameDir
+    var root = dir
+    var i = parts.size - 1
+    while (i >= 0 && dir.name == parts[i]) {
+        root = dir
+        dir = dir.parent ?: break
+        i--
+    }
+    if (root == file.containingDirectory?.virtualFile) return sameDir
+    val out = ArrayList<PsiFile>()
+    com.intellij.openapi.vfs.VfsUtilCore.iterateChildrenRecursively(root, { it.isDirectory || it.extension == "hotc" || it.extension == "hc" }) { vf ->
+        if (!vf.isDirectory) {
+            val psi = file.manager.findFile(vf)
+            if (psi != null && psi !== file && psi.language == HCLanguage) out.add(psi)
+        }
+        true
+    }
+    return out
+}
+
+internal fun filesInScope(file: PsiFile): List<PsiFile> = filesInScope(file, true)
+
+// `withBundledStdlib = false` for searches for usages: they look where the person's own code is, not in the plugin's stdlib copy (the HC side calls the one-argument form by reflection)
+internal fun filesInScope(file: PsiFile, withBundledStdlib: Boolean): List<PsiFile> {
+    val sameDir = siblingFiles(file)
+    val stdlibDir = findStdlibDir(file)
+    // a project outside this checkout has no `stdlib/` beside it: read the copy the plugin carries instead, so `use vec;` names still complete and resolve
+    val stdlib = if (stdlibDir != null) stdlibDir.files.filter { it !== file && it.language == HCLanguage } else if (withBundledStdlib) bundledStdlibFiles(file.project) else emptyList()
     val extra = gradleSourceDirFiles(file).filter { it !== file && sameDir.none { s -> s === it } && stdlib.none { s -> s === it } }
     return listOf(file) + sameDir + stdlib + extra
 }
@@ -162,7 +196,7 @@ internal fun filesInScope(file: PsiFile): List<PsiFile> {
 // (never the stdlib -- the compiler adds that itself for each `use`). What the compiler front end needs as its
 // input set; see `HcFrontEndHost`.
 internal fun projectFilesInScope(file: PsiFile): List<PsiFile> {
-    val sameDir = file.containingDirectory?.files?.filter { it !== file && it.language == HCLanguage } ?: emptyList()
+    val sameDir = siblingFiles(file)
     val extra = gradleSourceDirFiles(file).filter { it !== file && sameDir.none { s -> s === it } }
     return sameDir + extra
 }
@@ -238,3 +272,18 @@ internal fun findEnclosingImplTargetStruct(element: PsiElement): String? {
     }
     return null
 }
+
+// The stdlib sources the plugin jar carries (`/stdlib/<topic>.hotc`, listed in `/stdlib/index.txt`), as read-only syntax trees. They are not real files, so go-to-declaration
+// lands in them only as far as a light file allows; completion and name resolution see their names.
+private val BUNDLED_STDLIB = com.intellij.openapi.util.Key.create<com.intellij.psi.util.CachedValue<List<PsiFile>>>("hc.bundled.stdlib")
+
+internal fun bundledStdlibFiles(project: com.intellij.openapi.project.Project): List<PsiFile> =
+    com.intellij.psi.util.CachedValuesManager.getManager(project).getCachedValue(project, BUNDLED_STDLIB, {
+        val loader = HCLanguage::class.java.classLoader
+        val names = loader.getResourceAsStream("stdlib/index.txt")?.bufferedReader()?.readText()?.lines()?.filter { it.isNotBlank() } ?: emptyList()
+        val files = names.mapNotNull { n ->
+            val text = loader.getResourceAsStream("stdlib/$n")?.bufferedReader()?.readText() ?: return@mapNotNull null
+            com.intellij.psi.PsiFileFactory.getInstance(project).createFileFromText(n, HCFileType, text)
+        }
+        com.intellij.psi.util.CachedValueProvider.Result.create(files, com.intellij.openapi.util.ModificationTracker.NEVER_CHANGED)
+    }, false)

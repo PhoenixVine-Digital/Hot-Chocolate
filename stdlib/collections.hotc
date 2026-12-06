@@ -1120,3 +1120,76 @@ impl IntHashSet {
         self.map.clear();
     }
 }
+
+// ---- set and map comprehensions (`{x for x in xs}`, `{k: v for ...}`): the helpers the compiler calls on the comprehension's result vector.
+
+pub fn hash_set_from_vec(items: Vec<String>) -> HashSet {
+    var s = hash_set_empty();
+    var i = 0;
+    while i < items.length() {
+        s.add(items.get(i));
+        i = i + 1;
+    }
+    return s;
+}
+
+pub fn int_hash_set_from_vec(items: Vec<Int>) -> IntHashSet {
+    var s = int_hash_set_empty();
+    var i = 0;
+    while i < items.length() {
+        s.add(items.get(i));
+        i = i + 1;
+    }
+    return s;
+}
+
+// An empty bucket whose type is read off the pair list (so an EMPTY list still has a known value type).
+pub fn no_bucket_str<V>(pairs: &Vec<Tuple2<String, V>>) -> Option<Vec<Entry<V>>> { return None; }
+pub fn no_bucket_int<V>(pairs: &Vec<Tuple2<Int, V>>) -> Option<Vec<Entry2<Int, V>>> { return None; }
+pub fn no_bucket_any<K, V>(pairs: &Vec<Tuple2<K, V>>) -> Option<Vec<Entry2<K, V>>> { return None; }
+
+// A later pair with the same key replaces an earlier one, as `register` does.
+pub fn hash_map_from_pairs<V>(pairs: Vec<Tuple2<String, V>>) -> HashMap<V> {
+    var m = HashMap<V> { buckets: vec_of(no_bucket_str(&pairs)), bucket_count: 1, size: 0 };
+    while m.buckets.length() < 16 {
+        m.buckets.push(m.make_empty_bucket());
+    }
+    m.bucket_count = 16;
+    var i = 0;
+    while i < pairs.length() {
+        let p = pairs.get(i);
+        m.register(p.item0, p.item1);
+        i = i + 1;
+    }
+    return m;
+}
+
+pub fn int_hash_map_from_pairs<V>(pairs: Vec<Tuple2<Int, V>>) -> IntHashMap<V> {
+    var m = IntHashMap<V> { buckets: vec_of(no_bucket_int(&pairs)), bucket_count: 1, size: 0 };
+    while m.buckets.length() < 16 {
+        m.buckets.push(m.make_empty_bucket());
+    }
+    m.bucket_count = 16;
+    var i = 0;
+    while i < pairs.length() {
+        let p = pairs.get(i);
+        m.register(p.item0, p.item1);
+        i = i + 1;
+    }
+    return m;
+}
+
+pub fn hash_map2_from_pairs<K: Hashable + Eq, V>(pairs: Vec<Tuple2<K, V>>) -> HashMap2<K, V> {
+    var m = HashMap2<K, V> { buckets: vec_of(no_bucket_any(&pairs)), bucket_count: 1, size: 0 };
+    while m.buckets.length() < 16 {
+        m.buckets.push(m.make_empty_bucket());
+    }
+    m.bucket_count = 16;
+    var i = 0;
+    while i < pairs.length() {
+        let p = pairs.get(i);
+        m.register(p.item0, p.item1);
+        i = i + 1;
+    }
+    return m;
+}

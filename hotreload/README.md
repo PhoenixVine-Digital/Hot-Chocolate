@@ -17,6 +17,8 @@ interface { ... }` marker (see `hotc-mc`'s own `render.hc`/`VertexConsumer`)
 for `java.lang.instrument.Instrumentation` — a real JVM interface, not a
 class.
 
+**Changed class shapes:** this agent cannot do those (the JVM rejects them). For state that must survive a changed struct, use the `hotstate` stdlib module (`stdlib/README.md`): it loads each rebuild in a new class loader and copies the live objects across by field name.
+
 ## Real, disclosed scope (verified, not just claimed)
 
 - **Works**: a body-only edit (tweak a calculation, change a string, add a

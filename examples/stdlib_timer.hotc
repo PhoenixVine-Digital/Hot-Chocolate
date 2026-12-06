@@ -1,0 +1,79 @@
+// `use timer;` -- one-shot and repeating timers, and cooldowns. Every line should print true.
+use timer;
+use vec;
+
+fn near(a: Float, b: Float) -> Bool {
+    var d = a - b;
+    if d < 0.0f { d = 0.0f - d; }
+    return d < 0.001f;
+}
+
+fn main() {
+    var t = Timers::new();
+    let door = t.after(2.0f);
+    let spawn = t.every(0.5f);
+    print(t.count() == 2 && !t.fired(door) && !t.fired(spawn));                 // true
+    t.step(0.4f);
+    print(!t.fired(spawn) && near(t.remaining(spawn), 0.1f) && near(t.progress(spawn), 0.8f));   // true
+    t.step(0.2f);
+    print(t.fired(spawn) && t.times(spawn) == 1 && near(t.remaining(spawn), 0.4f));   // true: fired at 0.5, 0.1 into the next wait
+    t.step(0.1f);
+    print(!t.fired(spawn));                                                       // true: fired() is for the last step only
+
+    // the one-shot fires once, at 2 s, then is gone
+    var fired_door = 0;
+    var steps = 0;
+    var tt = 0.7f;
+    while steps < 40 {
+        t.step(0.1f);
+        if t.fired(door) { fired_door = fired_door + 1; }
+        steps = steps + 1;
+    }
+    print(fired_door == 1 && !t.exists(door) && t.count() == 1);                  // true
+
+    // a long frame: a repeating timer fires as many times as fit
+    var r = Timers::new();
+    let tick = r.every(0.25f);
+    r.step(1.1f);
+    print(r.times(tick) == 4 && near(r.remaining(tick), 0.15f));                  // true: 4 times in 1.1 s, 0.1 s into the fifth wait (0.25 - 0.1)
+
+    // cancel frees a timer; its number can be handed out again
+    var c = Timers::new();
+    let a = c.after(1.0f);
+    let b = c.after(5.0f);
+    c.cancel(a);
+    print(!c.exists(a) && c.exists(b) && c.count() == 1);                         // true
+    c.step(1.5f);
+    print(!c.fired(a) && !c.fired(b));                                            // true: the cancelled one never fires
+    let again = c.after(1.0f);
+    print(again == a && c.exists(again));                                         // true: the free number is reused
+
+    // restart goes back to the start of the wait
+    var s = Timers::new();
+    let w = s.after(2.0f);
+    s.step(1.5f);
+    s.restart(w);
+    s.step(1.5f);
+    print(!s.fired(w) && near(s.remaining(w), 0.5f));                             // true
+
+    // progress of a one-shot
+    var p = Timers::new();
+    let id = p.after(4.0f);
+    p.step(1.0f);
+    print(near(p.progress(id), 0.25f));                                           // true
+    p.step(3.0f);
+    print(p.fired(id) && near(p.progress(id), 1.0f));                             // true
+
+    // an id that never existed is quiet
+    print(!t.fired(99) && t.times(-1) == 0 && near(t.remaining(99), 0.0f));       // true
+
+    // cooldown
+    var gun = Cooldown::new(0.4f);
+    print(gun.ready() && gun.trigger() && !gun.ready() && !gun.trigger());        // true: used, then cooling down
+    gun.step(0.3f);
+    print(!gun.trigger() && near(gun.remaining(), 0.1f) && near(gun.charge(), 0.75f));   // true
+    gun.step(0.2f);
+    print(gun.ready() && near(gun.remaining(), 0.0f) && gun.trigger());           // true
+    gun.reset();
+    print(gun.ready() && near(gun.charge(), 1.0f));                               // true
+}

@@ -18,6 +18,7 @@
         <lang.syntaxHighlighterFactory language="HotChocolate" implementationClass="hc.intellij.HCSyntaxHighlighterFactory"/>
         <lang.braceMatcher language="HotChocolate" implementationClass="hc.intellij.HCBraceMatcher"/>
         <lang.commenter language="HotChocolate" implementationClass="hc.intellij.HCCommenter"/>
+        <langCodeStyleSettingsProvider implementation="hc.intellij.HCCodeStyleSettingsProvider"/>
         <lang.formatter language="HotChocolate" implementationClass="hc.intellij.HCFormattingModelBuilder"/>
         <lang.foldingBuilder language="HotChocolate" implementationClass="hc.intellij.HCFoldingBuilder"/>
         <liveTemplateContext implementation="hc.intellij.HCTemplateContextType"/>
@@ -26,6 +27,11 @@
         <lang.surroundDescriptor language="HotChocolate" implementationClass="hc.intellij.HCSurroundDescriptor"/>
         <quoteHandler fileType="HotChocolate" className="hc.intellij.HCQuoteHandler"/>
         <enterHandlerDelegate implementation="hc.intellij.HCEnterHandlerDelegate"/>
+        <toolWindow id="HC Schedule" anchor="bottom" canCloseContents="false" factoryClass="hc.intellij.HCScheduleToolWindowFactory"/>
+        <callHierarchyProvider language="HotChocolate" implementationClass="hc.intellij.HCCallHierarchyProvider"/>
+        <typeHierarchyProvider language="HotChocolate" implementationClass="hc.intellij.HCTypeHierarchyProvider"/>
+        <runLineMarkerContributor language="HotChocolate" implementationClass="hc.intellij.HCRunLineMarker"/>
+        <localInspection language="HotChocolate" shortName="HCMissingDoc" displayName="Public function or struct without a documentation comment" groupName="HotChocolate" enabledByDefault="false" level="WEAK WARNING" implementationClass="hc.intellij.HCMissingDocInspection"/>
         <intentionAction>
             <className>hc.intellij.HCExplainTypeIntention</className>
             <category>HotChocolate</category>
@@ -39,7 +45,8 @@
         <refactoring.inlineHandler language="HotChocolate" implementationClass="hc.intellij.HCInlineHandler"/>
         <refactoring.moveHandler implementation="hc.intellij.HCMoveDeclarationHandler"/>
         <!-- Diagnostics come from the compiler itself (HC-compiled front end, see build.gradle.kts / src/main/hotc). The old hand-written Kotlin annotator was removed. -->
-        <annotator language="HotChocolate" implementationClass="hc.intellij.front.HcCompilerAnnotator"/>
+        <annotator language="HotChocolate" implementationClass="hc.intellij.HCSideAnnotator"/>
+        <externalAnnotator language="HotChocolate" implementationClass="hc.intellij.HcExternalAnnotator"/>
         <problemFileHighlightFilter implementation="hc.intellij.HCProblemFileFilter"/>
         <!-- Syntax errors too come from the compiler, not from this plugin's own lagging PSI parser. -->
         <highlightErrorFilter implementation="hc.intellij.HCHighlightErrorFilter"/>
@@ -70,6 +77,14 @@
         <action id="HotChocolate.NewProject" class="hc.intellij.HCNewProjectAction" text="New HotChocolate Project..."
                 description="Scaffold a new HotChocolate Gradle project">
             <add-to-group group-id="FileMenu" anchor="first"/>
+        </action>
+        <action id="HotChocolate.ShowSchedule" class="hc.intellij.HCShowScheduleAction" text="Show ECS Schedule"
+                description="Show which ECS systems run in which order, and which run in parallel">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="HotChocolate.CycleSideView" class="hc.intellij.HCCycleSideViewAction" text="Cycle HotChocolate Side View"
+                description="Grey out the code the server or client build leaves out">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
     </actions>
 </idea-plugin>

@@ -16,6 +16,22 @@
 // stacking-stable rigid-body engine: bodies are boxes that never rotate, contacts are resolved one at a time, and a body only knows another one's box.
 //
 // Mass 0 (or less) makes a body immovable: `integrate` leaves it alone and a contact moves only the other body.
+//
+// More (see examples/stdlib_physics_more.hotc):
+//   * Shapes: `Body::new` is a box; `Body::sphere(x, y, z, radius, mass)` and `Body::capsule(x, y, z, radius, half_len, mass)` (a pill standing upright:
+//     `half_len` is half the straight part, so it is 2 * (half_len + radius) tall) are round. Every `collide_*` works with any mix of shapes; a round body's
+//     `hx, hy, hz` are its bounding box. Round bodies never rotate either.
+//   * Layers: `body.set_layers(layer, mask)` -- `layer` is the bit this body is on (1, 2, 4, 8 ...), `mask` the layers it collides with (-1 = all).
+//     `collide_body` skips a pair unless each is in the other's mask; `can_hit(layer)` lets you check a static box's layer yourself.
+//   * Triggers: a `TriggerZone` is a volume that pushes nothing and only reports who is inside, and who just came in or went out.
+//   * Fast things: `integrate_swept(gravity, dt, &solids, bounce)` moves along the whole path and stops at the first solid, so a bullet cannot skip through a thin wall.
+//   * Sleeping: call `body.rest(dt)` at the end of each step; a body that has hardly moved for half a second falls asleep (`is_asleep()`): `integrate` and the
+//     `collide_*` calls then leave it alone, so a pile of crates stops costing time and stops trembling. It wakes when something hits it, when you give it a
+//     velocity, or with `wake()`. A body asleep does not notice that the floor under it was taken away, so call `wake()` when you remove something.
+//   * Ground: `collide_heightfield(&field, bounce, friction)` stands a body on a `Heightfield` (see `collision`); `terrain`'s `world.collide_body(&mut body, ...)`
+//     does the same on the floating islands.
+//   * Springs and joints: `Spring` (soft) and `DistanceJoint` (rigid rod, or a rope that only pulls when taut) between two bodies or a body and a fixed point.
+//     There is no hinge (that needs rotation).
 
 pub struct Body {
     x: Float,
@@ -29,6 +45,42 @@ pub struct Body {
     hz: Float,
     inv_mass: Float,
     grounded: Bool,
+    // round bodies: a sphere (half 0) or an upright capsule; `radius` and the half length of the straight part
+    round: Bool,
+    radius: Float,
+    half: Float,
+    layer: Int,
+    mask: Int,
+    // sleeping: see `rest`
+    asleep: Bool,
+    rest_time: Float,
+}
+
+// The y for the middle of a round body's ball when it meets something whose height reaches from `lo` to `hi`: inside the overlap if there is one,
+// otherwise the end of its straight part that is nearest.
+fn phys_pick_y(y: Float, half: Float, lo: Float, hi: Float) -> Float {
+    let seg_lo = y - half;
+    let seg_hi = y + half;
+    var a = lo;
+    if seg_lo > a { a = seg_lo; }
+    var b = hi;
+    if seg_hi < b { b = seg_hi; }
+    if a <= b { return (a + b) * 0.5f; }
+    if seg_hi < lo { return seg_hi; }
+    return seg_lo;
+}
+
+// True when two bodies' layers and masks let them collide: each has to be in the other's mask.
+pub fn layers_interact(a_layer: Int, a_mask: Int, b_layer: Int, b_mask: Int) -> Bool {
+    return (a_layer & b_mask) != 0 && (b_layer & a_mask) != 0;
+}
+
+fn phys_len(x: Float, y: Float, z: Float) -> Float {
+    return __PhysMath::sqrt((x * x + y * y + z * z) as Double) as Float;
+}
+
+extern class __PhysMath = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
 }
 
 impl Body {
@@ -36,7 +88,77 @@ impl Body {
     static fn new(x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float, mass: Float) -> Body {
         var inv = 0.0f;
         if mass > 0.0f { inv = 1.0f / mass; }
-        return Body { x: x, y: y, z: z, vx: 0.0f, vy: 0.0f, vz: 0.0f, hx: hx, hy: hy, hz: hz, inv_mass: inv, grounded: false };
+        return Body { x: x, y: y, z: z, vx: 0.0f, vy: 0.0f, vz: 0.0f, hx: hx, hy: hy, hz: hz, inv_mass: inv, grounded: false, round: false, radius: 0.0f, half: 0.0f, layer: 1, mask: -1, asleep: false, rest_time: 0.0f };
+    }
+
+    // A ball centred on (x, y, z).
+    static fn sphere(x: Float, y: Float, z: Float, radius: Float, mass: Float) -> Body {
+        var b = Body::new(x, y, z, radius, radius, radius, mass);
+        b.round = true;
+        b.radius = radius;
+        return b;
+    }
+
+    // An upright pill: a straight part reaching `half_len` above and below the centre, with a rounded cap of `radius` at each end. Good for characters.
+    static fn capsule(x: Float, y: Float, z: Float, radius: Float, half_len: Float, mass: Float) -> Body {
+        var b = Body::new(x, y, z, radius, half_len + radius, radius, mass);
+        b.round = true;
+        b.radius = radius;
+        b.half = half_len;
+        return b;
+    }
+
+    // `layer` is the one layer this body is on (a single bit: 1, 2, 4, 8 ...), `mask` the layers it collides with (-1 for all of them, 0 for none).
+    fn set_layers(&mut self, layer: Int, mask: Int) {
+        self.layer = layer;
+        self.mask = mask;
+    }
+
+    // Does this body collide with things on `layer`? (For a static box whose layer you keep yourself.)
+    fn can_hit(&self, layer: Int) -> Bool {
+        return (self.mask & layer) != 0;
+    }
+
+    fn collides_with(&self, other: &Body) -> Bool {
+        return layers_interact(self.layer, self.mask, other.layer, other.mask);
+    }
+
+    // The ball of a round body for a thing reaching from height `lo` to `hi`.
+    fn ball_for(&self, lo: Float, hi: Float) -> Sphere {
+        return Sphere { x: self.x, y: phys_pick_y(self.y, self.half, lo, hi), z: self.z, r: self.radius };
+    }
+
+    // How this body must move to leave a box: the normal points out of the box, and `depth` is how far.
+    fn contact_box(&self, other: &Aabb) -> Contact {
+        if !self.round {
+            let mine = self.aabb();
+            return aabb_contact(&mine, other);
+        }
+        let ball = self.ball_for(other.min_y, other.max_y);
+        return sphere_aabb_contact(&ball, other);
+    }
+
+    // The same against another body (the normal points out of `o`).
+    fn contact_body(&self, o: &Body) -> Contact {
+        if !self.round && !o.round {
+            let a = self.aabb();
+            let b = o.aabb();
+            return aabb_contact(&a, &b);
+        }
+        if self.round && !o.round {
+            let ob = o.aabb();
+            let ball = self.ball_for(ob.min_y, ob.max_y);
+            return sphere_aabb_contact(&ball, &ob);
+        }
+        if !self.round && o.round {
+            let mine = self.aabb();
+            let ball = o.ball_for(mine.min_y, mine.max_y);
+            let c = sphere_aabb_contact(&ball, &mine);
+            return Contact { hit: c.hit, nx: 0.0f - c.nx, ny: 0.0f - c.ny, nz: 0.0f - c.nz, depth: c.depth };
+        }
+        let sa = self.ball_for(o.y - o.half, o.y + o.half);
+        let sb = o.ball_for(self.y - self.half, self.y + self.half);
+        return sphere_contact(&sa, &sb);
     }
 
     fn aabb(&self) -> Aabb {
@@ -46,6 +168,11 @@ impl Body {
     // One step of `dt` seconds: gravity (`gravity_y`, negative for down) changes the velocity, then the velocity moves the body. `grounded` is
     // cleared here and set again by the contacts of this step that push the body up.
     fn integrate(&mut self, gravity_y: Float, dt: Float) {
+        if self.asleep {
+            // a sleeping body has no velocity; one that was given some (pushed by the program) wakes up
+            if self.vx * self.vx + self.vy * self.vy + self.vz * self.vz < 0.00000001f { return; }
+            self.wake();
+        }
         self.grounded = false;
         if self.inv_mass == 0.0f { return; }
         self.vy = self.vy + gravity_y * dt;
@@ -87,9 +214,8 @@ impl Body {
     // Resolves this body against a box that does not move. `bounce` (0 = dead stop, 1 = perfectly springy) and `friction` (0 = ice, 1 = grips fully)
     // describe the contact. Returns true when they touched.
     fn collide_static(&mut self, other: &Aabb, bounce: Float, friction: Float) -> Bool {
-        if self.inv_mass == 0.0f { return false; }
-        let mine = self.aabb();
-        let c = aabb_contact(&mine, other);
+        if self.inv_mass == 0.0f || self.asleep { return false; }
+        let c = self.contact_box(other);
         if !c.hit { return false; }
         self.respond(c.nx, c.ny, c.nz, c.depth, 1.0f, bounce, friction);
         return true;
@@ -98,9 +224,8 @@ impl Body {
     // Like `collide_static`, but the box belongs to something that also gives way: `share` is the part of the separation this body takes (0.5 when
     // the two are alike). The other body is not changed -- resolve it from its own side the same way.
     fn collide_box(&mut self, other: &Aabb, share: Float, bounce: Float, friction: Float) -> Bool {
-        if self.inv_mass == 0.0f { return false; }
-        let mine = self.aabb();
-        let c = aabb_contact(&mine, other);
+        if self.inv_mass == 0.0f || self.asleep { return false; }
+        let c = self.contact_box(other);
         if !c.hit { return false; }
         self.respond(c.nx, c.ny, c.nz, c.depth, share, bounce, friction);
         return true;
@@ -109,14 +234,24 @@ impl Body {
     // Resolves two bodies against each other with an impulse: they are pushed apart in proportion to how light each is, and the approach speed along
     // the contact is exchanged so the heavier one is changed less. `bounce` is how springy the collision is. Returns true when they touched.
     fn collide_body(&mut self, other: &mut Body, bounce: Float) -> Bool {
-        let total = self.inv_mass + other.inv_mass;
-        if total == 0.0f { return false; }
-        let mine = self.aabb();
-        let theirs = other.aabb();
-        let c = aabb_contact(&mine, &theirs);
+        if self.asleep && other.asleep { return false; }
+        if self.inv_mass + other.inv_mass == 0.0f { return false; }
+        if !self.collides_with(other) { return false; }
+        let c = self.contact_body(other);
         if !c.hit { return false; }
-        let mine_share = self.inv_mass / total;
-        let their_share = other.inv_mass / total;
+        // a sleeper that is struck by something moving wakes up; one that is only touched stays put (the other body takes the whole contact)
+        var ia = self.inv_mass;
+        var ib = other.inv_mass;
+        if self.asleep {
+            if other.vx * other.vx + other.vy * other.vy + other.vz * other.vz > 1.0f { self.wake(); } else { ia = 0.0f; }
+        }
+        if other.asleep {
+            if self.vx * self.vx + self.vy * self.vy + self.vz * self.vz > 1.0f { other.wake(); } else { ib = 0.0f; }
+        }
+        let total = ia + ib;
+        if total == 0.0f { return false; }
+        let mine_share = ia / total;
+        let their_share = ib / total;
         self.x = self.x + c.nx * c.depth * mine_share;
         self.y = self.y + c.ny * c.depth * mine_share;
         self.z = self.z + c.nz * c.depth * mine_share;
@@ -128,15 +263,412 @@ impl Body {
             var e = bounce;
             if 0.0f - rel < 1.0f { e = 0.0f; }
             let j = (0.0f - (1.0f + e)) * rel / total;
-            self.vx = self.vx + j * self.inv_mass * c.nx;
-            self.vy = self.vy + j * self.inv_mass * c.ny;
-            self.vz = self.vz + j * self.inv_mass * c.nz;
-            other.vx = other.vx - j * other.inv_mass * c.nx;
-            other.vy = other.vy - j * other.inv_mass * c.ny;
-            other.vz = other.vz - j * other.inv_mass * c.nz;
+            self.vx = self.vx + j * ia * c.nx;
+            self.vy = self.vy + j * ia * c.ny;
+            self.vz = self.vz + j * ia * c.nz;
+            other.vx = other.vx - j * ib * c.nx;
+            other.vy = other.vy - j * ib * c.ny;
+            other.vz = other.vz - j * ib * c.nz;
         }
         if c.ny > 0.5f { self.grounded = true; }
         if c.ny < 0.0f - 0.5f { other.grounded = true; }
         return true;
+    }
+
+    // ---- sleeping ----
+
+    // Call at the end of every step. A body that has been moving slower than 0.15 units a second for half a second goes to sleep.
+    fn rest(&mut self, dt: Float) {
+        if self.asleep || self.inv_mass == 0.0f { return; }
+        if self.vx * self.vx + self.vy * self.vy + self.vz * self.vz < 0.0225f {
+            self.rest_time = self.rest_time + dt;
+            if self.rest_time >= 0.5f { self.sleep(); }
+        } else {
+            self.rest_time = 0.0f;
+        }
+    }
+
+    fn sleep(&mut self) {
+        self.asleep = true;
+        self.vx = 0.0f;
+        self.vy = 0.0f;
+        self.vz = 0.0f;
+    }
+
+    fn wake(&mut self) {
+        self.asleep = false;
+        self.rest_time = 0.0f;
+    }
+
+    fn is_asleep(&self) -> Bool {
+        return self.asleep;
+    }
+
+    // ---- ground ----
+
+    // Resolves a contact with a surface you worked out yourself (normal pointing out of the surface, and how deep): the body is pushed out and its velocity
+    // changes as for `collide_static`. Returns false when the body is immovable or asleep.
+    fn collide_surface(&mut self, nx: Float, ny: Float, nz: Float, depth: Float, bounce: Float, friction: Float) -> Bool {
+        if self.inv_mass == 0.0f || self.asleep { return false; }
+        self.respond(nx, ny, nz, depth, 1.0f, bounce, friction);
+        return true;
+    }
+
+    // How many balls stand in for this body against ground that is not made of boxes: 3 for a capsule (bottom, top and middle), otherwise 1.
+    fn probe_count(&self) -> Int {
+        if self.round && self.half > 0.0f { return 3; }
+        return 1;
+    }
+
+    // The height of ball `n` (0 is the lowest).
+    fn probe_y(&self, n: Int) -> Float {
+        if self.probe_count() == 1 { return self.y; }
+        if n == 0 { return self.y - self.half; }
+        if n == 1 { return self.y + self.half; }
+        return self.y;
+    }
+
+    // The size of those balls: the radius of a round body; for a box, its smallest half size (so a box is treated as a ball against terrain).
+    fn probe_radius(&self) -> Float {
+        if self.round { return self.radius; }
+        var r = self.hx;
+        if self.hy < r { r = self.hy; }
+        if self.hz < r { r = self.hz; }
+        return r;
+    }
+
+    // Stands the body on a `Heightfield`. Round bodies use balls; a box rests on its four bottom corners. Returns true when it touched.
+    fn collide_heightfield(&mut self, field: &Heightfield, bounce: Float, friction: Float) -> Bool {
+        if self.inv_mass == 0.0f || self.asleep { return false; }
+        var hit = false;
+        if self.round {
+            var n = 0;
+            while n < self.probe_count() {
+                let ball = Sphere { x: self.x, y: self.probe_y(n), z: self.z, r: self.radius };
+                let c = heightfield_sphere_contact(field, &ball);
+                if c.hit {
+                    self.respond(c.nx, c.ny, c.nz, c.depth, 1.0f, bounce, friction);
+                    hit = true;
+                }
+                n = n + 1;
+            }
+            return hit;
+        }
+        var k = 0;
+        while k < 4 {
+            var sx = 1.0f;
+            if k % 2 == 0 { sx = 0.0f - 1.0f; }
+            var sz = 1.0f;
+            if k < 2 { sz = 0.0f - 1.0f; }
+            let cx = self.x + sx * self.hx;
+            let cz = self.z + sz * self.hz;
+            let cy = self.y - self.hy;
+            let h = field.height_at(cx, cz);
+            if cy < h {
+                let ny = field.normal_y(cx, cz);
+                let depth = (h - cy) * ny;
+                self.respond(0.0f - field.slope_x(cx, cz) * ny, ny, 0.0f - field.slope_z(cx, cz) * ny, depth, 1.0f, bounce, friction);
+                hit = true;
+            }
+            k = k + 1;
+        }
+        return hit;
+    }
+
+    // Moves the body by (dx, dy, dz) but stops at the first solid in the way (and slides along it with what is left), so a fast body cannot jump over a thin wall.
+    // The body is treated as its bounding box here. Returns true when it hit something. Does not change the velocity: `integrate_swept` does.
+    fn move_swept(&mut self, dx: Float, dy: Float, dz: Float, solids: &Vec<Aabb>) -> Bool {
+        var rx = dx;
+        var ry = dy;
+        var rz = dz;
+        var hit_any = false;
+        var pass = 0;
+        while pass < 3 {
+            if phys_len(rx, ry, rz) < 0.000001f { return hit_any; }
+            var best = 2.0f;
+            var hit_nx = 0.0f;
+            var hit_ny = 0.0f;
+            var hit_nz = 0.0f;
+            var i = 0;
+            while i < solids.length() {
+                let sd = solids.get(i);
+                let grown = Aabb { min_x: sd.min_x - self.hx, min_y: sd.min_y - self.hy, min_z: sd.min_z - self.hz, max_x: sd.max_x + self.hx, max_y: sd.max_y + self.hy, max_z: sd.max_z + self.hz };
+                let r = ray_aabb(self.x, self.y, self.z, rx, ry, rz, &grown, 1.0f);
+                if r.hit && r.t < best && (r.nx != 0.0f || r.ny != 0.0f || r.nz != 0.0f) {
+                    best = r.t;
+                    hit_nx = r.nx;
+                    hit_ny = r.ny;
+                    hit_nz = r.nz;
+                }
+                i = i + 1;
+            }
+            if best > 1.0f {
+                self.x = self.x + rx;
+                self.y = self.y + ry;
+                self.z = self.z + rz;
+                return hit_any;
+            }
+            hit_any = true;
+            self.x = self.x + rx * best + hit_nx * 0.001f;
+            self.y = self.y + ry * best + hit_ny * 0.001f;
+            self.z = self.z + rz * best + hit_nz * 0.001f;
+            if hit_ny > 0.5f { self.grounded = true; }
+            let left = 1.0f - best;
+            rx = rx * left;
+            ry = ry * left;
+            rz = rz * left;
+            let into = rx * hit_nx + ry * hit_ny + rz * hit_nz;
+            if into < 0.0f {
+                rx = rx - into * hit_nx;
+                ry = ry - into * hit_ny;
+                rz = rz - into * hit_nz;
+            }
+            pass = pass + 1;
+        }
+        return hit_any;
+    }
+
+    // Like `integrate`, but the movement stops at the solids (boxes that do not move) instead of going through them. The part of the velocity into a surface is
+    // cancelled (and `bounce` of it given back, except for a gentle settling). Use this for bullets and anything fast; `collide_static` is still fine for the rest.
+    fn integrate_swept(&mut self, gravity_y: Float, dt: Float, solids: &Vec<Aabb>, bounce: Float) {
+        if self.asleep {
+            if self.vx * self.vx + self.vy * self.vy + self.vz * self.vz < 0.00000001f { return; }
+            self.wake();
+        }
+        self.grounded = false;
+        if self.inv_mass == 0.0f { return; }
+        self.vy = self.vy + gravity_y * dt;
+        let ox = self.x;
+        let oy = self.y;
+        let oz = self.z;
+        let hit = self.move_swept(self.vx * dt, self.vy * dt, self.vz * dt, solids);
+        if !hit { return; }
+        // the way the body actually went tells which faces it met: a direction it was heading that it did not get to travel is blocked
+        let ax = self.x - ox;
+        let ay = self.y - oy;
+        let az = self.z - oz;
+        let wx = self.vx * dt;
+        let wy = self.vy * dt;
+        let wz = self.vz * dt;
+        var e = bounce;
+        if phys_len(self.vx, self.vy, self.vz) < 1.0f { e = 0.0f; }
+        if phys_abs_diff(ax, wx) > 0.0005f { self.vx = 0.0f - self.vx * e; }
+        if phys_abs_diff(ay, wy) > 0.0005f { self.vy = 0.0f - self.vy * e; }
+        if phys_abs_diff(az, wz) > 0.0005f { self.vz = 0.0f - self.vz * e; }
+    }
+}
+
+fn phys_abs_diff(a: Float, b: Float) -> Float {
+    if a > b { return a - b; }
+    return b - a;
+}
+
+// ---- springs and joints ----
+
+// A soft link between two bodies: it pulls them toward `rest` apart, harder the more it is stretched (`stiffness`), and `damping` stops them bouncing for ever.
+// Call `apply` once a step after `integrate`'s velocities are known. Stiff springs need a small `dt` (a `stiffness` times `dt` squared well below the mass is safe).
+pub struct Spring {
+    rest: Float,
+    stiffness: Float,
+    damping: Float,
+}
+
+impl Spring {
+    static fn new(rest: Float, stiffness: Float, damping: Float) -> Spring {
+        return Spring { rest: rest, stiffness: stiffness, damping: damping };
+    }
+
+    fn apply(&self, a: &mut Body, b: &mut Body, dt: Float) {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dz = b.z - a.z;
+        let len = phys_len(dx, dy, dz);
+        if len < 0.00001f { return; }
+        let nx = dx / len;
+        let ny = dy / len;
+        let nz = dz / len;
+        let rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
+        let f = self.stiffness * (len - self.rest) + self.damping * rel;
+        let j = f * dt;
+        if j > 0.05f || j < 0.0f - 0.05f {
+            a.wake();
+            b.wake();
+        }
+        if a.asleep || b.asleep { return; }
+        a.vx = a.vx + nx * j * a.inv_mass;
+        a.vy = a.vy + ny * j * a.inv_mass;
+        a.vz = a.vz + nz * j * a.inv_mass;
+        b.vx = b.vx - nx * j * b.inv_mass;
+        b.vy = b.vy - ny * j * b.inv_mass;
+        b.vz = b.vz - nz * j * b.inv_mass;
+    }
+
+    // The same, tied to a fixed point in the world (a hook in the ceiling).
+    fn apply_to_point(&self, b: &mut Body, px: Float, py: Float, pz: Float, dt: Float) {
+        var anchor = Body::new(px, py, pz, 0.0f, 0.0f, 0.0f, 0.0f);
+        self.apply(&mut anchor, b, dt);
+    }
+}
+
+// A stiff link that keeps two bodies `length` apart: a rod, or with `rope` a cord that only stops them getting further apart (it goes slack when they are closer).
+// Call `solve` once a step after moving the bodies (a few times for a chain). Mass 0 bodies do not move.
+pub struct DistanceJoint {
+    length: Float,
+    rope: Bool,
+}
+
+impl DistanceJoint {
+    static fn rod(length: Float) -> DistanceJoint {
+        return DistanceJoint { length: length, rope: false };
+    }
+
+    static fn rope(length: Float) -> DistanceJoint {
+        return DistanceJoint { length: length, rope: true };
+    }
+
+    fn solve(&self, a: &mut Body, b: &mut Body) {
+        let total = a.inv_mass + b.inv_mass;
+        if total == 0.0f { return; }
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dz = b.z - a.z;
+        let len = phys_len(dx, dy, dz);
+        if len < 0.00001f { return; }
+        if self.rope && len <= self.length { return; }
+        let nx = dx / len;
+        let ny = dy / len;
+        let nz = dz / len;
+        if a.asleep && b.asleep { return; }
+        let err = len - self.length;
+        if err > 0.001f || err < 0.0f - 0.001f {
+            a.wake();
+            b.wake();
+        }
+        a.x = a.x + nx * err * a.inv_mass / total;
+        a.y = a.y + ny * err * a.inv_mass / total;
+        a.z = a.z + nz * err * a.inv_mass / total;
+        b.x = b.x - nx * err * b.inv_mass / total;
+        b.y = b.y - ny * err * b.inv_mass / total;
+        b.z = b.z - nz * err * b.inv_mass / total;
+        let rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
+        if self.rope && rel <= 0.0f { return; }
+        let j = rel / total;
+        a.vx = a.vx + nx * j * a.inv_mass;
+        a.vy = a.vy + ny * j * a.inv_mass;
+        a.vz = a.vz + nz * j * a.inv_mass;
+        b.vx = b.vx - nx * j * b.inv_mass;
+        b.vy = b.vy - ny * j * b.inv_mass;
+        b.vz = b.vz - nz * j * b.inv_mass;
+    }
+
+    // The same against a fixed point (a pendulum on a hook).
+    fn solve_point(&self, b: &mut Body, px: Float, py: Float, pz: Float) {
+        var anchor = Body::new(px, py, pz, 0.0f, 0.0f, 0.0f, 0.0f);
+        self.solve(&mut anchor, b);
+    }
+}
+
+// ---- triggers ----
+
+// A volume that does not push anything, only notices what is inside it: a pickup zone, a door sensor, a damage field. Each step:
+//
+//     zone.begin();
+//     zone.test_body(id, &body);          // for everything that might be in it (or `test(id, &box, layer)`)
+//     zone.end();
+//     if zone.just_entered(id) { ... }    // also `just_left(id)`, `is_inside(id)`, and `entered_count()`/`entered_at(i)` to go through them all
+//
+// `id`s are whole numbers you choose. Only things on a layer in the trigger's `mask` are noticed.
+pub struct TriggerZone {
+    area: Aabb,
+    mask: Int,
+    inside: Vec<Int>,
+    now: Vec<Int>,
+    came: Vec<Int>,
+    went: Vec<Int>,
+}
+
+fn phys_ints() -> Vec<Int> {
+    var v = vec_of(0);
+    v.clear();
+    return v;
+}
+
+impl TriggerZone {
+    static fn new(area: &Aabb, mask: Int) -> TriggerZone {
+        let copy = Aabb { min_x: area.min_x, min_y: area.min_y, min_z: area.min_z, max_x: area.max_x, max_y: area.max_y, max_z: area.max_z };
+        return TriggerZone { area: copy, mask: mask, inside: phys_ints(), now: phys_ints(), came: phys_ints(), went: phys_ints() };
+    }
+
+    // Moves the volume (for a trigger that follows something).
+    fn set_area(&mut self, area: &Aabb) {
+        self.area = Aabb { min_x: area.min_x, min_y: area.min_y, min_z: area.min_z, max_x: area.max_x, max_y: area.max_y, max_z: area.max_z };
+    }
+
+    fn begin(&mut self) {
+        self.now.clear();
+    }
+
+    fn test(&mut self, id: Int, shape: &Aabb, layer: Int) {
+        if (layer & self.mask) == 0 { return; }
+        if aabb_overlaps(&self.area, shape) { self.now.push(id); }
+    }
+
+    fn test_body(&mut self, id: Int, body: &Body) {
+        let shape = body.aabb();
+        self.test(id, &shape, body.layer);
+    }
+
+    // Works out who came in and who went out since the last `end`.
+    fn end(&mut self) {
+        self.came.clear();
+        self.went.clear();
+        var i = 0;
+        while i < self.now.length() {
+            if !self.inside.contains(self.now.get(i)) { self.came.push(self.now.get(i)); }
+            i = i + 1;
+        }
+        var j = 0;
+        while j < self.inside.length() {
+            if !self.now.contains(self.inside.get(j)) { self.went.push(self.inside.get(j)); }
+            j = j + 1;
+        }
+        self.inside.clear();
+        var k = 0;
+        while k < self.now.length() {
+            self.inside.push(self.now.get(k));
+            k = k + 1;
+        }
+    }
+
+    fn is_inside(&self, id: Int) -> Bool {
+        return self.inside.contains(id);
+    }
+
+    fn inside_count(&self) -> Int {
+        return self.inside.length();
+    }
+
+    fn just_entered(&self, id: Int) -> Bool {
+        return self.came.contains(id);
+    }
+
+    fn just_left(&self, id: Int) -> Bool {
+        return self.went.contains(id);
+    }
+
+    fn entered_count(&self) -> Int {
+        return self.came.length();
+    }
+
+    fn entered_at(&self, i: Int) -> Int {
+        return self.came.get(i);
+    }
+
+    fn exited_count(&self) -> Int {
+        return self.went.length();
+    }
+
+    fn exited_at(&self, i: Int) -> Int {
+        return self.went.get(i);
     }
 }

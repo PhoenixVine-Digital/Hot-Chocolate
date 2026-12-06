@@ -1,4 +1,4 @@
-// Phase 1 of "true async" (see IDEAS.md's "Coroutines for game-logic sequencing" entry, status
+// Phase 1 of "true async" (see ARCHITECTURE.md's "sequence { } coroutines" section, status
 // 2026-09-29): `let h = sequence { ... };` now binds the real `PhoenixTask` the spawn already
 // produces to `h`, instead of discarding it -- `stdlib/phoenix.hotc`'s own `PhoenixTask` already
 // has working `.join()`/`.cancel()`/`.is_done()`. Proves two things a bare `sequence { ... };`

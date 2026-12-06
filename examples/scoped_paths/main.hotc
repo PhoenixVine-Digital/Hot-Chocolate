@@ -1,0 +1,14 @@
+// Two more ways to say which module's name you mean (besides `import a.b.Name as Alias;`): write the module in front, inline, or import everything a module
+// declares that another module declares too. Here `audio` and `video` both declare `describe()` and a static `LEVEL`; `lib` and `ui` both declare `Config`.
+import video.*;                  // `describe` and `LEVEL` now mean video's here
+
+fn main() {
+    print(describe());           // video's, from the wildcard
+    print(audio.describe());     // audio's, written inline
+    print(LEVEL);                // video's static
+    print(audio.LEVEL);          // audio's
+    let a = lib.Config { retries: 5 };
+    let b = ui.Config { title: "hi" };
+    print(a.retries);
+    print(b.title);
+}

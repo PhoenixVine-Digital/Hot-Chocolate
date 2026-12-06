@@ -1,0 +1,23 @@
+use vec;
+struct Stats { hp: Int, armor: Float }
+struct Enemy { speed: Float, name: String, tags: Vec<Int>, stats: Stats, grid: [Float], friend: Int }
+enum Mood { Calm, Angry { level: Int }, Sleepy }
+struct World { enemies: Vec<Enemy>, mood: Mood, resting: Mood, score: Long, boss: Enemy, bag: [Enemy] }
+fn make_world() -> World {
+    var list = vec_of(Enemy { speed: 1.5f, name: "orc", tags: vec_of(7), stats: Stats { hp: 10, armor: 2.0f }, grid: [1.0f, 2.0f], friend: 1 });
+    list.push(Enemy { speed: 2.5f, name: "imp", tags: vec_of(8), stats: Stats { hp: 4, armor: 0.5f }, grid: [3.0f], friend: 0 });
+    let boss = list.get(0);
+    return World { enemies: list, mood: Angry { level: 3 }, resting: Sleepy, score: 99L, boss: boss, bag: [boss, boss] };
+}
+fn total_hp(w: &World) -> Int {
+    var t = 0;
+    var i = 0;
+    while i < w.enemies.length() { t = t + w.enemies.get(i).stats.hp; i = i + 1; }
+    return t;
+}
+static COUNTER: Int = 5;
+static CONSTANT: Int = 1;
+fn bump() { COUNTER = COUNTER + 1; }
+fn counter() -> Int { return COUNTER; }
+fn constant() -> Int { return CONSTANT; }
+fn main() { print(total_hp(&make_world())); }

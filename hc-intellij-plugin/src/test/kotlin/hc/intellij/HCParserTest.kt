@@ -313,6 +313,8 @@ class HCParserTest : BasePlatformTestCase() {
     fun `test list comprehensions parse as COMPREHENSION_EXPR`() {
         assertParsesAs("fn f(xs: [Int]) { let ys: Vec<Int> = [x * x for x in xs]; }\n", HCElementTypes.COMPREHENSION_EXPR)
         assertParsesAs("fn f(xs: [Int]) { let ys: Vec<Int> = [x for x in xs if x > 2]; }\n", HCElementTypes.COMPREHENSION_EXPR)
+        assertParsesAs("fn f(xs: [Int]) { let ys: Vec<Int> = [x + y for x in xs if x > 1 for y in xs]; }\n", HCElementTypes.COMPREHENSION_EXPR)
+        assertParsesAs("fn f(xs: [Int]) { let s = {x for x in xs}; let m = {x: x * 2 for x in xs if x > 1}; }\n", HCElementTypes.COMPREHENSION_EXPR)
     }
 
     fun `test plain array literals and array-repeat still parse as ARRAY_LIT_EXPR, not COMPREHENSION_EXPR`() {

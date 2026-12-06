@@ -1,0 +1,18 @@
+// A method called on an interface-typed VALUE (an element of a `Vec<Shape>`, a `Shape` field, a `Shape` local), not only on a `&dyn Shape`.
+use vec;
+interface Shape { fn area(&self) -> Int; }
+struct Sq { s: Int }
+impl Shape for Sq { fn area(&self) -> Int { return self.s * self.s; } }
+struct Holder { items: Vec<Shape>, one: Shape }
+fn mk(s: &dyn Shape) -> Shape { return s as Shape; }
+fn main() {
+    let q = Sq { s: 3 };
+    var v = Vec<Shape> { data: [], len: 0 };
+    v.push(mk(&q as &dyn Shape));
+    print(v.get(0).area());
+    let h = Holder { items: v, one: mk(&q as &dyn Shape) };
+    print(h.one.area());
+    print(h.items.get(0).area());
+    let x = h.one;
+    print(x.area());
+}

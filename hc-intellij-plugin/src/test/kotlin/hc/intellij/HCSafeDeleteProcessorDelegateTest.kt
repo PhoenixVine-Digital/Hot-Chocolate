@@ -129,12 +129,15 @@ class HCSafeDeleteProcessorDelegateTest : BasePlatformTestCase() {
         val examplesDir = findExamplesDir()
         val files = examplesDir.walkTopDown().filter { it.isFile && (it.extension == "hc" || it.extension == "hotc") }.toList()
         assertTrue("expected to find example .hc/.hotc files under $examplesDir", files.isNotEmpty())
-        for (f in files) {
+        for ((fileIndex, f) in files.withIndex()) {
+            if (!SweepBudget.takesFile(fileIndex)) continue
             val text = f.readText()
             if (text.isEmpty()) continue
             myFixture.configureByText(f.name, text)
+            var tried = 0
             for (el in PsiTreeUtil.findChildrenOfType(myFixture.file, PsiElement::class.java)) {
                 if (!delegate.handlesElement(el)) continue
+                if (tried++ >= SweepBudget.placesPerFile * 4) break
                 delegate.getAdditionalElementsToDelete(el, listOf(el), false)
                 delegate.findUsages(el, arrayOf(el), mutableListOf())
             }

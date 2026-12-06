@@ -220,6 +220,7 @@ pub struct HotChocolateExtension {
     outputPath: String,
     packageName: String?,
     loader: Bool,
+    sideName: String?,
     sources: Vec<GObject>,
     dirs: Vec<GObject>,
     groups: Vec<Vec<GObject>>,
@@ -233,6 +234,9 @@ impl HotChocolateExtension {
     fn setOutputDir(&mut self, dir: JFile) { self.outputPath = dir.getPath(); }
     fn getDriverPackage(&self) -> String? { return self.packageName; }
     fn setDriverPackage(&mut self, name: String) { self.packageName = name; }
+    // `side = "server"` / `"client"`: build one side of a networked game (`--side`): the other side's `@server` / `@client` code is left out.
+    fn getSide(&self) -> String? { return self.sideName; }
+    fn setSide(&mut self, name: String) { self.sideName = name; }
     fn getLoaderEntry(&self) -> Bool { return self.loader; }
     fn setLoaderEntry(&mut self, on: Bool) { self.loader = on; }
 
@@ -308,8 +312,12 @@ fn extract_stdlib(classpath: &GFileCollection, dest: String) {
 }
 
 // The compiler is `SelfhostCLI`; with a driver package set it is told so first (a leading flag, before the path).
-fn compile_args(pkg: String, path: String) -> JArrayList {
+fn compile_args(pkg: String, side: String, path: String) -> JArrayList {
     let args = JArrayList::new();
+    if side.length() > 0 {
+        let flag = args.add("--side" as GObject);
+        let name = args.add(side as GObject);
+    }
     if pkg.length() > 0 {
         let flag = args.add("--package" as GObject);
         let name = args.add(pkg as GObject);
@@ -356,7 +364,7 @@ fn register_compile(project: &GProject, ext: &HotChocolateExtension, kind: Int, 
         t.getMainClass().set("SelfhostCLI" as GObject);
         var source = paths.get(0).getAbsolutePath();
         if kind == 2 { source = staging; }
-        let a = t.setArgs(compile_args(text_or_empty(ext.packageName), source) as JList);
+        let a = t.setArgs(compile_args(text_or_empty(ext.packageName), text_or_empty(ext.sideName), source) as JList);
         t.setWorkingDir(JFile::new(ext.outputPath) as GObject);
         let first = t.doFirst(|task| {
             if kind == 2 {
@@ -592,7 +600,7 @@ impl GPlugin for HotChocolatePlugin {
         let project = target as GProject;
         let output = project.getLayout().getBuildDirectory().dir("hc-classes").get() as GDirectory;
         let ext = HotChocolateExtension {
-            homeDir: null, versionText: null, outputPath: output.getAsFile().getPath(), packageName: null, loader: false,
+            homeDir: null, versionText: null, outputPath: output.getAsFile().getPath(), packageName: null, loader: false, sideName: null,
             sources: Vec<GObject> { data: [], len: 0 }, dirs: Vec<GObject> { data: [], len: 0 }, groups: Vec<Vec<GObject>> { data: [], len: 0 },
         };
         project.getExtensions().add("hotChocolate", ext as GObject);

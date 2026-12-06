@@ -1,0 +1,21 @@
+// Two types share the method name `value`; only one reaches `nanoTime`. `@deterministic` does not know which type `x` has, so it flags a method name only when
+// EVERY method of that name is bad: this program, where one `value` is clean, still compiles (and runs).
+extern class JSystemDet2 = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+struct Fixed { n: Long }
+struct Live { n: Long }
+
+impl Fixed { fn value(&self) -> Long { return self.n; } }
+impl Live { fn value(&self) -> Long { return self.n + JSystemDet2::nanoTime(); } }
+
+@deterministic
+fn read(f: &Fixed) -> Long {
+    return f.value() * 2L;
+}
+
+fn main() {
+    let f = Fixed { n: 21L };
+    print(read(&f));
+}

@@ -38,7 +38,7 @@ class HCReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearch.Se
 }
 
 private fun filesInScopeFor(file: PsiFile): List<PsiFile> =
-    filesInScope(file)
+    filesInScope(file, withBundledStdlib = false)   // usages are searched where the person's own code is, never in the bundled stdlib copy
 
 private fun referenceHostsIn(file: PsiFile): List<PsiElement> =
     PsiTreeUtil.collectElements(file) { el -> REFERENCE_HOST_TYPES.contains(el.node?.elementType) }.toList()

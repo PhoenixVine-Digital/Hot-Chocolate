@@ -1,0 +1,128 @@
+// `use cli;`, `use log;` and `use hash;` checked with `use testing;`. A good run prints one line: "tools: N passed, 0 failed"
+// (plus the two log lines the example's own logger writes to the console: an INFO and a WARN).
+use cli;
+use log;
+use hash;
+use testing;
+use vec;
+use fs;
+use option;
+use result;
+
+fn spec() -> Cli {
+    var c = Cli::new("greet", "Says hello.");
+    c.flag("shout", "s", "say it loudly");
+    c.flag("verbose", "v", "say more");
+    c.option("times", "n", "3", "how many times");
+    c.option("name", "", "world", "who to greet");
+    c.positional("file", "a file to read");
+    return c;
+}
+
+fn parse_ok(args: [String]) -> Parsed {
+    return spec().parse(args).expect("these arguments should parse");
+}
+
+fn main() {
+    var t = Tests::new("tools");
+
+    t.section("cli");
+    let p = parse_ok(["--shout", "--times", "5", "a.txt", "b.txt"]);
+    t.check("flag given", p.has("shout") && !p.has("verbose"));
+    t.eq_int("option with a separate value", p.get_int("times", 0), 5);
+    t.eq_int("two plain arguments", p.positional_count(), 2);
+    t.eq_str("first plain", p.positional(0), "a.txt");
+    t.eq_str("missing plain is empty", p.positional(9), "");
+    let q = parse_ok(["--times=7", "--name=Ann"]);
+    t.check("equals form", q.get_int("times", 0) == 7 && q.get("name", "") == "Ann");
+    let d = parse_ok(["x"; 0]);
+    t.check("defaults", d.get_int("times", 0) == 3 && d.get("name", "") == "world" && d.positional_count() == 0);
+    let s = parse_ok(["-sv", "-n", "9"]);
+    t.check("grouped short flags and a short option", s.has("shout") && s.has("verbose") && s.get_int("times", 0) == 9);
+    let glued = parse_ok(["-n12"]);
+    t.eq_int("short option with the value attached", glued.get_int("times", 0), 12);
+    let dash = parse_ok(["--", "--shout", "-"]);
+    t.check("after -- everything is plain", !dash.has("shout") && dash.positional_count() == 2 && dash.positional(0) == "--shout");
+    let lone = parse_ok(["-"]);
+    t.eq_str("a lone dash is plain", lone.positional(0), "-");
+    t.check("help asked for", parse_ok(["--help"]).help() && parse_ok(["-h"]).help() && !d.help());
+    t.eq_int("a bad number falls back", parse_ok(["--times=abc"]).get_int("times", 42), 42);
+    t.near("float option", parse_ok(["--times=2.5"]).get_float("times", 0.0f), 2.5f, 0.001f);
+    match spec().parse(["--nope"]) {
+        Ok { value: x } => { t.fail("unknown option", "should be an error"); }
+        Err { error: why } => { t.eq_str("unknown option", why, "unknown option --nope"); }
+    }
+    match spec().parse(["-z"]) {
+        Ok { value: x } => { t.fail("unknown short option", "should be an error"); }
+        Err { error: why } => { t.eq_str("unknown short option", why, "unknown option -z"); }
+    }
+    match spec().parse(["--times"]) {
+        Ok { value: x } => { t.fail("missing value", "should be an error"); }
+        Err { error: why } => { t.eq_str("missing value", why, "--times needs a value"); }
+    }
+    match spec().parse(["--shout=1"]) {
+        Ok { value: x } => { t.fail("flag with a value", "should be an error"); }
+        Err { error: why } => { t.eq_str("flag with a value", why, "--shout does not take a value"); }
+    }
+    let help = spec().help_text();
+    t.check("help text lists things", help.contains("--shout") && help.contains("-n, --times <value>") && help.contains("(default 3)") && help.contains("<file>") && help.contains("--help"));
+    t.eq_str("env fallback", env_get("HC_SURELY_NOT_SET_12345", "none"), "none");
+    t.check("cwd and os name", cli_cwd().length() > 0 && cli_os_name().length() > 0);
+    var cmd = vec_of("java");
+    cmd.push("-version");
+    match run_process(&cmd) {
+        Ok { value: r } => { t.check("run_process runs a program", r.code == 0 && r.errors.contains("version")); }
+        Err { error: why } => { t.fail("run_process", why); }
+    }
+    var nope = vec_of("this-program-does-not-exist-12345");
+    match run_process(&nope) {
+        Ok { value: r } => { t.fail("missing program", "should be an error"); }
+        Err { error: why } => { t.check("a missing program is an error", why.length() > 0); }
+    }
+
+    t.section("log");
+    var log = Logger::new("test");
+    log.set_level(LOG_INFO());
+    log.debug("hidden");
+    log.info("shown");
+    log.warn("careful");
+    t.eq_int("debug is dropped at INFO", log.count(LOG_DEBUG()), 0);
+    t.check("info and warn counted", log.count(LOG_INFO()) == 1 && log.count(LOG_WARN()) == 1);
+    t.check("line has level, name and message", log.last_line().contains("WARN ") && log.last_line().contains("[test]") && log.last_line().endsWith("careful"));
+    var quiet = Logger::new("q");
+    quiet.quiet();
+    quiet.set_timestamps(false);
+    quiet.error("bad {1 + 1}");
+    t.eq_str("no timestamp and quiet", quiet.last_line(), "ERROR [q] bad 2");
+    t.eq_int("error counted", quiet.count(LOG_ERROR()), 1);
+    let path = "tools_example_test.log";
+    fs_delete(path);
+    var filed = Logger::new("f");
+    filed.quiet();
+    filed.to_file(path);
+    filed.info("one");
+    filed.info("two");
+    match fs_read_lines(path) {
+        Some { value: lines } => { t.check("lines go to the file", lines.length() == 2 && lines.get(1).endsWith("two")); }
+        None => { t.fail("log file", "could not read it back"); }
+    }
+    fs_delete(path);
+
+    t.section("hash");
+    t.eq_str("sha256", sha256_hex("hello"), "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+    t.eq_str("sha256 of nothing", sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    t.eq_str("sha1", sha1_hex("hello"), "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d");
+    t.eq_str("md5", md5_hex("hello"), "5d41402abc4b2a76b9719d911017c592");
+    t.eq_long("crc32", crc32("hello"), 907060870L);
+    t.eq_long("fnv1a", fnv1a("hello"), -6615550055289275125L);
+    t.eq_int("sha256 bytes", sha256_bytes(&vec_of(1)).length(), 32);
+    var raw = vec_of(104);
+    raw.push(101);
+    raw.push(108);
+    raw.push(108);
+    raw.push(111);
+    t.check("bytes agree with text", sha256_hex_bytes(&raw) == sha256_hex("hello") && md5_hex_bytes(&raw) == md5_hex("hello") && crc32_bytes(&raw) == crc32("hello"));
+    t.check("uuid shape", uuid_random().length() == 36 && uuid_random() != uuid_random());
+    t.check("name-based uuid is stable", uuid_from_text("player-1") == uuid_from_text("player-1") && uuid_from_text("player-1") != uuid_from_text("player-2"));
+    t.finish_and_exit();
+}

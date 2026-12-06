@@ -1,0 +1,222 @@
+// `rigid2d` (circles and turning boxes in a plane, contacts, friction, joints, sleeping) checked with `use testing;`.
+// A good run prints one line: "rigid2d: N passed, 0 failed".
+use rigid2d;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("rigid2d");
+    let dt = 1.0f / 60.0f;
+
+    t.section("contacts");
+    let wheel = Rigid2::circle(0.0f, 0.0f, 1.0f, 1.0f);
+    let wheel2 = Rigid2::circle(1.5f, 0.0f, 1.0f, 1.0f);
+    let touch = rb2_contacts(&wheel, &wheel2);
+    t.check("two overlapping circles make one contact", touch.length() == 1);
+    t.near("0.5 deep", touch.get(0).depth, 0.5f, 0.001f);
+    t.near("pointing from the first to the second", touch.get(0).nx, 1.0f, 0.001f);
+    let far = Rigid2::circle(5.0f, 0.0f, 1.0f, 1.0f);
+    t.check("circles apart make none", rb2_contacts(&wheel, &far).length() == 0);
+    let slab = Rigid2::rect(0.0f, 0.0f, 2.0f, 0.5f, 1.0f);
+    let top = Rigid2::rect(0.5f, 0.9f, 0.5f, 0.5f, 1.0f);
+    let pair = rb2_contacts(&slab, &top);
+    t.check("a box lying across another touches at two points", pair.length() == 2);
+    t.near("the direction is up, from the lower to the upper", pair.get(0).ny, 1.0f, 0.001f);
+    t.near("0.1 deep", pair.get(0).depth, 0.1f, 0.001f);
+    let flipped = rb2_contacts(&top, &slab);
+    t.near("asked the other way round it points down", flipped.get(0).ny, -1.0f, 0.001f);
+    var tilted = Rigid2::rect(0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    tilted.set_angle(0.7853982f);
+    let diamond = Rigid2::rect(2.3f, 0.0f, 1.0f, 1.0f, 1.0f);
+    let corner = rb2_contacts(&tilted, &diamond);
+    t.check("a box turned on its corner touches the face of another", corner.length() >= 1);
+    t.near("by about 0.114 (its corner reaches 1.414)", corner.get(0).depth, 1.4142135f - 1.3f, 0.02f);
+    let round_on_box = rb2_contacts(&Rigid2::circle(0.0f, 1.2f, 0.5f, 1.0f), &Rigid2::rect(0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+    t.check("a circle on a box", round_on_box.length() == 1);
+    t.near("is pushed down onto it", round_on_box.get(0).ny, -1.0f, 0.001f);
+    t.near("0.3 deep", round_on_box.get(0).depth, 0.3f, 0.001f);
+    let corner_graze = rb2_contacts(&Rigid2::circle(1.3f, 1.3f, 0.5f, 1.0f), &Rigid2::rect(0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+    t.check("a circle near a corner touches it", corner_graze.length() == 1);
+    t.near("along the diagonal", rb2_abs(corner_graze.get(0).nx), 0.7071f, 0.01f);
+
+    t.section("resting");
+    var w = Rigid2World::new(-18.0f);
+    w.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));                        // top at y = -0.5
+    let disc = w.add(Rigid2::circle(0.0f, 3.0f, 0.5f, 1.0f));
+    let crate = w.add(Rigid2::rect(4.0f, 3.0f, 0.5f, 0.5f, 1.0f));
+    var steps = 0;
+    while steps < 150 {
+        w.step(dt);
+        steps = steps + 1;
+    }
+    t.near("a disc rests on the floor", w.body(disc).py, 0.0f, 0.03f);
+    t.near("a crate rests on the floor", w.body(crate).py, 0.0f, 0.03f);
+    t.check("the crate is still upright", rb2_abs(w.body(crate).sn) < 0.05f);
+    t.check("both know they are standing", w.body(disc).grounded && w.body(crate).grounded);
+    t.check("the world has contacts", w.contact_count() > 0);
+    steps = 0;
+    while steps < 120 {
+        w.step(dt);
+        steps = steps + 1;
+    }
+    t.check("once still they fall asleep", w.awake_count() == 0);
+    var shove = w.body(disc);
+    shove.apply_impulse(2.0f, 0.0f, 0.0f, 0.0f);
+    w.step(dt);
+    t.check("a push wakes a sleeper", w.awake_count() == 1 && w.body(disc).vx > 1.0f);
+
+    t.section("tumbling and stacking");
+    var tip = Rigid2World::new(-18.0f);
+    tip.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));
+    var slanted = Rigid2::rect(0.0f, 1.0f, 0.5f, 0.5f, 1.0f);
+    slanted.set_angle(0.4f);
+    let slanted_id = tip.add(slanted);
+    steps = 0;
+    while steps < 240 {
+        tip.step(dt);
+        steps = steps + 1;
+    }
+    let landed = tip.body(slanted_id);
+    t.check("a crate dropped at an angle ends up lying flat", rb2_abs(landed.sn) < 0.05f || rb2_abs(landed.cs) < 0.05f);
+    t.near("and on the floor", landed.py, 0.0f, 0.05f);
+    var tower = Rigid2World::new(-18.0f);
+    tower.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));
+    let b1 = tower.add(Rigid2::rect(0.0f, 0.0f, 0.5f, 0.5f, 1.0f));
+    let b2 = tower.add(Rigid2::rect(0.0f, 1.02f, 0.5f, 0.5f, 1.0f));
+    let b3 = tower.add(Rigid2::rect(0.0f, 2.04f, 0.5f, 0.5f, 1.0f));
+    steps = 0;
+    while steps < 240 {
+        tower.step(dt);
+        steps = steps + 1;
+    }
+    t.near("a stack of three holds: bottom", tower.body(b1).py, 0.0f, 0.05f);
+    t.near("middle", tower.body(b2).py, 1.0f, 0.06f);
+    t.near("top", tower.body(b3).py, 2.0f, 0.08f);
+    t.check("and does not drift sideways", rb2_abs(tower.body(b3).px) < 0.1f);
+
+    t.section("bounce, friction and slopes");
+    var spring = Rigid2World::new(-18.0f);
+    spring.set_surface(0.8f, 0.5f);
+    spring.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));
+    let ball = spring.add(Rigid2::circle(0.0f, 4.0f, 0.5f, 1.0f));
+    var rebound = -100.0f;
+    var hit = false;
+    steps = 0;
+    while steps < 150 {
+        spring.step(dt);
+        let b = spring.body(ball);
+        if b.vy > 0.0f { hit = true; }
+        if hit && b.py > rebound { rebound = b.py; }
+        steps = steps + 1;
+    }
+    t.check("a springy ball bounces back up", hit && rebound > 1.5f && rebound < 4.0f);
+    var grip = Rigid2World::new(-18.0f);
+    grip.add(Rigid2::fixed_box(0.0f, -1.0f, 30.0f, 0.5f));
+    var slider = Rigid2::rect(0.0f, 0.0f, 0.5f, 0.5f, 1.0f);
+    slider.vx = 5.0f;
+    let slider_id = grip.add(slider);
+    steps = 0;
+    while steps < 120 {
+        grip.step(dt);
+        steps = steps + 1;
+    }
+    t.check("friction stops a sliding box", rb2_abs(grip.body(slider_id).vx) < 0.1f);
+    t.check("after it has gone a sensible way (v^2 / 2 mu g = 1.4)", grip.body(slider_id).px > 1.0f && grip.body(slider_id).px < 2.0f);
+    var ice = Rigid2World::new(-18.0f);
+    ice.set_surface(0.0f, 0.0f);
+    ice.add(Rigid2::fixed_box(0.0f, -1.0f, 60.0f, 0.5f));
+    var puck = Rigid2::rect(0.0f, 0.0f, 0.5f, 0.5f, 1.0f);
+    puck.vx = 5.0f;
+    let puck_id = ice.add(puck);
+    steps = 0;
+    while steps < 120 {
+        ice.step(dt);
+        steps = steps + 1;
+    }
+    t.check("without friction it keeps going", ice.body(puck_id).vx > 4.9f);
+    var hill = Rigid2World::new(-18.0f);
+    hill.set_surface(0.0f, 0.8f);
+    var ramp = Rigid2::fixed_box(0.0f, 0.0f, 8.0f, 0.5f);
+    ramp.set_angle(0.0f - 0.4f);
+    hill.add(ramp);
+    let rolled = hill.add(Rigid2::circle(-4.0f, 4.0f, 0.5f, 1.0f));
+    steps = 0;
+    while steps < 150 {
+        hill.step(dt);
+        steps = steps + 1;
+    }
+    t.check("a ball rolls down a slope (to the right and spinning)", hill.body(rolled).px > -3.0f && rb2_abs(hill.body(rolled).w) > 1.0f);
+    var wall = Rigid2World::new(0.0f);
+    wall.add(Rigid2::fixed_box(6.0f, 0.0f, 0.5f, 5.0f));
+    var runner = Rigid2::rect(0.0f, 0.0f, 0.5f, 0.5f, 1.0f);
+    runner.vx = 8.0f;
+    let runner_id = wall.add(runner);
+    steps = 0;
+    while steps < 120 {
+        wall.step(dt);
+        steps = steps + 1;
+    }
+    t.check("a box thrown at a wall stays on this side of it", wall.body(runner_id).px < 5.1f);
+    var kick = Rigid2::rect(0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    kick.apply_impulse(0.0f, 2.0f, 1.0f, 0.0f);
+    t.check("a kick off-centre spins it", kick.w > 1.0f && kick.vy > 1.9f);
+    t.near("a point on a spinning body moves with it", kick.point_velocity(1.0f, 0.0f)[1], 2.0f + kick.w, 0.001f);
+
+    t.section("joints");
+    var swing = Rigid2World::new(-18.0f);
+    let bob = swing.add(Rigid2::circle(2.0f, 5.0f, 0.3f, 1.0f));
+    swing.add_pin(bob, 0 - 1, 0.0f, 5.0f);
+    var lowest = 5.0f;
+    var drift = 0.0f;
+    steps = 0;
+    while steps < 180 {
+        swing.step(dt);
+        let b = swing.body(bob);
+        if b.py < lowest { lowest = b.py; }
+        let dx = b.px;
+        let dy = b.py - 5.0f;
+        let len = rb2_sqrt(dx * dx + dy * dy);
+        if rb2_abs(len - 2.0f) > drift { drift = rb2_abs(len - 2.0f); }
+        steps = steps + 1;
+    }
+    t.check("a pinned weight swings down", lowest < 3.3f);
+    t.check("keeping its distance from the pin", drift < 0.1f);
+    var chain = Rigid2World::new(-18.0f);
+    let l1 = chain.add(Rigid2::rect(0.5f, 5.0f, 0.5f, 0.1f, 1.0f));
+    let l2 = chain.add(Rigid2::rect(1.5f, 5.0f, 0.5f, 0.1f, 1.0f));
+    chain.add_pin(l1, 0 - 1, 0.0f, 5.0f);
+    chain.add_pin(l1, l2, 1.0f, 5.0f);
+    t.check("joined bodies are known to be joined", chain.linked(l1, l2) && chain.linked(l2, l1));
+    steps = 0;
+    var tip_y = 5.0f;
+    while steps < 120 {
+        chain.step(dt);
+        if chain.body(l2).py < tip_y { tip_y = chain.body(l2).py; }
+        steps = steps + 1;
+    }
+    t.check("a two-link chain swings down", tip_y < 3.6f);
+    let first = chain.body(l1);
+    t.check("the first link stays at its pin", first.px * first.px + (first.py - 5.0f) * (first.py - 5.0f) < 0.6f * 0.6f);
+
+    t.section("layers and picking");
+    var ghosts = Rigid2World::new(-18.0f);
+    ghosts.add(Rigid2::fixed_box(0.0f, -1.0f, 20.0f, 0.5f));
+    var low = Rigid2::circle(0.0f, 0.0f, 0.5f, 1.0f);
+    low.set_layers(1, 1);
+    var high = Rigid2::circle(0.0f, 1.2f, 0.5f, 1.0f);
+    high.set_layers(2, 2);
+    let low_id = ghosts.add(low);
+    let high_id = ghosts.add(high);
+    steps = 0;
+    while steps < 90 {
+        ghosts.step(dt);
+        steps = steps + 1;
+    }
+    t.check("bodies on layers that do not meet pass through each other", ghosts.body(high_id).py < ghosts.body(low_id).py + 0.3f);
+    var crowd = Rigid2World::new(0.0f);
+    let s1 = crowd.add(Rigid2::circle(0.0f, 0.0f, 1.0f, 1.0f));
+    let s2 = crowd.add(Rigid2::rect(5.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+    t.check("body_at finds the one under a point", crowd.body_at(0.5f, 0.5f) == s1 && crowd.body_at(5.5f, -0.5f) == s2);
+    t.check("or says -1", crowd.body_at(20.0f, 20.0f) == 0 - 1);
+    t.finish_and_exit();
+}

@@ -1,0 +1,53 @@
+// `Date` (calendar days: weekdays, adding days and months, differences, ISO weeks, reading and writing `yyyy-MM-dd`) checked with `use testing;`.
+// A good run prints one line: "date: N passed, 0 failed".
+use time;
+use testing;
+
+fn main() {
+    var t = Tests::new("date");
+
+    t.section("the calendar");
+    t.check("2024 is a leap year, 2100 is not, 2000 is", date_is_leap(2024) && !date_is_leap(2100) && date_is_leap(2000));
+    t.check("February has 29 days in 2024 and 28 in 2023", date_days_in_month(2024, 2) == 29 && date_days_in_month(2023, 2) == 28);
+    t.check("April has 30, December 31", date_days_in_month(2026, 4) == 30 && date_days_in_month(2026, 12) == 31);
+    t.check("1970-01-01 is day 0", date_new(1970, 1, 1).days() == 0L);
+    t.check("and a Thursday", date_new(1970, 1, 1).weekday() == 4);
+    t.check("2000-01-01 was a Saturday", date_new(2000, 1, 1).weekday_name() == "Saturday");
+    t.check("2026-10-14 is a Wednesday", date_new(2026, 10, 14).weekday_name() == "Wednesday");
+    t.check("the day before the epoch is 1969-12-31", date_from_days(-1L).format() == "1969-12-31");
+    t.check("month names", date_new(2026, 3, 1).month_name() == "March" && date_new(2026, 12, 1).month_name() == "December");
+    t.check("day of the year", date_new(2024, 12, 31).day_of_year() == 366 && date_new(2023, 12, 31).day_of_year() == 365 && date_new(2026, 1, 1).day_of_year() == 1);
+    t.check("a Date is valid, February 30th is not", date_new(2024, 2, 29).is_valid() && !date_new(2023, 2, 29).is_valid() && !date_new(2024, 13, 1).is_valid());
+
+    t.section("arithmetic");
+    t.check("a year and a day of days", date_new(2023, 3, 1).add_days(366).format() == "2024-03-01");
+    t.check("going back over a year end", date_new(2026, 1, 1).add_days(-1).format() == "2025-12-31");
+    t.check("a month on", date_new(2026, 10, 14).add_months(1).format() == "2026-11-14");
+    t.check("January 31st plus a month is the last of February", date_new(2024, 1, 31).add_months(1).format() == "2024-02-29");
+    t.check("and in a year that is not a leap one", date_new(2023, 1, 31).add_months(1).format() == "2023-02-28");
+    t.check("two months back from January 31st", date_new(2024, 1, 31).add_months(-2).format() == "2023-11-30");
+    t.check("15 months over a year end", date_new(2025, 11, 5).add_months(15).format() == "2027-02-05");
+    t.check("add_years", date_new(2024, 2, 29).add_years(1).format() == "2025-02-28" && date_new(2024, 2, 29).add_years(4).format() == "2028-02-29");
+    t.check("days between", date_new(2023, 3, 1).days_until(&date_new(2024, 3, 1)) == 366L);
+    t.check("negative when it has passed", date_new(2026, 1, 10).days_until(&date_new(2026, 1, 1)) == -9L);
+    t.check("start and end of the month", date_new(2024, 2, 10).start_of_month().format() == "2024-02-01" && date_new(2024, 2, 10).end_of_month().format() == "2024-02-29");
+    t.check("comparing", date_new(2026, 1, 1) < date_new(2026, 1, 2) && date_new(2026, 5, 5) == date_new(2026, 5, 5) && date_new(2027, 1, 1) > date_new(2026, 12, 31));
+    t.check("from a time and back", date_from_ms(date_new(2026, 10, 14).to_ms() + 5000000L).format() == "2026-10-14");
+
+    t.section("ISO weeks");
+    t.check("week 42 in the middle of October 2026", date_new(2026, 10, 14).iso_week() == 42);
+    t.check("2021-01-01 is in week 53 of 2020", date_new(2021, 1, 1).iso_week() == 53 && date_new(2021, 1, 1).iso_year() == 2020);
+    t.check("2024-12-30 is already week 1 of 2025", date_new(2024, 12, 30).iso_week() == 1 && date_new(2024, 12, 30).iso_year() == 2025);
+    t.check("2016-01-03 is week 53, 2016-01-04 week 1", date_new(2016, 1, 3).iso_week() == 53 && date_new(2016, 1, 4).iso_week() == 1);
+    t.check("2015-12-31 is week 53", date_new(2015, 12, 31).iso_week() == 53);
+
+    t.section("text");
+    t.check("format pads", date_new(5, 3, 9).format() == "0005-03-09");
+    t.check("parsing", date_parse("2026-10-14").format() == "2026-10-14");
+    t.check("February 30th does not parse", !date_parse("2026-02-30").is_valid());
+    t.check("neither does words", !date_parse("tomorrow").is_valid());
+    t.check("or a wrong separator", !date_parse("2026/10/14").is_valid());
+    t.check("or letters in the digits", !date_parse("20x6-10-14").is_valid());
+    t.check("today is after 2025", date_today().year >= 2025);
+    t.finish_and_exit();
+}

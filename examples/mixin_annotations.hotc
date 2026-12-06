@@ -1,4 +1,4 @@
-// Mixins (the pragmatic version) -- see IDEAS.md's own "Mixins" entry. Rather than HC's compiler
+// Mixins (the pragmatic version) -- the now-removed IDEAS.md's "Mixins" entry. Rather than HC's compiler
 // becoming its own ASM-based bytecode patcher (reimplementing SpongePowered Mixin's own runtime),
 // HC syntax compiles down to real, standard @Mixin/@Inject/@Shadow-annotated Java-shaped class
 // output that the existing, already-battle-tested Mixin framework processes at Forge's own

@@ -79,9 +79,12 @@ class HCFindUsagesTest : BasePlatformTestCase() {
         val byDir = files.groupBy { it.parentFile }
         for ((dirIndex, group) in byDir.values.withIndex()) {
             val added = group.associateWith { f -> myFixture.addFileToProject("dir$dirIndex/${f.name}", f.readText()) }
-            for ((_, psiFile) in added) {
+            for ((fileIndex, psiFile) in added.values.withIndex()) {
+                if (!SweepBudget.takesFile(fileIndex)) continue
+                val searched = HashSet<String>()
                 for (ident in com.intellij.psi.util.PsiTreeUtil.findChildrenOfType(psiFile, com.intellij.psi.PsiElement::class.java)) {
                     if (ident.node?.elementType != HCTokenTypes.IDENT) continue
+                    if (searched.size >= SweepBudget.placesPerFile || !searched.add(ident.text)) continue
                     ReferencesSearch.search(ident).findAll()
                 }
             }

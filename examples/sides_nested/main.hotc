@@ -1,0 +1,40 @@
+// `@server` / `@client` inside an item: on a field (in the struct and in a literal that fills it), a method, a statement, or an `if`/`while`/`for` statement.
+// Run with `--side server` or `--side client` (or neither: everything stays). Each side leaves the other's pieces out.
+struct Player {
+    name: String,
+    hp: Int,
+    @server secret_seed: Int,
+    @client sprite: String,
+}
+
+impl Player {
+    fn describe(&self) -> String {
+        return self.name + " " + "{self.hp}";
+    }
+
+    @server
+    fn roll(&self) -> Int {
+        return self.secret_seed * 3;
+    }
+
+    @client
+    fn draw(&self) -> String {
+        return "drawing " + self.sprite;
+    }
+}
+
+fn main() {
+    var p = Player { name: "Ann", hp: 10, @server secret_seed: 7, @client sprite: "ann.png" };
+    print(p.describe());
+    @server print("server rolls {p.roll()}");
+    @client print(p.draw());
+    @server if p.hp > 0 {
+        p.hp = p.hp - 1;
+        print("server hp now {p.hp}");
+    }
+    @client if p.hp > 5 {
+        print("client sees healthy");
+    } else {
+        print("client sees hurt");
+    }
+}

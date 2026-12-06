@@ -1,0 +1,191 @@
+// `physics` extras (round bodies, layers, triggers, swept movement, springs and joints) checked with `use testing;`.
+// A good run prints one line: "physics more: N passed, 0 failed".
+use physics;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("physics more");
+    let dt = 1.0f / 60.0f;
+    let floor = aabb_from_center(0.0f, -1.0f, 0.0f, 20.0f, 0.5f, 20.0f);        // top at y = -0.5
+
+    t.section("round bodies");
+    var ball = Body::sphere(0.0f, 5.0f, 0.0f, 0.5f, 1.0f);
+    var i = 0;
+    while i < 240 {
+        ball.integrate(-18.0f, dt);
+        ball.collide_static(&floor, 0.0f, 0.0f);
+        i = i + 1;
+    }
+    t.near("a ball rests on the floor", ball.y, 0.0f, 0.02f);
+    t.check("and knows it", ball.grounded);
+    var pill = Body::capsule(0.0f, 5.0f, 0.0f, 0.4f, 0.5f, 1.0f);
+    i = 0;
+    while i < 240 {
+        pill.integrate(-18.0f, dt);
+        pill.collide_static(&floor, 0.0f, 0.0f);
+        i = i + 1;
+    }
+    t.near("a capsule rests on its lower cap (centre = floor + radius + half_len)", pill.y, -0.5f + 0.4f + 0.5f, 0.02f);
+    t.near("bounding box of a capsule", pill.hy, 0.9f, 0.0001f);
+    var rolling = Body::sphere(0.0f, 0.0f, 0.0f, 0.5f, 1.0f);
+    var wall = aabb_from_center(1.2f, 0.0f, 0.0f, 0.5f, 2.0f, 2.0f);              // its near face is at x = 0.7
+    rolling.vx = 3.0f;
+    rolling.x = 0.4f;
+    t.check("a ball meets a wall", rolling.collide_static(&wall, 0.0f, 0.0f));
+    t.near("pushed out of it", rolling.x, 0.2f, 0.001f);
+    t.near("and stopped", rolling.vx, 0.0f, 0.001f);
+    var a = Body::sphere(0.0f, 0.0f, 0.0f, 0.5f, 1.0f);
+    var b = Body::sphere(0.9f, 0.0f, 0.0f, 0.5f, 1.0f);
+    a.vx = 2.0f;
+    b.vx = -2.0f;
+    t.check("two balls collide", a.collide_body(&mut b, 1.0f));
+    t.check("and swap speeds", a.vx < -1.9f && b.vx > 1.9f);
+    t.near("and end exactly apart", b.x - a.x, 1.0f, 0.001f);
+    var crate = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var marble = Body::sphere(0.9f, 0.0f, 0.0f, 0.5f, 1.0f);
+    t.check("a box and a ball collide", crate.collide_body(&mut marble, 0.0f));
+    t.check("pushed apart along x", crate.x < 0.0f && marble.x > 0.9f);
+    var tall = Body::capsule(0.0f, 0.0f, 0.0f, 0.4f, 1.0f, 1.0f);
+    var low = Body::sphere(0.7f, 1.2f, 0.0f, 0.4f, 1.0f);                         // beside the upper part of the capsule's straight side
+    t.check("a capsule's side is straight", tall.collide_body(&mut low, 0.0f) && tall.x < 0.0f);
+    var far = Body::sphere(0.0f, 3.0f, 0.0f, 0.4f, 1.0f);
+    t.check("and its top is rounded off (a ball well above it does not touch)", !tall.collide_body(&mut far, 0.0f));
+
+    t.section("layers");
+    var p = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var ghost = Body::new(0.9f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    p.set_layers(1, 1 + 4);
+    ghost.set_layers(2, 2);
+    t.check("a body that is not in the other's mask is passed through", !p.collides_with(&ghost) && !p.collide_body(&mut ghost, 0.0f));
+    ghost.set_layers(2, 1);
+    t.check("one-sided is still no collision", !p.collides_with(&ghost));
+    ghost.set_layers(4, 1);
+    t.check("both agree: collide", p.collides_with(&ghost) && p.collide_body(&mut ghost, 0.0f));
+    t.check("can_hit", p.can_hit(4) && !p.can_hit(2));
+    t.check("layers_interact", layers_interact(1, -1, 8, -1) && !layers_interact(1, 2, 2, 2));
+
+    t.section("triggers");
+    let zone_box = aabb_from_center(10.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    var zone = TriggerZone::new(&zone_box, 1);
+    var walker = Body::new(0.0f, 0.0f, 0.0f, 0.4f, 0.4f, 0.4f, 1.0f);
+    var enemy = Body::new(10.0f, 0.0f, 0.0f, 0.4f, 0.4f, 0.4f, 1.0f);
+    enemy.set_layers(2, -1);
+    zone.begin();
+    zone.test_body(1, &walker);
+    zone.test_body(2, &enemy);
+    zone.end();
+    t.check("nothing inside yet (the enemy is on another layer)", zone.inside_count() == 0 && zone.entered_count() == 0);
+    walker.x = 10.0f;
+    zone.begin();
+    zone.test_body(1, &walker);
+    zone.end();
+    t.check("walker came in", zone.just_entered(1) && zone.is_inside(1) && zone.entered_count() == 1 && zone.entered_at(0) == 1);
+    zone.begin();
+    zone.test_body(1, &walker);
+    zone.end();
+    t.check("still in, not newly", zone.is_inside(1) && !zone.just_entered(1) && zone.entered_count() == 0);
+    walker.x = 0.0f;
+    zone.begin();
+    zone.test_body(1, &walker);
+    zone.end();
+    t.check("walker left", zone.just_left(1) && !zone.is_inside(1) && zone.exited_count() == 1 && zone.exited_at(0) == 1);
+    zone.begin();
+    zone.end();
+    t.check("and the event is only once", !zone.just_left(1));
+
+    t.section("swept movement");
+    var thin = vec_of(aabb_from_center(5.0f, 0.0f, 0.0f, 0.05f, 5.0f, 5.0f));     // a wall 0.1 thick, face at x = 4.95
+    var bullet = Body::new(0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, 1.0f);
+    bullet.vx = 600.0f;                                                          // 10 units a step: far past the wall in one step
+    var plain = Body::new(0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, 1.0f);
+    plain.vx = 600.0f;
+    plain.integrate(0.0f, dt);
+    plain.collide_static(&thin.get(0), 0.0f, 0.0f);
+    t.check("a plain step skips the wall", plain.x > 5.5f);
+    bullet.integrate_swept(0.0f, dt, &thin, 0.0f);
+    t.check("a swept step stops at it", bullet.x < 4.9f && bullet.x > 4.7f);
+    t.near("its speed into the wall is gone", bullet.vx, 0.0f, 0.0001f);
+    var drop = Body::new(0.0f, 3.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var solids = vec_of(floor);
+    i = 0;
+    while i < 240 {
+        drop.integrate_swept(-18.0f, dt, &solids, 0.0f);
+        i = i + 1;
+    }
+    t.near("swept falling also rests on the floor", drop.y, 0.0f, 0.01f);
+    t.check("grounded", drop.grounded);
+    var slide = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    slide.vx = 4.0f;
+    i = 0;
+    while i < 30 {
+        slide.integrate_swept(-18.0f, dt, &solids, 0.0f);
+        i = i + 1;
+    }
+    t.check("it keeps sliding along the floor", slide.x > 1.5f && slide.y > -0.01f && slide.y < 0.01f);
+    var springy = Body::new(0.0f, 3.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var peak = -10.0f;
+    var bounced = false;
+    i = 0;
+    while i < 150 {
+        springy.integrate_swept(-18.0f, dt, &solids, 0.6f);
+        if springy.vy > 0.5f { bounced = true; }
+        if bounced && springy.y > peak { peak = springy.y; }
+        i = i + 1;
+    }
+    t.check("a swept bounce", bounced && peak > 0.3f && peak < 3.0f);
+
+    t.section("springs and joints");
+    var s1 = Body::new(0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    var s2 = Body::new(3.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+    let spring = Spring::new(1.0f, 40.0f, 2.0f);
+    i = 0;
+    while i < 600 {
+        spring.apply(&mut s1, &mut s2, dt);
+        s1.x = s1.x + s1.vx * dt;
+        s2.x = s2.x + s2.vx * dt;
+        i = i + 1;
+    }
+    t.near("a spring settles at its rest length", s2.x - s1.x, 1.0f, 0.02f);
+    t.near("the middle did not drift (equal masses)", (s1.x + s2.x) / 2.0f, 1.5f, 0.02f);
+    var hung = Body::new(0.0f, -2.0f, 0.0f, 0.2f, 0.2f, 0.2f, 1.0f);
+    let hook = Spring::new(1.0f, 30.0f, 3.0f);
+    i = 0;
+    while i < 900 {
+        hung.integrate(-10.0f, dt);
+        hook.apply_to_point(&mut hung, 0.0f, 0.0f, 0.0f, dt);
+        i = i + 1;
+    }
+    t.check("a weight on a spring hangs below the hook, stretched by gravity (stretch = m g / k = 0.33)", hung.y < -1.2f && hung.y > -1.5f);
+    var pend = Body::new(2.0f, 0.0f, 0.0f, 0.2f, 0.2f, 0.2f, 1.0f);
+    let rod = DistanceJoint::rod(2.0f);
+    var lowest = 0.0f;
+    var worst = 0.0f;
+    i = 0;
+    while i < 300 {
+        pend.integrate(-10.0f, dt);
+        rod.solve_point(&mut pend, 0.0f, 0.0f, 0.0f);
+        let d = __PhysMath::sqrt((pend.x * pend.x + pend.y * pend.y + pend.z * pend.z) as Double) as Float;
+        if d - 2.0f > worst { worst = d - 2.0f; }
+        if 2.0f - d > worst { worst = 2.0f - d; }
+        if pend.y < lowest { lowest = pend.y; }
+        i = i + 1;
+    }
+    t.check("a pendulum keeps its length", worst < 0.05f);
+    t.check("and swings down to about -2", lowest < -1.9f);
+    var weight = Body::new(0.0f, 0.0f, 0.0f, 0.2f, 0.2f, 0.2f, 1.0f);
+    let cord = DistanceJoint::rope(3.0f);
+    weight.x = 1.0f;
+    cord.solve_point(&mut weight, 0.0f, 0.0f, 0.0f);
+    t.near("a rope goes slack when closer than its length", weight.x, 1.0f, 0.0001f);
+    weight.x = 5.0f;
+    weight.vx = 4.0f;
+    cord.solve_point(&mut weight, 0.0f, 0.0f, 0.0f);
+    t.near("and pulls back when stretched", weight.x, 3.0f, 0.001f);
+    t.check("taking the outward speed away", weight.vx < 0.001f);
+    var c1 = Body::new(0.0f, 0.0f, 0.0f, 0.2f, 0.2f, 0.2f, 1.0f);
+    var c2 = Body::new(4.0f, 0.0f, 0.0f, 0.2f, 0.2f, 0.2f, 3.0f);
+    DistanceJoint::rod(2.0f).solve(&mut c1, &mut c2);
+    t.check("the light one moves more", c1.x > 1.4f && c2.x > 3.4f && c2.x - c1.x > 1.99f && c2.x - c1.x < 2.01f);
+    t.finish_and_exit();
+}

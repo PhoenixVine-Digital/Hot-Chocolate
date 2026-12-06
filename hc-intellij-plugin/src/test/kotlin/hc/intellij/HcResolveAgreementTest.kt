@@ -28,11 +28,11 @@ class HcResolveAgreementTest : BasePlatformTestCase() {
     }
 
     // Every name the file itself introduces: fn/struct/enum/let/var/const/static names, parameters, loop and pattern
-    // bindings -- anything written as `NAME:` or after one of those keywords, or inside `|a, b|` / `(a, b)` binders.
+    // bindings -- anything written as `NAME:` (not `name::<T>`, a call with explicit type arguments) or after one of those keywords, or inside `|a, b|` / `(a, b)` binders.
     private fun declaredNames(text: String): Set<String> {
         val names = HashSet<String>()
         Regex("""\b(?:fn|struct|enum|let|var|const|static|for|using|interface|extern\s+class)\s+(?:mut\s+)?([A-Za-z_][A-Za-z_0-9]*)""").findAll(text).forEach { names.add(it.groupValues[1]) }
-        Regex("""([A-Za-z_][A-Za-z_0-9]*)\s*:""").findAll(text).forEach { names.add(it.groupValues[1]) }
+        Regex("""([A-Za-z_][A-Za-z_0-9]*)\s*:(?!:)""").findAll(text).forEach { names.add(it.groupValues[1]) }
         Regex("""\|([^|]*)\|""").findAll(text).forEach { m -> Regex("""[A-Za-z_][A-Za-z_0-9]*""").findAll(m.groupValues[1]).forEach { names.add(it.value) } }
         Regex("""\blet\s*\(([^)]*)\)""").findAll(text).forEach { m -> Regex("""[A-Za-z_][A-Za-z_0-9]*""").findAll(m.groupValues[1]).forEach { names.add(it.value) } }
         Regex("""\{\s*([^{}=]*?)\s*\}\s*=""").findAll(text).forEach { m -> Regex("""[A-Za-z_][A-Za-z_0-9]*""").findAll(m.groupValues[1]).forEach { names.add(it.value) } }

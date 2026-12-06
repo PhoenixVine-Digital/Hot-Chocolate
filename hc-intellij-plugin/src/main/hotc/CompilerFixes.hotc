@@ -437,6 +437,24 @@ fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint
         if text.endsWith("\n") { gap = "\n"; }
         return FxEdit { label: "Create function '" + name + "'", offset: text.length(), text: gap + "fn " + name + "(" + fx_stub_params(range, "") + ") \{\n\}\n", delete: 0 };
     }
+    // `'Cell' for type param 'K' doesn't implement Hashable` (or Eq): a struct used as a `HashMap2` key without the two impls -- derive them
+    if fx_is2(message, "'", "' for type param '") && (message.endsWith("doesn't implement Hashable") || message.endsWith("doesn't implement Eq")) {
+        let st = fx_quoted(message, 0);
+        var at = text.indexOf("struct " + st);
+        while at >= 0 && at + 7 + st.length() < text.length() && fx_is_word_at(text, at + 7 + st.length()) {
+            at = text.indexOf("struct " + st, at + 1);
+        }
+        if at < 0 { return null; }
+        let line_start = text.lastIndexOf("
+", at - 1) + 1;
+        if line_start >= 2 {
+            let prev_start = text.lastIndexOf("
+", line_start - 2) + 1;
+            if text.substring(prev_start, line_start).trim().startsWith("@derive") { return null; }
+        }
+        return FxEdit { label: "Derive Eq and Hash for '" + st + "'", offset: line_start, text: "@derive(Eq, Hash)
+", delete: 0 };
+    }
     if fx_is1(message, "unused variable '") {
         let name = fx_quoted(message, 0);
         return FxEdit { label: "Rename '" + name + "' to '_" + name + "'", offset: start, text: "_", delete: 0 };

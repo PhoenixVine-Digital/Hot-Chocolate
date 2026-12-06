@@ -1,0 +1,345 @@
+// Networking over TCP, written to be polled from a game loop -- `use net;`. See stdlib/README.md. Depends on `vec`, `option`, `result` and `strings`.
+//
+// A message is one string (a JSON text from the `json` module works well). Any text goes through: the line breaks and backslashes in it are escaped on the wire and
+// restored on the other side. Nothing here waits: `poll` gives a message only when one has fully arrived, and `update` accepts waiting clients, so call them every frame.
+//
+// A client:
+//     match net_connect("127.0.0.1", 7777) {
+//         Ok { value: conn } => { ... }                 // conn.send("hello"); and each frame:  match conn.poll() { Some { value: m } => ..., None => {} }
+//         Err { error: why } => print(why),
+//     }
+//
+// A server (a `NetHub` holds every client that connected):
+//     match net_host(7777) { Ok { value: hub } => ..., Err { error: why } => ... }       // port 0 picks a free one (`hub.port()` says which); then, each frame:
+//     hub.update(dt);                                   // take new clients, notice the ones that left
+//     var i = 0;
+//     while i < hub.count() {
+//         match hub.poll(i) { Some { value: m } => hub.broadcast(m), None => {} }
+//         i = i + 1;
+//     }
+//
+// Limits to know about: a message sent is written before `send` returns (it waits a moment if the other side is slow, and gives up and closes after about two seconds),
+// there is no encryption or login, and a lost link is noticed when a send fails or `update` probes it (twice a second), not instantly.
+
+extern class __NetSocket = "java.net.Socket" {
+    fn new(host: String, port: Int) -> Self;
+    fn getInputStream(&self) -> __NetIn;
+    fn getOutputStream(&self) -> __NetOut;
+    fn setSoTimeout(&self, ms: Int);
+    fn setTcpNoDelay(&self, on: Bool);
+    fn close(&self);
+}
+extern class __NetServerSocket = "java.net.ServerSocket" {
+    fn new(port: Int) -> Self;
+    fn accept(&self) -> __NetSocket;
+    fn setSoTimeout(&self, ms: Int);
+    fn getLocalPort(&self) -> Int;
+    fn close(&self);
+}
+extern class __NetIn = "java.io.InputStream" {
+    fn available(&self) -> Int;
+    fn read(&self, buf: [Byte], offset: Int, length: Int) -> Int;
+}
+extern class __NetOut = "java.io.OutputStream" {
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn flush(&self);
+}
+extern class __NetCharset = "java.nio.charset.Charset" {
+    static fn forName(name: String) -> Self;
+    fn encode(&self, s: String) -> __NetBytes;
+    fn decode(&self, b: __NetBytes) -> __NetChars;
+}
+extern class __NetBytes = "java.nio.ByteBuffer" {
+    static fn wrap(data: [Byte], offset: Int, length: Int) -> Self;
+    fn remaining(&self) -> Int;
+    fn get(&self, dst: [Byte]) -> __NetBytes;
+}
+extern class __NetChars = "java.nio.CharBuffer" {
+    fn toString(&self) -> String;
+}
+extern class __NetException = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+// Wire encoding: a message is one line.
+pub fn net_escape(text: String) -> String {
+    return str_replace(str_replace(str_replace(text, "\\", "\\\\"), "\n", "\\n"), "\r", "\\r");
+}
+
+pub fn net_unescape(line: String) -> String {
+    var out = "";
+    var i = 0;
+    while i < line.length() {
+        let c = line.substring(i, i + 1);
+        if c == "\\" && i + 1 < line.length() {
+            let d = line.substring(i + 1, i + 2);
+            if d == "n" { out = out + "\n"; }
+            else if d == "r" { out = out + "\r"; }
+            else { out = out + d; }
+            i = i + 2;
+        } else {
+            out = out + c;
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+// One connection. The bytes that have arrived but do not yet make a whole message wait in `pending` (kept one char per byte, so a split multi-byte letter is safe).
+pub struct NetConn {
+    sock: __NetSocket,
+    input: __NetIn,
+    output: __NetOut,
+    pending: String,
+    alive: Bool,
+}
+
+fn net_latin1() -> __NetCharset {
+    return __NetCharset::forName("ISO-8859-1");
+}
+
+fn net_utf8() -> __NetCharset {
+    return __NetCharset::forName("UTF-8");
+}
+
+fn net_wrap(sock: __NetSocket) -> Result<NetConn, String> {
+    try {
+        sock.setSoTimeout(1);
+        sock.setTcpNoDelay(true);
+        return Result<NetConn, String>::Ok { value: NetConn { sock: sock, input: sock.getInputStream(), output: sock.getOutputStream(), pending: "", alive: true } };
+    } catch (e: __NetException) {
+        return Result<NetConn, String>::Err { error: e.getMessage() };
+    }
+}
+
+// Connects to a server (this waits until it connects or fails).
+pub fn net_connect(host: String, port: Int) -> Result<NetConn, String> {
+    try {
+        return net_wrap(__NetSocket::new(host, port));
+    } catch (e: __NetException) {
+        return Result<NetConn, String>::Err { error: e.getMessage() };
+    }
+}
+
+impl NetConn {
+    // Is the link still up as far as we know.
+    fn is_open(&self) -> Bool {
+        return self.alive;
+    }
+
+    fn close(&mut self) {
+        if self.alive {
+            self.alive = false;
+            try {
+                self.sock.close();
+            } catch (e: __NetException) {
+            }
+        }
+    }
+
+    // Sends one message. False when the link is down (and it is then closed).
+    fn send(&mut self, message: String) -> Bool {
+        if !self.alive { return false; }
+        try {
+            let bytes = net_latin1().encode(net_escape(message) + "\n");
+            // the text is escaped but may still hold non-ASCII letters: send it as UTF-8
+            let utf = net_utf8().encode(net_escape(message) + "\n");
+            let n = utf.remaining();
+            var data = [0 as Byte; n];
+            let _ignored = utf.get(data);
+            self.output.write(data, 0, n);
+            self.output.flush();
+            return true;
+        } catch (e: __NetException) {
+            self.alive = false;
+            return false;
+        }
+    }
+
+    // Reads whatever has arrived (never waits) into `pending`.
+    fn fill(&mut self) {
+        if !self.alive { return; }
+        try {
+            let n = self.input.available();
+            if n > 0 {
+                var buf = [0 as Byte; n];
+                let got = self.input.read(buf, 0, n);
+                if got < 0 {
+                    self.alive = false;
+                } else {
+                    self.pending = self.pending + net_latin1().decode(__NetBytes::wrap(buf, 0, got)).toString();
+                }
+            }
+        } catch (e: __NetException) {
+            self.alive = false;
+        }
+    }
+
+    // Asks the other side's end of the link if it is still there (waits about a millisecond when it is); `is_open` is false afterwards if it left.
+    fn probe(&mut self) {
+        if !self.alive { return; }
+        if self.input.available() > 0 { return; }
+        try {
+            var one = [0 as Byte; 1];
+            let got = self.input.read(one, 0, 1);
+            if got < 0 {
+                self.alive = false;
+            } else if got == 1 {
+                self.pending = self.pending + net_latin1().decode(__NetBytes::wrap(one, 0, 1)).toString();
+            }
+        } catch (e: __NetException) {
+            // nothing arrived inside the timeout: the link is quiet but fine
+        }
+    }
+
+    // The next whole message, or None when none has fully arrived (so call it until it says None to drain a busy link).
+    fn poll(&mut self) -> Option<String> {
+        self.fill();
+        var at = 0;
+        while at < self.pending.length() && self.pending.substring(at, at + 1) != "\n" {
+            at = at + 1;
+        }
+        if at >= self.pending.length() { return None; }
+        let line = self.pending.substring(0, at);
+        self.pending = self.pending.substring(at + 1, self.pending.length());
+        // the line holds the raw bytes one per char: turn them back into text
+        let text = net_utf8().decode(net_latin1().encode(line)).toString();
+        return Some { value: net_unescape(text) };
+    }
+}
+
+// A server: listens on a port and keeps every client that connected. A client's number in the list can change when others leave (`drop_closed`), so use `id_at(i)` for a
+// number that stays the same for as long as that client is connected.
+pub struct NetHub {
+    server: __NetServerSocket,
+    conns: Vec<NetConn>,
+    ids: Vec<Int>,
+    next_id: Int,
+    since_accept: Float,
+    since_probe: Float,
+}
+
+// Starts listening on `port` (0 picks a free one; `hub.port()` says which).
+pub fn net_host(port: Int) -> Result<NetHub, String> {
+    try {
+        let server = __NetServerSocket::new(port);
+        server.setSoTimeout(1);
+        return Result<NetHub, String>::Ok { value: NetHub { server: server, conns: Vec<NetConn> { data: [], len: 0 }, ids: Vec<Int> { data: [], len: 0 }, next_id: 1, since_accept: 1.0f, since_probe: 0.0f } };
+    } catch (e: __NetException) {
+        return Result<NetHub, String>::Err { error: e.getMessage() };
+    }
+}
+
+impl NetHub {
+    fn port(&self) -> Int {
+        return self.server.getLocalPort();
+    }
+
+    // Call every frame with the frame's seconds. Takes in waiting clients (looked for ten times a second, as the look costs about a millisecond), and twice a second checks
+    // that each link is still there. Returns how many clients joined.
+    fn update(&mut self, dt: Float) -> Int {
+        var joined = 0;
+        self.since_accept = self.since_accept + dt;
+        if self.since_accept >= 0.1f {
+            self.since_accept = 0.0f;
+            var more = true;
+            while more {
+                more = false;
+                try {
+                    let sock = self.server.accept();
+                    match net_wrap(sock) {
+                        Ok { value: conn } => {
+                            self.conns.push(conn);
+                            self.ids.push(self.next_id);
+                            self.next_id = self.next_id + 1;
+                            joined = joined + 1;
+                            more = true;
+                        }
+                        Err { error: why } => {}
+                    }
+                } catch (e: __NetException) {
+                    // nobody waiting
+                }
+            }
+        }
+        self.since_probe = self.since_probe + dt;
+        if self.since_probe >= 0.5f {
+            self.since_probe = 0.0f;
+            var i = 0;
+            while i < self.conns.length() {
+                self.conns.get(i).probe();
+                i = i + 1;
+            }
+        }
+        return joined;
+    }
+
+    fn count(&self) -> Int {
+        return self.conns.length();
+    }
+
+    // The number that names client `i` for as long as it stays connected.
+    fn id_at(&self, i: Int) -> Int {
+        return self.ids.get(i);
+    }
+
+    // Where client number `id` is in the list now, or -1.
+    fn index_of_id(&self, id: Int) -> Int {
+        return self.ids.index_of(id);
+    }
+
+    fn is_open(&self, i: Int) -> Bool {
+        return self.conns.get(i).alive;
+    }
+
+    // The next whole message from client `i`.
+    fn poll(&mut self, i: Int) -> Option<String> {
+        return self.conns.get(i).poll();
+    }
+
+    fn send(&mut self, i: Int, message: String) -> Bool {
+        return self.conns.get(i).send(message);
+    }
+
+    // Sends to every client that is still open.
+    fn broadcast(&mut self, message: String) {
+        var i = 0;
+        while i < self.conns.length() {
+            self.conns.get(i).send(message);
+            i = i + 1;
+        }
+    }
+
+    // Takes closed clients out of the list (their messages already read stay read). Returns how many went. Client numbers after them move up.
+    fn drop_closed(&mut self) -> Int {
+        var gone = 0;
+        var i = 0;
+        while i < self.conns.length() {
+            if !self.conns.get(i).alive {
+                self.conns.remove(i);
+                self.ids.remove(i);
+                gone = gone + 1;
+            } else {
+                i = i + 1;
+            }
+        }
+        return gone;
+    }
+
+    // Disconnects client `i` (it stays in the list, closed, until `drop_closed`).
+    fn kick(&mut self, i: Int) {
+        self.conns.get(i).close();
+    }
+
+    fn close(&mut self) {
+        var i = 0;
+        while i < self.conns.length() {
+            self.conns.get(i).close();
+            i = i + 1;
+        }
+        try {
+            self.server.close();
+        } catch (e: __NetException) {
+        }
+    }
+}

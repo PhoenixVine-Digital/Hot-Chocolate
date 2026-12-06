@@ -1,0 +1,88 @@
+// `@rpc` and `@replicated` (`use rpc;` comes with them). A client and a server in one program, with the messages carried by hand (a real game would send them with `use net;`).
+// Every line should print true.
+use vec;
+
+static HP: Int = 100;
+static LOG: String = "";
+
+// a request: the body runs where the message is received
+@rpc
+fn hit(target: String, damage: Int, crit: Bool) {
+    HP = HP - damage;
+    LOG = LOG + target + (if_crit(crit)) + ";";
+}
+
+fn if_crit(c: Bool) -> String {
+    if c { return "!"; }
+    return "";
+}
+
+@rpc
+fn say(text: String, scale: Float, id: Long) {
+    LOG = LOG + text + "|" + "{scale}" + "|" + "{id}" + ";";
+}
+
+@replicated
+struct PlayerState { x: Float, hp: Int, name: String, alive: Bool, id: Long }
+
+fn main() {
+    // as made, a call just runs
+    hit("orc", 10, false);
+    print(HP == 90 && LOG == "orc;");
+
+    // on a client it is a message instead, and nothing runs here
+    rpc_set_remote(true);
+    hit("imp", 25, true);
+    say("line one\nline two", 1.5f, 7000000000L);
+    print(HP == 90);
+    let sent = rpc_take();
+    print(sent.length() == 2);
+    print(rpc_take().length() == 0);
+
+    // the server receives them and the bodies run, with the arguments as the client gave them (a line break in text survives)
+    rpc_set_remote(false);
+    var i = 0;
+    var ran = 0;
+    while i < sent.length() {
+        if rpc_dispatch(sent.get(i)) { ran = ran + 1; }
+        i = i + 1;
+    }
+    print(ran == 2);
+    print(HP == 65);
+    print(LOG == "orc;imp!;line one\nline two|1.5|7000000000;");
+
+    // anything that is not a call to an `@rpc` function is refused
+    print(!rpc_dispatch("main"));
+    print(!rpc_dispatch(rpc_add(rpc_begin("hit"), "orc")));
+    print(!rpc_dispatch(rpc_add(rpc_add(rpc_add(rpc_begin("hit"), "orc"), "notanumber"), "true")));
+    print(HP == 65);
+
+    // a replicated struct has a text form, and only changes are sent
+    let p = PlayerState { x: 2.5f, hp: 40, name: "Ann\nB", alive: true, id: 123456789012L };
+    let text = encode_PlayerState(&p);
+    let q = decode_PlayerState(text);
+    print(q.x == 2.5f && q.hp == 40 && q.name == "Ann\nB" && q.alive && q.id == 123456789012L);
+    var rep = replica_new();
+    print(rep.changed("ann", text));
+    print(!rep.changed("ann", text));
+    let moved = PlayerState { x: 3.0f, hp: 40, name: "Ann\nB", alive: true, id: 123456789012L };
+    print(rep.changed("ann", encode_PlayerState(&moved)));
+    rep.forget("ann");
+    print(rep.changed("ann", encode_PlayerState(&moved)));
+
+    // finer: only the fields that changed go out, and the receiver rebuilds the whole struct from its last text
+    var rep2 = replica_new();
+    var theirs = "";
+    let first = rep2.delta("bob", encode_PlayerState(&p));
+    print(first == encode_PlayerState(&p));                       // the first message is the whole text
+    theirs = rpc_apply_delta(theirs, first);
+    print(rep2.delta("bob", encode_PlayerState(&p)) == "");       // nothing changed, nothing sent
+    let hurt = PlayerState { x: 2.5f, hp: 7, name: "Ann
+B", alive: true, id: 123456789012L };
+    let d = rep2.delta("bob", encode_PlayerState(&hurt));
+    print(d != encode_PlayerState(&hurt) && d.length() < encode_PlayerState(&hurt).length());   // a delta, shorter than the text
+    theirs = rpc_apply_delta(theirs, d);
+    let got = decode_PlayerState(theirs);
+    print(got.hp == 7 && got.x == 2.5f && got.name == "Ann
+B" && got.id == 123456789012L);
+}

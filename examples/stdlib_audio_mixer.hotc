@@ -7,7 +7,7 @@ extern class SleepAud = "java.lang.Thread" {
 }
 
 fn main() {
-    let path = "../Marshmallow/assets/beep.wav";
+    let path = "../Marshmallow/samples/marshmallow-demo/assets/beep.wav";
     var mixer = Mixer::open(44100, 80);
     let beep = mixer.load(path);
     print("loaded: {mixer.samples.get(beep).data.length > 100}");

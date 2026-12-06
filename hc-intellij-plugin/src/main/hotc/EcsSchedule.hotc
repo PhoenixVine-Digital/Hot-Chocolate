@@ -1,0 +1,15 @@
+module hc.intellij.front;
+
+// The ECS schedule of a program: which `system`s run in which order, and which of them run in parallel. The compiler works it out while
+// it checks (the same report `--explain-schedule` prints); this just runs the analysis and hands the text over to the schedule panel.
+
+pub fn es_schedule(all: [String]) -> String {
+    var sources = vec_of(all[0]);
+    var next = 1;
+    while next < all.length {
+        sources.push(all[next]);
+        next = next + 1;
+    }
+    analyze_sources(&sources, 17);
+    return LAST_SCHEDULE_TEXT;
+}

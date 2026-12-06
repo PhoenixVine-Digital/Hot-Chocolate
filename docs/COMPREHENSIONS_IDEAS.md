@@ -146,7 +146,12 @@ under one new `Expr` variant's own `gen_expr` arm.
 
 ## Explicitly deferred (not silently dropped — tracked here)
 
-- Multiple `for` clauses / cartesian products (`for x in xs for y in ys`).
+- ~~Multiple `for` clauses / cartesian products~~ — **built, 2026-12-05**: `[a + b for a in xs for b in ys if ...]`,
+  any number of clauses, each with its own optional `if`, leftmost clause outermost. The parser builds the
+  inner clauses as `__flatten(Comprehension ...)` in the result position (an ordinary `Call` marker, so every
+  existing pass that walks a result expression reaches the inner clause unchanged); the checker checks the inner
+  clause against the SAME declared `Vec<T>`, and `gen_comprehension_loop` runs its loop into the same result
+  slot. See `examples/comprehension_clauses.hotc`.
 - ~~Tuple results~~ — **unblocked, 2026-09-17**: `stdlib/tuple.hotc`'s own `Tuple2<A, B>` (an
   ordinary two-type-param generic struct, needing zero new compiler machinery) means `[tuple2(x, x
   * x) for x in nums]` -- a real tuple-shaped comprehension result -- already works TODAY, no
@@ -161,17 +166,34 @@ under one new `Expr` variant's own `gen_expr` arm.
   `Vec<Int>`/`Vec<String>`, already registered elsewhere) got a real `NoSuchMethodError` at RUNTIME
   even though checking/codegen both reported success. Verified against `examples/
   tuple_and_comprehension.hotc`.
-- Nested comprehensions (`[[y for y in row] for row in grid]`).
-- The ECS-flavored extension floated in the original proposal (`[entity for entity in world if
-  entity.has<Health>()]`) — genuinely interesting given this project's own ECS/codegen work, but a
-  separate design question: `world` isn't a `Vec<T>`/array at all (it's the opaque, archetype-
-  backed `World` struct `stdlib/ecs.hotc` defines), so iterating it would need an entirely
-  different `iter_expr` shape than anything this doc's own architecture section covers. Worth its
-  own follow-up once plain-collection comprehensions are proven, not attempted here.
+- ~~Nested comprehensions~~ (`[[y for y in row] for row in grid]`) — **built, 2026-12-05**: with a declared
+  `Vec<Vec<T>>` the inner comprehension is checked and generated against the element type (a `Vec<T>`).
+- ~~The ECS-flavored extension~~ — **works today, 2026-12-05**, with no comprehension change: `world.ids(T)` is a
+  `Vec<Int>`, so `[f(id) for id in world.ids(Name)]` is an ordinary comprehension (see
+  `examples/ecs_comprehension.hotc`). A `for entity in world` form with `has<Health>()` is not built.
 - A `Set`/`Map`-shaped comprehension (`{x for x in xs}`, `{k: v for k, v in pairs}`) — this doc's
   whole architecture assumes a `Vec<T>` result; a hashed-collection-shaped comprehension would
   need its own separate design pass once `HashMap`/`HashMap2`/a future `HashSet` are the target,
   not attempted here.
+
+- ~~`return` position~~ — **built, 2026-12-05**: `return [x * x for x in xs];` in a function declared `-> Vec<T>` uses
+  the return type as the comprehension's type (`examples/comprehension_clauses.hotc`).
+- ~~Declared type required~~ — **lifted, 2026-12-05**: a comprehension is an ordinary expression now (an unannotated
+  `let`, a call argument, an assignment, a method receiver, an operand). The checker infers `Vec<R>` from the result
+  expression's type. The code generator still has no type query, so it creates the result vector lazily: the slot starts
+  null, the first push builds `Vec$R` (the type is known once the result expression has been generated), and a
+  comprehension that matched nothing builds the empty vector after the loop. With a declared type (`let`, `return`) the
+  vector is built up front as before and a mismatching result is still an error. See `examples/comprehension_infer.hotc`.
+- ~~Set/map comprehensions~~ — **built, 2026-12-05**: `{x for x in xs}` and `{k: v for x in xs if c}` (any number of
+  `for` clauses). The parser builds the ordinary comprehension inside a marker call, `__set_of(...)` or `__map_of(...)`
+  with a `tuple2(k, v)` result; it also switches on `use collections` (which now brings `tuple` with it). The checker infers
+  the element type and picks the collection from it: String keys give `HashSet`/`HashMap<V>`, Int keys `IntHashSet`/
+  `IntHashMap<V>`, any other map key a `HashMap2<K, V>` (needs `Hashable` + `Eq`, e.g. `@derive(Eq, Hash)`); a set of
+  anything but String or Int is an error. The result `Vec` is handed to a helper in `stdlib/collections.hotc`
+  (`hash_set_from_vec`, `hash_map_from_pairs`, ...); the generic ones are called by instantiation name
+  (`hash_map_from_pairs$Int`) because the code generator reads a type argument off one parameter only and the
+  value type here sits two levels down in `Vec<Tuple2<K, V>>`. A later duplicate key replaces an earlier one. The empty map
+  gets its type from a `no_bucket_*` helper that takes the pair list. See `examples/comprehension_collections.hotc`.
 
 ## Resolved decisions
 

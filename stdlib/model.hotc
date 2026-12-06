@@ -497,6 +497,13 @@ impl Model {
             world.push(model_world(i, &locals, &self.nodes, 0));
             i = i + 1;
         }
+        let skin_mats = self.pack_skins(&world);
+        return Pose { world: world, skin_mats: skin_mats };
+    }
+
+    // The joint matrices of every skin for node places `world` (each joint's place times its inverse bind matrix, as 16 numbers each, row by row). `pose_from` makes
+    // them with the pose; call it again (`pose.skin_mats = model.pack_skins(&pose.world)`) after changing `pose.world` by hand, which is what `ik_two_bone` does.
+    fn pack_skins(&self, world: &Vec<Mat4>) -> Vec<Vec<Float>> {
         var skin_mats = Vec<Vec<Float>> { data: [], len: 0 };
         var sk = 0;
         while sk < self.skins.length() {
@@ -519,7 +526,7 @@ impl Model {
             skin_mats.push(flat);
             sk = sk + 1;
         }
-        return Pose { world: world, skin_mats: skin_mats };
+        return skin_mats;
     }
 
     // Where every node is `seconds` into animation `anim` (it repeats; -1 or a number with no animation is the rest pose).
@@ -672,6 +679,8 @@ impl Model {
             if model_is_under(&self.nodes, i, mid) { pose.world.set(i, spin2.multiply(&pose.world.get(i))); }
             i = i + 1;
         }
+        // (the matrices a skinned part is drawn with were made from the places before the bend)
+        pose.skin_mats = self.pack_skins(&pose.world);
     }
 
     // Where node `node` of the pose is in the world, with the model drawn by `placement(x, y, z, height, yaw)` (the numbers given to `draw_model_pose`).
@@ -755,7 +764,7 @@ pub struct GlBuf {
 }
 
 // What a model is being built from.
-struct GlLoad {
+pub struct GlLoad {
     doc: Json,
     dir: String,
     bufs: Vec<GlBuf>,
@@ -770,7 +779,7 @@ struct GlLoad {
 }
 
 // One element source: where `count` elements of `ncomp` numbers of type `comp` start in a buffer, and how far apart they are.
-struct GlAcc {
+pub struct GlAcc {
     ok: Bool,
     buf: Int,
     at: Int,
@@ -1600,7 +1609,7 @@ impl Layer {
 // ---- Blockbench ----
 
 // What a .bbmodel is being built from.
-struct BbLoad {
+pub struct BbLoad {
     doc: Json,
     // the pictures stored in the file, and how many pixels wide and high the UV rectangles count on each
     tex_list: Vec<ImagePixels>,

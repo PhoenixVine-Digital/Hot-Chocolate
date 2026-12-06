@@ -1,4 +1,4 @@
-// GPU compute runtime -- backs `@gpu fn ...` (see `IDEAS.md`'s own "`@gpu` -- GPU compute
+// GPU compute runtime -- backs `@gpu fn ...` (the now-removed `IDEAS.md`'s "`@gpu` -- GPU compute
 // functions" entry and `Driver.hotc`'s own `rewrite_gpu_fns` header for the full design). `use
 // gpu;` alongside at least one `@gpu` fn is REQUIRED -- `Driver.hotc` throws a real, named error
 // otherwise. No dependency on any other stdlib topic (declares its own small extern surface
@@ -8,7 +8,7 @@
 // own header, bumped to request 4.3 for exactly this) before any of these are called.
 //
 // **Real, disclosed limitation: NOT run-tested.** This repo has no LWJGL jar on its own classpath
-// and no display/GPU in this development environment (see `IDEAS.md`'s own "Scoping pass" note) --
+// and no display/GPU in this development environment (the now-removed `IDEAS.md`'s "Scoping pass" note) --
 // every extern signature here was written to match LWJGL's real, documented method shapes, and the
 // compile-time half (parsing/`@gpu` subset validation/GLSL text emission) IS verified, but the
 // actual buffer-upload/dispatch/readback sequence below has never been run against a real GPU.
@@ -173,7 +173,7 @@ pub fn gpu_set_uniform_bool(program: Int, name: String, value: Bool) {
 // `count` is the dispatch's own thread count (`Driver.hotc`'s own `build_gpu_dispatcher_fn` passes
 // the first buffer param's `.length()`) -- `local_size_x = 256` is hardcoded on the GLSL side
 // (`gen_gpu_glsl`), so the group count here just has to cover every thread, real tuning deferred
-// (see `IDEAS.md`'s own "Workgroup size" note).
+// (the now-removed `IDEAS.md`'s "Workgroup size" note).
 pub fn gpu_dispatch(program: Int, count: Int) {
     GL20Gpu::glUseProgram(program);
     let groups = (count + 255) / 256;

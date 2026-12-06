@@ -386,9 +386,23 @@ fn rf_binding_kinds() -> Vec<TiType> {
 
 // the name of the first element of `kind` inside `scope` whose declared name is `name`
 fn rf_first_declared(scope: &TiElem, kind: TiType, name: String) -> Vec<TiElem> {
+    let is_comp = kind == Et::COMPREHENSION_EXPR;
     let all = ti_all_of(scope, kind);
     var i = 0;
     while i < all.length() {
+        if is_comp {
+            // `[e for x in xs for y in ys]` declares one variable per clause: every direct IDENT child is one
+            let kids = ti_kids(&all.get(i));
+            var k = 0;
+            while k < kids.length() {
+                if ti_is(&kids.get(k), Tt::IDENT) && kids.get(k).getText() == name {
+                    var found = Vec<TiElem> { data: [], len: 0 };
+                    found.push(kids.get(k));
+                    return found;
+                }
+                k = k + 1;
+            }
+        }
         let n = ti_name_el(&all.get(i));
         i = i + 1;
         if n.length() > 0 && n.get(0).getText() == name { return n; }

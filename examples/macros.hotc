@@ -1,4 +1,4 @@
-// Basic macros -- see IDEAS.md's own "Macros" entry. Three shapes: `macro name(p1, ...) { expr }`
+// Basic macros -- the now-removed IDEAS.md's "Macros" entry. Three shapes: `macro name(p1, ...) { expr }`
 // (an EXPRESSION macro, invoked `name!(args)` anywhere a value is expected), `macro name(p1,
 // ...) { stmt1; stmt2; ... }` (a STATEMENT macro, invoked `name!(args);` only at statement
 // position, spliced directly into the enclosing block), and `macro name(p1, ...) { fn item_name

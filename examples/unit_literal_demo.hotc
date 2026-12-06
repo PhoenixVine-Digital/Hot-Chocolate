@@ -1,5 +1,5 @@
 // Postfix unit-literal syntax -- `20.ticks` for a real, already-shipped `unit Ticks(Int);`
-// declaration (see `IDEAS.md`'s own "Units-as-types" entry). `unit Name(Base);` already generates
+// declaration (see ARCHITECTURE.md's "Units" section). `unit Name(Base);` already generates
 // a real `struct Name { value: Base }` plus operators and a free ctor fn named after the lowercase
 // unit (`ticks(v: Int) -> Ticks`) -- `20.ticks` is sugar for `ticks(20)`, resolved by a
 // whole-program rewrite pass (`Driver.hotc`'s own `rewrite_unit_literals`), zero lexer/parser

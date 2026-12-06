@@ -1,0 +1,105 @@
+// `use dialogue;` -- branching conversations with facts, and `use locale;` -- text tables with fallback and `{name}` fill-ins. Every line should print true.
+use dialogue;
+use locale;
+use json;
+use vec;
+
+fn node(speaker: String, text: String, next: String) -> Json {
+    var n = json_object();
+    json_set(&n, "speaker", json_str(speaker));
+    json_set(&n, "text", json_str(text));
+    if next != "" { json_set(&n, "next", json_str(next)); }
+    return n;
+}
+
+fn option(label: String, goto: String, cond: String) -> Json {
+    var o = json_object();
+    json_set(&o, "label", json_str(label));
+    json_set(&o, "goto", json_str(goto));
+    if cond != "" { json_set(&o, "if", json_str(cond)); }
+    return o;
+}
+
+fn main() {
+    // ---- built in code ----
+    var talk = Dialogue::new();
+    talk.say("hello", "Guard", "Halt. Who goes there?", "ask");
+    talk.ask("ask", "Guard", "Well?");
+    talk.option("ask", "I have the pass.", "let_in", "has_pass");
+    talk.option("ask", "Just passing through.", "refuse", "");
+    talk.option("ask", "I have no pass.", "refuse", "!has_pass");
+    talk.say("let_in", "Guard", "Go on through.", "");
+    talk.say("refuse", "Guard", "Not today.", "");
+    talk.on_enter("refuse", "was_refused");
+
+    print(talk.finished());                                                      // true: nothing started
+    talk.start("hello");
+    print(!talk.finished() && talk.current() == "hello" && talk.speaker() == "Guard" && talk.text() == "Halt. Who goes there?");   // true
+    print(talk.option_count() == 0 && talk.advance() && talk.current() == "ask");   // true: a plain line goes on
+    // without the pass: two choices (the first needs the fact; the "no pass" one needs it false)
+    print(talk.option_count() == 2 && talk.option_label(0) == "Just passing through." && talk.option_label(1) == "I have no pass.");   // true
+    print(!talk.advance());                                                      // true: there are choices: advance does nothing
+    print(!talk.choose(5) && talk.current() == "ask");                          // true: no such choice
+    print(talk.choose(0) && talk.current() == "refuse" && talk.fact("was_refused"));   // true: entering sets the fact
+    print(talk.advance() && talk.finished() && talk.text() == "");              // true: the last line ends it
+
+    // with the pass: a different set of choices, and the pass one leads to "let_in"
+    talk.set_fact("has_pass", true);
+    talk.start("ask");
+    print(talk.option_count() == 2 && talk.option_label(0) == "I have the pass." && talk.option_label(1) == "Just passing through.");   // true
+    print(talk.choose(0) && talk.current() == "let_in" && talk.text() == "Go on through.");   // true
+    talk.advance();
+    print(talk.finished() && talk.fact("has_pass") && !talk.fact("nothing"));    // true
+
+    // a start that does not exist is just finished
+    talk.start("nowhere");
+    print(talk.finished());                                                      // true
+
+    // ---- from JSON ----
+    var nodes = json_object();
+    var a = node("Ann", "Hi there.", "q");
+    json_set(&nodes, "a", a);
+    var q = node("Ann", "Coming?", "");
+    json_set(&q, "sets", json_str("asked"));
+    var opts = json_array();
+    json_push(&opts, option("Yes", "yes", ""));
+    json_push(&opts, option("Only with a map", "yes", "has_map"));
+    json_set(&q, "options", opts);
+    json_set(&nodes, "q", q);
+    json_set(&nodes, "yes", node("Ann", "Great!", ""));
+    var doc = json_object();
+    json_set(&doc, "nodes", nodes);
+    var d = dialogue_from_json(&doc);
+    d.start("a");
+    print(d.text() == "Hi there." && d.advance() && d.current() == "q" && d.fact("asked"));   // true: the node set a fact
+    print(d.option_count() == 1 && d.option_label(0) == "Yes");                  // true: the map option is hidden
+    d.set_fact("has_map", true);
+    print(d.option_count() == 2);                                                // true: now it is offered
+    print(d.choose(1) && d.text() == "Great!");                                  // true
+
+    // ---- locale ----
+    var english = json_object();
+    json_set(&english, "menu.play", json_str("Play"));
+    json_set(&english, "menu.quit", json_str("Quit"));
+    json_set(&english, "found", json_str("You found \{count} \{item}!"));
+    var french = json_object();
+    json_set(&french, "menu.play", json_str("Jouer"));
+    json_set(&french, "found", json_str("Vous avez trouve \{count} \{item} !"));
+    var text = Locale::new();
+    print(text.load(&english) == 3 && text.count() == 3 && text.get("menu.play") == "Play");   // true
+    var fr = Locale::new();
+    fr.load(&french);
+    text.load(&french);
+    print(text.get("menu.play") == "Jouer" && text.get("menu.quit") == "Quit" && text.count() == 3);   // true: the missing key falls back to English
+    print(text.get("nothing.here") == "[nothing.here]" && !text.has("nothing.here") && text.has("menu.quit"));   // true: a missing key shows up
+    var names = vec_of("count");
+    names.push("item");
+    var values = vec_of("3");
+    values.push("keys");
+    print(text.format("found", &names, &values) == "Vous avez trouve 3 keys !");   // true
+    text.set("coins", "You have \{n} coins and \{x}");
+    print(text.format1("coins", "n", "5") == "You have 5 coins and \{x}");        // true: a name with no value stays
+    let missing = locale_missing(&text, &fr);
+    print(missing.length() == 2 && missing.get(0) == "menu.quit" && missing.get(1) == "coins");   // true: what the French table still lacks
+    print(text.all_keys().length() == 4);                                        // true
+}

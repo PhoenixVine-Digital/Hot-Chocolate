@@ -36,6 +36,8 @@ class HCFormattingModelBuilder : FormattingModelBuilder {
     private fun collectLeaves(node: ASTNode, out: MutableList<ASTNode>) {
         var child = node.firstChildNode
         while (child != null) {
+            // whitespace is the formatter's business, not a block: a group that started at the whitespace before its first token would not own that token's indent
+            if (child.elementType == com.intellij.psi.TokenType.WHITE_SPACE) { child = child.treeNext; continue }
             if (child.firstChildNode == null) out.add(child) else collectLeaves(child, out)
             child = child.treeNext
         }

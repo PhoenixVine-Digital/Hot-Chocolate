@@ -397,9 +397,9 @@ and DID each need exactly this kind of individually-designed support.
   redefined the running classes within its poll window; the server's
   own log switched to the new text within seconds. See `Ganache`'s own
   `hotreload/build.md` for rebuilding the agent jar itself.
-- **Native Mixin support belongs in `IDEAS.md`, and at a different
-  scale than everything else here.** See `IDEAS.md`'s own "Mixins"
-  entry: the pragmatic version compiles HC syntax down to real,
+- **Native Mixin support is at a different scale than everything else
+  here** (it has since shipped, and its backlog entry in `IDEAS.md` is gone):
+  the pragmatic version compiles HC syntax down to real,
   standard `@Mixin`-annotated output the existing SpongePowered Mixin
   framework already processes, not a from-scratch ASM bytecode-
   patching engine living inside HC's own compiler. The latter is

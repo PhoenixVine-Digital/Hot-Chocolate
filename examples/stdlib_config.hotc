@@ -1,0 +1,138 @@
+// `use config;` checked with `use testing;`. A good run prints one line: "config: N passed, 0 failed".
+use config;
+use testing;
+use fs;
+use vec;
+use result;
+
+fn sample() -> String {
+    var s = "# a game\n";
+    s = s + "title = \"My Game\"   # shown in the window bar\n";
+    s = s + "\n";
+    s = s + "[window]\n";
+    s = s + "width = 1280\n";
+    s = s + "height=720\n";
+    s = s + "fullscreen = no\n";
+    s = s + "; another comment\n";
+    s = s + "[audio]   # sound\n";
+    s = s + "volume = 0.8\n";
+    s = s + "devices = speakers, 'head phones', \"third\"\n";
+    s = s + "tags = [a, b, c]\n";
+    s = s + "motto = say \"hi\" #not a comment? yes it is\n";
+    s = s + "quoted = \"has # and ; inside\"\n";
+    s = s + "literal = 'C:\\games\\x'\n";
+    s = s + "escapes = \"line1\\nline2\\t\\\"q\\\"\"\n";
+    s = s + "[a.b]\n";
+    s = s + "deep = 1\n";
+    s = s + "[window]\n";
+    s = s + "width = 1920\n";
+    return s;
+}
+
+fn main() {
+    var t = Tests::new("config");
+
+    t.section("reading");
+    let cfg = config_parse(sample()).expect("the sample parses");
+    t.eq_str("a name in no section", cfg.get("title", "?"), "My Game");
+    t.eq_int("a number in a section", cfg.get_int("window.height", 0), 720);
+    t.eq_int("the last one wins", cfg.get_int("window.width", 0), 1920);
+    t.check("no / yes / on", !cfg.get_bool("window.fullscreen", true) && cfg.get_bool("missing", true));
+    t.near("a float", cfg.get_float("audio.volume", 0.0f), 0.8f, 0.0001f);
+    let devices = cfg.get_list("audio.devices");
+    t.check("a list with quotes", devices.length() == 3 && devices.get(1) == "head phones" && devices.get(2) == "third");
+    let tags = cfg.get_list("audio.tags");
+    t.check("a list in brackets", tags.length() == 3 && tags.get(0) == "a" && tags.get(2) == "c");
+    t.eq_int("a missing list is empty", cfg.get_list("nothing").length(), 0);
+    t.eq_str("a comment ends an unquoted value", cfg.get("audio.motto", "?"), "say \"hi\"");
+    t.eq_str("quotes keep # and ;", cfg.get("audio.quoted", "?"), "has # and ; inside");
+    t.eq_str("single quotes keep everything", cfg.get("audio.literal", "?"), "C:\\games\\x");
+    t.eq_str("escapes", cfg.get("audio.escapes", "?"), "line1\nline2\t\"q\"");
+    t.eq_int("a dotted section", cfg.get_int("a.b.deep", 0), 1);
+    t.eq_int("a bad number falls back", cfg.get_int("title", 7), 7);
+    t.eq_str("a missing name falls back", cfg.get("nope", "dflt"), "dflt");
+    t.check("has", cfg.has("window.width") && !cfg.has("window.depth"));
+
+    t.section("sections");
+    let secs = cfg.sections();
+    t.check("sections in order", secs.length() == 3 && secs.get(0) == "window" && secs.get(1) == "audio" && secs.get(2) == "a.b");
+    let wk = cfg.keys_in("window");
+    t.check("keys in a section", wk.length() == 3 && wk.get(0) == "width" && wk.get(1) == "height");
+    t.check("keys in no section", cfg.keys_in("").length() == 1);
+
+    t.section("writing");
+    let text = cfg.to_text();
+    let again = config_parse(text).expect("what we wrote parses");
+    t.check("write then read gives the same", again.length() == cfg.length() && again.get("audio.escapes", "") == cfg.get("audio.escapes", "x") && again.get("audio.quoted", "") == cfg.get("audio.quoted", "x") && again.get("audio.literal", "") == cfg.get("audio.literal", "x") && again.get_int("window.width", 0) == 1920);
+    t.check("the text has headers", text.contains("[window]") && text.contains("[audio]") && text.startsWith("title = "));
+    var made = Config::new();
+    made.set("name", "  padded  ");
+    made.set_int("level.number", 3);
+    made.set_bool("level.hard", true);
+    made.set_float("level.speed", 1.5f);
+    made.set("level.empty", "");
+    let back = config_parse(made.to_text()).expect("parses");
+    t.check("spaces survive", back.get("name", "") == "  padded  ");
+    t.check("typed setters", back.get_int("level.number", 0) == 3 && back.get_bool("level.hard", false) && back.get_float("level.speed", 0.0f) == 1.5f);
+    t.check("an empty value", back.has("level.empty") && back.get("level.empty", "x") == "");
+    made.remove("level.number");
+    t.check("remove", !made.has("level.number") && made.length() == 4);
+
+    t.section("combining");
+    var base = Config::new();
+    base.set_int("window.width", 800);
+    base.set_int("window.height", 600);
+    base.merge(&cfg);
+    t.check("a file lies over the defaults", base.get_int("window.width", 0) == 1920 && base.get_int("window.height", 0) == 720);
+    var env = Config::new();
+    env.set("path.to", "default");
+    env.apply_env("HC_SURELY_NOT_SET_12345_");
+    t.eq_str("no variable means no change", env.get("path.to", ""), "default");
+    var envp = Config::new();
+    envp.set("path", "default");
+    envp.apply_env("");
+    t.check("a set variable overrides (PATH exists everywhere)", envp.get("path", "") != "default");
+
+    t.section("files");
+    let path = "config_example_test.ini";
+    match made.save(path) {
+        Ok { value: done } => { t.check("saved", fs_exists(path)); }
+        Err { error: why } => { t.fail("save", why); }
+    }
+    match config_load(path) {
+        Ok { value: loaded } => { t.check("loaded back", loaded.get_float("level.speed", 0.0f) == 1.5f && loaded.get_bool("level.hard", false)); }
+        Err { error: why } => { t.fail("load", why); }
+    }
+    fs_delete(path);
+    match config_load("no_such_file_12345.ini") {
+        Ok { value: x } => { t.fail("missing file", "should be an error"); }
+        Err { error: why } => { t.check("a missing file is an error", why.length() > 0); }
+    }
+
+    t.section("mistakes");
+    match config_parse("a = 1\nthis line has no equals\n") {
+        Ok { value: x } => { t.fail("no equals", "should be an error"); }
+        Err { error: why } => { t.eq_str("no equals", why, "line 2: expected name = value"); }
+    }
+    match config_parse("[open\n") {
+        Ok { value: x } => { t.fail("open bracket", "should be an error"); }
+        Err { error: why } => { t.eq_str("open bracket", why, "line 1: missing ]"); }
+    }
+    match config_parse("[]\n") {
+        Ok { value: x } => { t.fail("empty section", "should be an error"); }
+        Err { error: why } => { t.eq_str("empty section", why, "line 1: empty section name"); }
+    }
+    match config_parse("= 3\n") {
+        Ok { value: x } => { t.fail("no name", "should be an error"); }
+        Err { error: why } => { t.eq_str("no name", why, "line 1: missing name before ="); }
+    }
+    match config_parse("x = \"never closed\n") {
+        Ok { value: x } => { t.fail("open quote", "should be an error"); }
+        Err { error: why } => { t.eq_str("open quote", why, "line 1: missing closing quote"); }
+    }
+    match config_parse("x = \"a\" b\n") {
+        Ok { value: x } => { t.fail("text after quote", "should be an error"); }
+        Err { error: why } => { t.eq_str("text after quote", why, "line 1: text after the closing quote"); }
+    }
+    t.finish_and_exit();
+}

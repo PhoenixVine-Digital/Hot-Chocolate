@@ -1,4 +1,4 @@
-// "class(...)" as a general expression -- see IDEAS.md's own "Class literals as a general
+// "class(...)" as a general expression -- the now-removed IDEAS.md's "Class literals as a general
 // expression" entry (found chasing hotc-mc's own networking bindings: SimpleChannel::
 // registerMessage needs a real java.lang.Class value, and this used to only exist inside an
 // annotation's own arguments). Real usage against java.lang.Class itself -- getName()/

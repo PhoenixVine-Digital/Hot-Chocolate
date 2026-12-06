@@ -1,0 +1,396 @@
+// Config files you write by hand -- `use config;`. See stdlib/README.md. Depends on `vec`, `strings`, `option`, `result` and `fs`.
+// (`settings` keeps a game's options as JSON; this reads the friendlier `name = value` text format, with `[sections]` and comments.)
+//
+//     # game.ini
+//     title = "My Game"           # a comment after a value
+//     [window]
+//     width = 1280
+//     fullscreen = no
+//     [audio]
+//     volume = 0.8
+//     devices = speakers, headphones
+//
+//     match config_load("game.ini") {
+//         Ok { value: cfg } => {
+//             print(cfg.get("title", "untitled"));                // My Game
+//             print(cfg.get_int("window.width", 800));            // 1280  (a name inside a section is `section.name`)
+//             print(cfg.get_bool("window.fullscreen", true));     // false
+//             print(cfg.get_list("audio.devices").length());      // 2
+//         }
+//         Err { error: why } => print(why),                       // "game.ini: line 4: expected name = value"
+//     }
+//
+// Format: one `name = value` per line; `[section]` lines start a section (its names are looked up as `section.name`, and a section may itself contain dots); a line starting with `#` or `;` is a comment,
+// and so is the end of a value after a space and `#` or `;`. Text in "double quotes" may use \n \t \" \\ and keeps spaces, `#` and `;`; 'single quotes' keep everything as it is.
+// When a name is given twice the last one wins. `get_bool` understands true/false, yes/no, on/off and 1/0. Every `get` takes the value to use when the name is missing (or is not a number, for `get_int`/`get_float`).
+
+extern class __CfgSys = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+pub struct Config {
+    names: Vec<String>,
+    values: Vec<String>,
+}
+
+fn cfg_empty_list() -> Vec<String> {
+    var v = vec_of("");
+    v.clear();
+    return v;
+}
+
+fn cfg_char(s: String, i: Int) -> Int {
+    return s.codePointAt(i);
+}
+
+// The index of a comment marker (# or ;) that has a space or tab before it, or -1.
+fn cfg_comment_start(s: String) -> Int {
+    var i = 1;
+    while i < s.length() {
+        let c = cfg_char(s, i);
+        if (c == 35 || c == 59) && (cfg_char(s, i - 1) == 32 || cfg_char(s, i - 1) == 9) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// Is what is left after a closing quote or bracket empty or a comment?
+fn cfg_only_comment(rest: String) -> Bool {
+    let r = rest.trim();
+    if r.length() == 0 { return true; }
+    let c = cfg_char(r, 0);
+    return c == 35 || c == 59;
+}
+
+// Turns the text after `=` into the value: unquoted text loses its comment and surrounding spaces; quoted text is read up to its closing quote.
+fn cfg_value(raw: String) -> Result<String, String> {
+    let s = raw.trim();
+    if s.length() == 0 { return Ok { value: "" }; }
+    let first = cfg_char(s, 0);
+    if first == 34 {
+        var out = "";
+        var i = 1;
+        while i < s.length() {
+            let c = cfg_char(s, i);
+            if c == 92 && i + 1 < s.length() {
+                let n = s.substring(i + 1, i + 2);
+                if n == "n" { out = out + "\n"; }
+                else if n == "t" { out = out + "\t"; }
+                else if n == "\"" { out = out + "\""; }
+                else if n == "\\" { out = out + "\\"; }
+                else { out = out + "\\" + n; }
+                i = i + 2;
+            } else if c == 34 {
+                if !cfg_only_comment(s.substring(i + 1)) { return Err { error: "text after the closing quote" }; }
+                return Ok { value: out };
+            } else {
+                out = out + s.substring(i, i + 1);
+                i = i + 1;
+            }
+        }
+        return Err { error: "missing closing quote" };
+    }
+    if first == 39 {
+        let end = s.indexOf("'", 1);
+        if end < 0 { return Err { error: "missing closing quote" }; }
+        if !cfg_only_comment(s.substring(end + 1)) { return Err { error: "text after the closing quote" }; }
+        return Ok { value: s.substring(1, end) };
+    }
+    let cut = cfg_comment_start(s);
+    if cut >= 0 { return Ok { value: s.substring(0, cut).trim() }; }
+    return Ok { value: s };
+}
+
+// Does this value need quotes to be read back the same?
+fn cfg_needs_quotes(v: String) -> Bool {
+    if v.length() == 0 { return false; }
+    if v != v.trim() { return true; }
+    var i = 0;
+    while i < v.length() {
+        let c = cfg_char(v, i);
+        if c == 35 || c == 59 || c == 34 || c == 92 || c == 10 || c == 9 || c == 13 { return true; }
+        i = i + 1;
+    }
+    let f = cfg_char(v, 0);
+    return f == 39;
+}
+
+fn cfg_quote(v: String) -> String {
+    if !cfg_needs_quotes(v) { return v; }
+    var out = "\"";
+    var i = 0;
+    while i < v.length() {
+        let c = cfg_char(v, i);
+        if c == 34 { out = out + "\\\""; }
+        else if c == 92 { out = out + "\\\\"; }
+        else if c == 10 { out = out + "\\n"; }
+        else if c == 9 { out = out + "\\t"; }
+        else if c == 13 { }
+        else { out = out + v.substring(i, i + 1); }
+        i = i + 1;
+    }
+    return out + "\"";
+}
+
+// The part of a full name before its last dot ("" when there is none).
+fn cfg_section_of(full: String) -> String {
+    let d = full.lastIndexOf(".");
+    if d < 0 { return ""; }
+    return full.substring(0, d);
+}
+
+// Reads config text. A mistake is reported as `line N: ...`.
+pub fn config_parse(text: String) -> Result<Config, String> {
+    var cfg = Config { names: cfg_empty_list(), values: cfg_empty_list() };
+    let lines = str_lines(text);
+    var section = "";
+    var n = 0;
+    while n < lines.length() {
+        let line = lines.get(n).trim();
+        let num = n + 1;
+        n = n + 1;
+        if line.length() == 0 { continue; }
+        let c = cfg_char(line, 0);
+        if c == 35 || c == 59 { continue; }
+        if c == 91 {
+            let close = line.indexOf("]");
+            if close < 0 { return Err { error: "line {num}: missing ]" }; }
+            if !cfg_only_comment(line.substring(close + 1)) { return Err { error: "line {num}: text after ]" }; }
+            let name = line.substring(1, close).trim();
+            if name.length() == 0 { return Err { error: "line {num}: empty section name" }; }
+            section = name;
+            continue;
+        }
+        let eq = line.indexOf("=");
+        if eq < 0 { return Err { error: "line {num}: expected name = value" }; }
+        let key = line.substring(0, eq).trim();
+        if key.length() == 0 { return Err { error: "line {num}: missing name before =" }; }
+        match cfg_value(line.substring(eq + 1)) {
+            Ok { value: v } => {
+                var full = key;
+                if section.length() > 0 { full = section + "." + key; }
+                cfg.set(full, v);
+            }
+            Err { error: why } => { return Err { error: "line {num}: " + why }; }
+        }
+    }
+    return Ok { value: cfg };
+}
+
+// Reads a config file. A problem (no such file, or a mistake in it) comes back with the file name in front.
+pub fn config_load(path: String) -> Result<Config, String> {
+    match fs_read_file(path) {
+        Ok { value: text } => {
+            match config_parse(text) {
+                Ok { value: cfg } => { return Ok { value: cfg }; }
+                Err { error: why } => { return Err { error: path + ": " + why }; }
+            }
+        }
+        Err { error: why } => { return Err { error: why }; }
+    }
+}
+
+impl Config {
+    // A config with nothing in it (fill it with `set`, or use it as the defaults to `merge` a file onto).
+    static fn new() -> Config {
+        return Config { names: cfg_empty_list(), values: cfg_empty_list() };
+    }
+
+    fn find(&self, key: String) -> Int {
+        var i = 0;
+        while i < self.names.length() {
+            if self.names.get(i) == key { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    fn has(&self, key: String) -> Bool {
+        return self.find(key) >= 0;
+    }
+
+    fn length(&self) -> Int {
+        return self.names.length();
+    }
+
+    fn get(&self, key: String, fallback: String) -> String {
+        let i = self.find(key);
+        if i < 0 { return fallback; }
+        return self.values.get(i);
+    }
+
+    fn get_int(&self, key: String, fallback: Int) -> Int {
+        let i = self.find(key);
+        if i < 0 { return fallback; }
+        match str_parse_int(self.values.get(i).trim()) {
+            Some { value: n } => { return n; }
+            None => { return fallback; }
+        }
+    }
+
+    fn get_float(&self, key: String, fallback: Float) -> Float {
+        let i = self.find(key);
+        if i < 0 { return fallback; }
+        match str_parse_double(self.values.get(i).trim()) {
+            Some { value: d } => { return d as Float; }
+            None => { return fallback; }
+        }
+    }
+
+    fn get_bool(&self, key: String, fallback: Bool) -> Bool {
+        let i = self.find(key);
+        if i < 0 { return fallback; }
+        let v = self.values.get(i).trim().toLowerCase();
+        if v == "true" || v == "yes" || v == "on" || v == "1" { return true; }
+        if v == "false" || v == "no" || v == "off" || v == "0" { return false; }
+        return fallback;
+    }
+
+    // A comma-separated value as a list: `a, b, "c d"` and `[a, b]` both work. A missing or empty value gives an empty list.
+    fn get_list(&self, key: String) -> Vec<String> {
+        var out = cfg_empty_list();
+        let i = self.find(key);
+        if i < 0 { return out; }
+        var v = self.values.get(i).trim();
+        if v.length() >= 2 && cfg_char(v, 0) == 91 && cfg_char(v, v.length() - 1) == 93 { v = v.substring(1, v.length() - 1); }
+        let parts = str_split(v, ",");
+        var p = 0;
+        while p < parts.length() {
+            var item = parts.get(p).trim();
+            if item.length() >= 2 {
+                let a = cfg_char(item, 0);
+                let b = cfg_char(item, item.length() - 1);
+                if (a == 34 && b == 34) || (a == 39 && b == 39) { item = item.substring(1, item.length() - 1); }
+            }
+            if item.length() > 0 { out.push(item); }
+            p = p + 1;
+        }
+        return out;
+    }
+
+    fn set(&mut self, key: String, value: String) {
+        let i = self.find(key);
+        if i < 0 {
+            self.names.push(key);
+            self.values.push(value);
+        } else {
+            self.values.set(i, value);
+        }
+    }
+
+    fn set_int(&mut self, key: String, value: Int) {
+        self.set(key, "{value}");
+    }
+
+    fn set_float(&mut self, key: String, value: Float) {
+        self.set(key, "{value}");
+    }
+
+    fn set_bool(&mut self, key: String, value: Bool) {
+        if value { self.set(key, "true"); } else { self.set(key, "false"); }
+    }
+
+    fn remove(&mut self, key: String) {
+        let i = self.find(key);
+        if i < 0 { return; }
+        self.names.remove(i);
+        self.values.remove(i);
+    }
+
+    // Every full name (`section.name`), in the order they were first set.
+    fn keys(&self) -> Vec<String> {
+        var out = cfg_empty_list();
+        var i = 0;
+        while i < self.names.length() {
+            out.push(self.names.get(i));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // The section names in use, in order ("" for the names that are in no section is not listed).
+    fn sections(&self) -> Vec<String> {
+        var out = cfg_empty_list();
+        var i = 0;
+        while i < self.names.length() {
+            let s = cfg_section_of(self.names.get(i));
+            if s.length() > 0 && !out.contains(s) { out.push(s); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // The names inside one section, without the section in front ("" asks for the names in no section).
+    fn keys_in(&self, section: String) -> Vec<String> {
+        var out = cfg_empty_list();
+        var i = 0;
+        while i < self.names.length() {
+            let full = self.names.get(i);
+            if cfg_section_of(full) == section {
+                if section.length() == 0 { out.push(full); } else { out.push(full.substring(section.length() + 1)); }
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Puts every value of `other` on top of this one (use it to lay a user's file over the defaults).
+    fn merge(&mut self, other: &Config) {
+        var i = 0;
+        while i < other.names.length() {
+            self.set(other.names.get(i), other.values.get(i));
+            i = i + 1;
+        }
+    }
+
+    // Lets environment variables override values: for the name `window.width` and the prefix `GAME_` the variable `GAME_WINDOW_WIDTH` is looked at (dots and dashes become underscores, letters are capitals).
+    fn apply_env(&mut self, prefix: String) {
+        var i = 0;
+        while i < self.names.length() {
+            let var_name = prefix + self.names.get(i).replace(".", "_").replace("-", "_").toUpperCase();
+            let v = __CfgSys::getenv(var_name);
+            if v != null { self.values.set(i, v); }
+            i = i + 1;
+        }
+    }
+
+    // The text that `config_parse` reads back to the same config: names with no section first, then each section in turn.
+    fn to_text(&self) -> String {
+        var out = "";
+        let order = self.sections();
+        var blocks = cfg_empty_list();
+        blocks.push("");
+        var s = 0;
+        while s < order.length() {
+            blocks.push(order.get(s));
+            s = s + 1;
+        }
+        var b = 0;
+        while b < blocks.length() {
+            let section = blocks.get(b);
+            var any = false;
+            var i = 0;
+            while i < self.names.length() {
+                let full = self.names.get(i);
+                if cfg_section_of(full) == section {
+                    if !any && section.length() > 0 {
+                        if out.length() > 0 { out = out + "\n"; }
+                        out = out + "[" + section + "]\n";
+                    }
+                    any = true;
+                    var name = full;
+                    if section.length() > 0 { name = full.substring(section.length() + 1); }
+                    out = out + name + " = " + cfg_quote(self.values.get(i)) + "\n";
+                }
+                i = i + 1;
+            }
+            b = b + 1;
+        }
+        return out;
+    }
+
+    // Writes the config to a file (it replaces what was there). Comments in a file you read are not kept.
+    fn save(&self, path: String) -> Result<Bool, String> {
+        return fs_write_file(path, self.to_text());
+    }
+}

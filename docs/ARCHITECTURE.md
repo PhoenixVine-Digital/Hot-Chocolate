@@ -2212,6 +2212,14 @@ lines), except `@see`, whose target is always exactly one line.
   methods don't carry doc comments yet (this language's `impl` is
   struct-only, so there was no natural extension point to wire up
   without more design than the feature needed for v1).
+- **`hc doc --check [--minimum N] <path>`, 2026-12-05** — documentation coverage of the
+  top-level `fn`s and `struct`s in the user's own sources (a file or a directory). Parse-only:
+  each file is parsed on its own (`run_doc_check_cli` in `Driver.hotc`), the stdlib is never
+  merged in, so it is not counted. It prints the two percentages and every undocumented item as
+  `path:line  fn name(...)` / `path  struct Name`. Functions the parser synthesized (derive, ECS
+  helpers) or whose name is declared twice have no source line and are skipped, as are names
+  starting `__`. `--minimum N` exits 1 when either percentage is below N. Impl methods are not
+  counted yet (same scope as the doc comments). Sample: `examples/doc_check`.
 - **`hc doc <path> [outFile]` renderer, fixed 2026-09-03** — see
   "Status" near the top of this doc. `SelfhostCLI doc <path> [outFile]`
   (default `api.md`) runs the same parse/checker pipeline `build`/`run`
@@ -2761,7 +2769,7 @@ one-line lambda call site is byte-for-byte unaffected), but a real
 too, checked/codegen'd the same way an ordinary `fn` body is
 (`check_block`/`gen_block` + `gen_fallback_return`, not a bespoke
 path). This was originally motivated by `sequence { }` (see
-`IDEAS.md`'s own "Coroutines for game-logic sequencing" entry) needing
+`sequence { }` coroutines section below) needing
 a real multi-statement, capturing lambda body, but it's a general
 capability: any lambda can now hold real locals and multiple
 statements, factoring into a separate top-level `fn` is no longer the
@@ -3553,6 +3561,7 @@ fn main() {
 - **`T` into `T?`.** A value of type `T` can be assigned to a field of type `T?` (it could always be passed as an argument or returned).
 - **`[] as [T]`** is an empty array whose element type the cast states (a bare `[]` has nothing to infer it from, except as a struct field of a declared array type).
 - **More `String` methods are built in:** `compareTo`, `compareToIgnoreCase`, `equalsIgnoreCase`, `startsWith`, `endsWith`, `lastIndexOf`, `replace` and `repeat`, beside `length`, `indexOf`, `substring`, `trim` and the others.
+- **Compiler conveniences (2026-12, `examples/compiler_fixes.hotc`):** `String`s order with `<`, `<=`, `>` and `>=` (Java's `compareTo`, so by UTF-16 code unit: capitals before small letters). More `String` methods are built in: `matches`, `replaceAll`, `replaceFirst`, `strip`, `stripLeading`, `stripTrailing`, `isBlank`, `concat` and `hashCode`. A generic type's static function can be called with the type arguments written before the `::`: `Deque<Int>::new()` (the `Deque::<Int>::new()` form still works). A whole number literal past `Int`'s range (`3000000000`) is a compile error that says to write `3000000000L` for a `Long`, instead of crashing the compiler. (A `\"` inside a string was already an escape.)
 - **The extern signature check covers `&dyn Interface` parameters.** A method with such a parameter used to be skipped by `--classpath` verification because the interface had no reflection key; it is now the Java interface the `extern interface` names, so a wrong declaration (a return type of `Object` for a method that returns `WorkResult`) is a compile error instead of a `NoSuchMethodError`.
 
 Examples: `examples/gap_java_methods.hotc`, `gap_nullable_field.hotc`, `gap_string_methods.hotc`, `gap_empty_array_cast.hotc`.
@@ -3953,9 +3962,8 @@ Kotlin source-root convention) is a real, supported organizational
 choice — a real Minecraft mod project's own `.hc` files are laid out
 exactly this way — but it's purely a convenience for humans/tooling
 browsing the source tree; the compiler itself never checks a file's
-declared `module` against its actual directory path (see `IDEAS.md`'s
-"Verify a declared module matches the file's directory path" for the
-opt-in check that would add that, deliberately not built by default).
+declared `module` against its actual directory path unless asked to (the opt-in
+`--check-module-dirs` flag adds that check; it is deliberately not on by default).
 A perfectly flat directory with every file's module declared explicitly
 works exactly as well — nesting changes nothing about how names resolve
 or which class each file's own declarations land on.
@@ -4188,7 +4196,7 @@ not a stale claim inherited from the original Kotlin compiler.
 ### `priv` — a minimal cross-file visibility check (directory-mode compiles only)
 
 **Shipped, 2026-09-23.** Not a fix for `pub`'s own lapsed enforcement above, and not real per-scope
-resolution either — see `IDEAS.md`'s own "A minimal import/visibility system" entry for the full
+resolution either — see `IDEAS.md`'s "Import/visibility" entry for the full
 design and the real, disclosed scope cuts. The short version: `priv struct Foo { ... }` / `priv
 enum` / `priv interface` marks a top-level TYPE invisible to every OTHER file in the same
 directory-mode compile (not a JVM access-control mechanism at all — a compile-time, name-based
@@ -4623,9 +4631,8 @@ heuristics for a cosmetic, non-fatal warning.
 
 ## Bounded compile-time evaluation (`const fn`)
 
-**Shipped, 2026-09-24.** See `IDEAS.md`'s own "Bounded compile-time evaluation (`const fn`)" entry
-for the full design, disclosed scope, and the real `Vec<T>`/`Option<T>` monomorphization gap found
-building it. The short version:
+**Shipped, 2026-09-24.** (Its backlog entry is gone from `IDEAS.md` now that it is built; what follows is the
+design, the disclosed scope, and the real `Vec<T>`/`Option<T>` monomorphization gap found building it.) The short version:
 
 ```
 const fn double_it(x: Int) -> Int { return x * 2; }
@@ -4642,8 +4649,7 @@ field, no `<clinit>` entry, genuinely zero runtime cost. See `examples/const_fn.
 
 ## State machine syntax (`state Name { ... }`)
 
-**Shipped, 2026-09-24.** See `IDEAS.md`'s own "State machine syntax" entry for the full design and
-disclosed scope. The short version:
+**Shipped, 2026-09-24.** (Its backlog entry is gone from `IDEAS.md` now that it is built.) The short version:
 
 ```
 state PlayerState {
@@ -4662,7 +4668,7 @@ outer arm's own already-known state*, not `return current;`, because `check_matc
 snapshot/restore move-checker state per arm the way `if`/`else` does; a real `return current;` in
 one state's wildcard would spuriously fail "use of moved value 'current'" while checking the
 *next* state's arm, since a move in one arm leaks forward into every arm checked after it. Real,
-disclosed deviation from `IDEAS.md`'s own original sketch: transition lines drop the leading `on`
+disclosed deviation from the original backlog sketch (since removed from `IDEAS.md`): transition lines drop the leading `on`
 keyword (`Move -> Walking;`, not `on Move -> Walking;`) — `on` was already renamed to `handle`
 earlier specifically because it collided with `Checker.hotc`'s own field-access-type-resolution
 code, which uses bare `on`/`on0` as real local variable names; reusing it here would recreate that
@@ -4672,9 +4678,8 @@ same self-hosting hazard, and `IDENT ARROW IDENT SEMI` is already unambiguous in
 ## Basic macros (`macro name(...) { ... }`)
 
 **Shipped, 2026-09-24** (expression macros), **extended the same day twice** (statement macros +
-hygiene, then item macros). See `IDEAS.md`'s own "Macros" entry for the full design and the real
-scope cuts made versus the fuller "hygienic AST-level macro" framing that entry originally called
-for -- the guiding stance stayed "reduce boilerplate, but not good for everything," not a general
+hygiene, then item macros). The scope cuts made versus the fuller "hygienic AST-level macro" framing the
+backlog entry originally called for (that entry is gone now that macros are built) -- the guiding stance stayed "reduce boilerplate, but not good for everything," not a general
 `macro_rules!`/`derive` system. The short version:
 
 ```
@@ -4753,9 +4758,8 @@ bootstrap files, then a clean rebuild-sync-reverify. See `examples/macros.hotc`.
 
 ## Numeric range bounds (`let x: Int<lo..hi>` / `Int<lo..=hi>`)
 
-**Shipped, 2026-09-24.** See `IDEAS.md`'s own "Numeric range bounds" entry for the full design and
-the real scope cuts made versus that entry's own original framing (a genuinely bigger refinement-
-type system with resulting-range propagation through arithmetic, explicitly NOT attempted here).
+**Shipped, 2026-09-24.** The real scope cuts made versus the original framing in the backlog entry (now removed from
+`IDEAS.md`): a genuinely bigger refinement-type system with resulting-range propagation through arithmetic, explicitly NOT attempted here).
 The short version:
 
 ```
@@ -4916,7 +4920,7 @@ This closes every gap this feature's own entry originally disclosed.
 
 ## Mixins, the pragmatic version (real `@Mixin`/`@Inject` annotation output)
 
-**Shipped, 2026-09-24.** See `IDEAS.md`'s own "Mixins" entry for the full design and why this
+**Shipped, 2026-09-24.** (Its backlog entry is gone from `IDEAS.md` now that it is built.) This
 targets the real, already-existing SpongePowered Mixin framework's own annotation-driven bytecode
 weaving rather than HC becoming its own ASM-based patcher. The short version:
 
@@ -5048,8 +5052,8 @@ for both types' full method set, including the `unwrap()`-throws-and-is-caught p
 
 ## `@gpu` -- GPU compute functions
 
-**Shipped, 2026-09-25 (real, disclosed v1 subset -- see IDEAS.md's own "Scoping pass" note for the
-plan this implements).** `@gpu fn update_particles(pos: &mut Vec<Float>, vel: &mut Vec<Float>, dt:
+**Shipped, 2026-09-25 (real, disclosed v1 subset -- the plan it implements was the "Scoping pass" note of the backlog entry
+that has since been removed from `IDEAS.md`).** `@gpu fn update_particles(pos: &mut Vec<Float>, vel: &mut Vec<Float>, dt:
 Float) { ... }` compiles the fn's own body straight to a real GLSL compute shader, and an ordinary
 call to it (`update_particles(pos, vel, 0.5f)`) desugars into: compile-and-cache the GLSL program,
 upload each `&mut Vec<Int>`/`&mut Vec<Float>` param into an SSBO, set each scalar param as a
@@ -5485,3 +5489,263 @@ the nested-`try` exception-escape ordering bug above, and the new zero-`catch` g
 every value matched hand-computed expectations exactly, including after the ordering-bug fix. Full
 example regression sweep: zero new failures. Self-hosting verified to a true fixed point.
 
+
+## `sequence { }` coroutines (virtual threads, handles, captures)
+
+`sequence { npc.say("hi"); wait(2.0f); npc.say("bye"); wait_until(|| player_near(npc) as PhoenixObject); }` runs its body on a fresh `PhoenixVirtualPool`
+(JDK 21 virtual threads, so one blocked thread per coroutine costs next to nothing; needs `--target 21` and gives a clear compile error naming `phoenix_virtual`
+otherwise). It is not a compiled state machine: `wait(seconds)` is a `Thread.sleep`, `wait_until(cond)` polls every 50 ms (fine for game timing, not for
+sub-frame precision). Both live in `stdlib/sequence.hotc`.
+
+* `Parser.hotc`'s `sequence_stmts` spawns the body directly as one inline block-bodied `Lambda` (with a dummy trailing `Cast { IntLit 0, "PhoenixObject" }` return,
+  as `parallel_for_stmts` does), so the body captures outer locals through the same `@sendable` check any lambda goes through.
+* `let h = sequence { ... };` binds the `PhoenixTask` (`.join()`, `.cancel()`, `.is_done()`, `.is_cancelled()`). A bare `sequence { ... };` discards it.
+* `Lambda`'s `body` is a `Vec<Stmt>`; `|| expr` is sugar for one `Return`, and `|params| { ...; ... }` is accepted. A `Unit`-target lambda whose sugar body is
+  `Return { Some(expr) }` is rewritten to an `ExprStmt` before codegen.
+* `async fn` / `await` declaration sugar was not built. Examples: `sequence_coroutines.hotc`, `sequence_handle.hotc`, `sequence_captures.hotc`, `lambda_block_body.hotc`.
+
+## ECS: `world.clear()`, `&mut` resources, `@main_thread` systems
+
+* `world.clear()` empties every archetype (entity lists and component columns with their `Changed` flags) through a synthesized `__world_clear`, the same shape as
+  `__world_shutdown`. Resources keep their values and entity ids keep counting up (never reused), so one world can load scene after scene. There is no
+  single-entity delete (`world.remove(entity, Component)` moves the entity to another archetype). `examples/ecs_world_clear.hotc`.
+* A system can take a resource `&mut` (`fn run(p: &Pos, c: &mut Colliders)`); the generated resource static is accepted where the system declares `&mut`, and systems
+  sharing a mutable resource run one after another. `examples/ecs_mut_resource_grid.hotc`.
+* A `@main_thread` system conflicts with every system, so it gets a batch of its own on the thread that runs the world (a GL call on a pool thread aborts the JVM).
+
+## ECS: entity lifecycle, counts and queries, thread-affine classes (2026-12-05)
+
+* **`world.despawn(id)`** removes an entity. Like `world.add` / `world.remove` it is queued: the id goes onto `__pending_despawn` (`__world_despawn`) and `__world_apply_despawn` takes the entity out of its
+  archetype at the start of the next `run_all()`, after the queued adds and removes (swap with the last row and pop on the ids and every component column and `Changed` flag, then the swapped entity's
+  `__entity_row` is fixed, `build_despawn_stmts_ecs`). The entity's `__entity_archetype_id` becomes -1, so despawning twice, a later `add` / `remove` of it, `world.get` and `world.alive` all see that it is gone;
+  ids are never reused; an id that was never spawned does nothing. **`world.alive(id)`** is false for those and true otherwise (a despawn still queued does not count yet).
+* **`e: Entity`** as a system parameter (by value; `pub struct Entity { id: Int }` in `stdlib/ecs.hotc`) is the id of the entity the call is for (`Entity { id: <archetype>.entities.get(row) }`). It
+  adds no read or write, so a system with only an `Entity` runs once for every entity. A system can call `World::new().despawn(e.id)` (a `World` holds nothing: it is the one world), or `.add` / `.remove`.
+  Spawning from inside a system is not supported (it would grow the archetype the loop is walking).
+* A system that reaches `.despawn(x)`, `.add(x, C { .. })` or `.remove(x, C)` is marked as if it had `@main_thread` (`infer_main_thread_pass`, mode 2, in `Driver.hotc`: the same walk as the GL
+  inference), because the queues are plain `Vec`s that are not safe to push to from two threads: two such systems never run side by side. A method of any type named `add` or `remove` with
+  two arguments counts too (over-careful, never unsafe).
+* **`world.count()`**, **`world.count(Component)`**, **`world.ids()`**, **`world.ids(Component)`** (a `Vec<Int>`): helpers `__world_count_all` / `__world_count_<T>` / `__world_ids_all` / `__world_ids_<T>`,
+  built only for the forms the program uses (`TyChecker.world_ops`, which also records `despawn` and `alive`). **`world.get(id)`** no longer searches every row: it reads the entity's archetype and row from
+  `__entity_archetype_id` / `__entity_row`, so it costs the number of archetypes, not the number of entities (20,000 lookups among 20,000 entities run in well under a second).
+* **`@main_thread extern class Name = "..." { .. }`**: a class the program declares as thread-affine counts like OpenGL/GLFW in `infer_main_thread_pass` (mode 1): a system that calls a static fn
+  of it, or any instance method whose name the class declares, is a `@main_thread` system (a batch of its own). The parser records the names in `AFFINE_EXTERNS` (reset with `reset_fn_lines`).
+  Not covered: a group of systems that must share one thread other than the main one, and a thread-affine class reached only through a value of another type.
+* Not done, on purpose: batching archetype moves. The stress tests (`examples/ecs_stress_test_transitions.hc`: 2,000,000 moves in about 0.7 s) show it is not a bottleneck at the entity counts a game has.
+* Examples: `examples/ecs_despawn.hotc`, `examples/ecs_count_ids.hotc`, `examples/ecs_thread_affine.hotc`.
+
+## Typestate types (`typestate`, `own self`, phantom generics)
+
+Three layers, all shipped:
+
+* `typestate Texture { state Loading { .. } state Ready { .. } impl Loading { fn poll(&self) -> Ready { .. } } impl Ready { fn draw(&self, ..) { .. } } }`
+  (`Parser.hotc`'s `typestate_decl`) hoists each `state S` / `impl S` to an ordinary independent top-level struct/impl. `Loading` has no `.draw()`, so using it early is a
+  "no such method" error from codegen. The one extra check: every `impl S` in the block must name a `state S` declared in the same block. `examples/typestate_texture.hotc`.
+* `fn poll(own self) -> TextureReady` marks the local it is called on as moved (`FnDecl.self_consumes`, `consuming_methods` in `Checker.hotc`, checked in
+  `check_method_call`), so reusing `loading` afterwards is `use of moved value`. `own` is an ordinary identifier recognised only right before `self`. Only a bare local
+  receiver moves (a field or call result has no binding to invalidate). `examples/typestate_own.hotc`, `typestate_own_bad.hotc`.
+* Phantom generics: `impl Texture<Loading> { .. }` and `impl Texture<Ready> { .. }` are impls for one instantiation each (target `Texture$Loading`).
+  `normalize_impl_targets` (`Parser.hotc`) keeps a specialisation only when every argument is a struct, enum or primitive of the same file, otherwise the target goes back to
+  the plain name. The checker looks for `Texture$Loading#poll` before `Texture#poll` (`ensure_method_instantiated`), codegen likewise (`find_template_method_for_cg`).
+  Calling the wrong one is "no such method", reported by codegen. `examples/typestate_phantom.hotc`. Not done: static methods in a specialised impl apply to every
+  instantiation, and a specialisation in a different file from its struct is not seen.
+
+## `@deterministic` and `@derive(Snapshot)`
+
+* `@deterministic fn simulate_tick(..)` is checked by `check_deterministic_fns` (`selfhost/Driver.hotc`), a standalone pass after `strip_dev_code`, not part of `Checker`.
+  It walks the body (every nested block and sub-expression) and rejects a call to `random_new`, `nanoTime` or `currentTimeMillis`: randomness and time have to
+  arrive as parameters from a caller that controls them (`rng.int(..)` on a passed-in `Random` is fine).
+* It follows plain calls too. `find_nondeterministic_fns` marks every fn whose body reaches a blocklisted name or an already-marked fn, repeating until a pass adds
+  nothing (chains of any length, recursion terminates). The marked names live in `NONDET_FNS`, a `StringBuilder` static (a `Vec` cannot be built in a static initialiser
+  of the compiler's own source). Calling a marked fn from a `@deterministic` one is an error naming the helper. Skipped entirely when nothing is `@deterministic`.
+  `examples/deterministic_helper_bad.hotc` (expected compile error). Not analysed: method/interface calls, `HashMap` iteration order, threads, `extern class` calls.
+* It follows methods as well (2026-12-04). `x.m(..)` does not say what type `x` is at this stage, so the method name is recorded as `.m` and counts only when EVERY method called `m` in the program reaches a
+  blocklisted name (so two types sharing a name never cause a false alarm, at the price of missing a call to the bad one); an associated fn `T::f(..)` is recorded exactly as `T::f`. A method name that an `interface` declares is the exception: a call `s.next()` may reach any implementation (it could be a `&dyn`), so one bad implementation is enough to flag it (2026-12-04).
+  `examples/deterministic_method_bad.hotc` (error), `examples/deterministic_method_ok.hotc` (runs), `examples/deterministic_dyn_bad.hotc` (error), `examples/deterministic_dyn_ok.hotc` (runs).
+* `@derive(Snapshot)` adds `snapshot(&self) -> Self` and `restore(&mut self, snap: &Self)`, a field-by-field shallow copy (a reference-typed field copies the reference).
+  `examples/deterministic_replay.hotc`.
+* `stdlib/replay.hotc` (2026-12-04): `Timeline<T>` calls `state.snapshot()` / `state.restore(..)` on a generic `T` (the generics are monomorphised, so any `@derive(Snapshot)` struct works) and keeps a `Vec<T>` with a
+  `first_tick` offset and a `capacity` (oldest dropped with `remove(0)`); `scrub`/`rewind`/`has`/`oldest`/`newest`. `InputLog` is two parallel `Vec`s. No compiler support beyond registering the topic in `Driver.hotc`
+  (it depends on `vec`). `examples/replay_timeline.hotc` replays ticks 4..9 from tick 3's snapshot and gets the first run's end state.
+* `TextTimeline` (same file, 2026-12-05) stores only what changed. It works on a struct's text form (`@replicated`'s `encode_S`: fields joined by character 31), so it needs no support from the type and is not
+  generic. Each tick after the first is a `TextDelta` against the tick before (the numbers of the fields that differ and their new values, or the whole text if the field count changed), the oldest tick is kept whole
+  (`base`), and every `key_every` ticks a whole copy is kept as well, so `text_at(tick)` applies at most `key_every - 1` deltas. Past `capacity` the oldest delta is folded into `base`. `rewind(tick)` drops what comes
+  after; `stored_chars()` says how much is held. Not done: changes inside one field (a long string that changes a little is stored again) and collection fields. `examples/replay_delta.hotc`: 40 ticks of a six-field
+  struct with one or two fields changing hold under a quarter of the characters of a copy per tick (checked by the example).
+
+## Lifecycle annotations (`@startup`, `@update`, `@fixed_update`, `@render`)
+
+A marker on a plain top-level fn puts it in a lifecycle category. `Parser.hotc` (`build_lifecycle_dispatcher_fn`) synthesizes one dispatcher per category that is used
+(`run_startup()`, `run_update(dt)`, `run_fixed_update(dt)`, `run_render(dt)`) that calls every marked fn in declaration order. This is metadata plus a callable
+dispatcher, not a runtime: the host's own loop calls `run_update(dt)` on whatever cadence it has. Signatures are uniform and checked where each fn is parsed
+(`@startup` takes no parameters, the other three exactly one `Float`). No `Checker`/`Codegen` change. `examples/lifecycle_annotations.hotc`.
+
+## Events (`event`, `handle`)
+
+`event PlayerDied(name: String, cause: String);` declares a payload shape (a parameter list like a fn's); `handle PlayerDied(name, cause) { .. }` registers a handler.
+Several handlers for one event are called in declaration order. Firing is a plain call to the generated `emit_PlayerDied(name, cause)`, so ordinary call checking
+validates the arguments. All of it is parser-level AST synthesis (`event_decl`, `on_decl`, `build_event_emit_fn` in `Parser.hotc`), with no runtime subscription
+machinery. The keyword is `handle` rather than `on` because `on` is a local name throughout the compiler's own source. A `handle` for an undeclared event, or with the wrong
+number of bindings, is a named error. A doubly nested `Vec<Vec<Param>>` field crashes (`NoClassDefFoundError: Vec$Vec$Param`), so the event field lists are three flat
+parallel Vecs (`event_field_counts`/`event_field_names`/`event_field_types`). `examples/events_signals.hotc`.
+
+`event Name(..) cancellable;` (`cancellable` is an identifier recognised only there; `Parser.event_cancellable` records the names) makes its handlers return `Bool`: `return true;`
+cancels the event, so the handlers after it are not called and `emit_Name` returns true (false when nothing cancelled). `on_decl` gives such a handler a `Bool` return type and a
+trailing `return false;`; `build_event_emit_fn` wraps each call in `if handler(..) { return true; }`. `examples/events_cancel.hotc`.
+
+Handler order: `handle Name(binds) priority N { .. }` (`priority` is an identifier recognised only after the `)`; `N` may be negative) runs highest priority first, 0 when not written,
+equal priorities in declaration order. `Parser.handler_priorities` is parallel to `handler_fn_names` and `handlers_for_event` does a stable selection sort on it, so the emit
+dispatcher is still a straight line of calls. `examples/events_priority.hotc`.
+
+Runtime on/off: `handle Name(binds) [priority N] named label { .. }` (`named` is an identifier recognised only there) records the label in `Parser.handler_labels` and sets
+`needs_events`, which auto-injects `stdlib/events.hotc`. `build_event_emit_fn` wraps each named handler's call in `if handler_on("Name", "label") { .. }`; `handler_set(event, label, on)`
+keeps the switched-off keys in one static string. The set of handlers stays fixed at compile time, only who takes part per emit changes; an unknown label is accepted silently.
+`examples/events_toggle.hotc`.
+
+Run-time listeners: `event Name(..) [cancellable] dynamic;` (either order; `dynamic` is an identifier recognised only there, `Parser.event_dynamic`) adds `subscribe_Name(l) -> Int`, `unsubscribe_Name(id) -> Bool` and a call to
+`__dyn_Name(..)` at the end of `emit_Name`. `Parser.event_dynamic_source` writes that machinery as ordinary HC source (an interface `Name_Listener` with one method `on`, a static `Vec` of listeners and one of
+their numbers, the two functions and `__dyn_Name`), which a second `Parser` parses and `parse_program` appends to its own fns/statics/interfaces (`use vec;` added). A closure `|a, b| { .. }` is accepted as
+`subscribe_Name`'s `&dyn Name_Listener` parameter (the compiler already allowed that for any plain fn); it is stored as `l as Name_Listener` in the `Vec` and called back with `list.get(i).on(..)` (a method call on an interface-typed value, supported since 2026-12-04).
+The `as Name_Listener` cast needed a compiler fix: `CHECKCAST` of a `dyn X` target now checks against `X` (`Codegen.resolve_elem_class_name`), where it used to name the class `dyn X` and fail at run time. A method call on an interface-typed value (an element of a `Vec<Shape>`, a `Shape` field or local) now compiles as an `INVOKEINTERFACE` like a `&dyn` receiver (`finish_method_call` looks the method up under `dyn Shape#m` when `Shape#m` has none; `examples/interface_value_calls.hotc`). Limits: a listener added or removed during an emit may be skipped or seen
+(the loop is by index); a listener that needs state keeps it in a `static` (closures capture by the compiler's usual rules). `examples/events_dynamic.hotc`.
+
+
+## Units (`unit Name(Base);`) and `Duration`/`Instant`
+
+`unit Name(Base);` (`Base` is `Int`, `Long`, `Float` or `Double`) generates a newtype `struct Name { value: Base }` with `+`, `-`, `==` and `*`, `/` by a bare scalar, through the
+operator-overload dispatch `check_binary` already had (a struct method named `add`/`sub`/`mul`/`div`/`eq`). It is pure parser synthesis (`unit_decl` in `Parser.hotc`). `Ticks + Degrees`
+is a type error. Ordering operators (`<`, `<=`, `>`, `>=`) dispatch to `lt`/`le`/`gt`/`ge`, and `rem` to `rem`, so any struct can use them.
+`use time;` (`stdlib/time.hotc`) provides `Duration` and `Instant`: `instant - instant` is a `Duration`, `instant + duration` an `Instant`, and mixing the two is a compile error.
+`examples/units_as_types.hotc`, `examples/stdlib_duration.hotc`.
+
+Derived units and conversions build on units declared earlier in the file (`Parser.unit_names`/`unit_bases`; the parts must wrap the same base type):
+
+* `unit MetersPerSecond = Meters / Seconds;` makes `Meters / Seconds` a `MetersPerSecond`, `MetersPerSecond * Seconds` and `Seconds * MetersPerSecond` a `Meters`, and `Meters / MetersPerSecond` a `Seconds`.
+  `unit Area = Meters * Meters;` makes `Meters * Meters` an `Area` and `Area / Meters` a `Meters`.
+* `unit Feet(Float) = Meters * 3.28084f;` (one `Meters` is that many `Feet`; the factor is a literal of the base type, `*` or `/`) adds `meters.to_feet()` and `feet.to_meters()`.
+* The mixed operators are methods named for the right-hand type (`div$Seconds`, built by `unit_mix_fn`, added as extra `impl` blocks on the units involved). `check_binary` (`Checker.hotc`) and
+  `try_gen_operator_overload` (`Codegen.hotc`) look for `Type#op$RightType` before the plain `Type#op`, so the scalar `meters * 2.0f` still works. A pair that does not combine is the usual error
+  (`'+' on 'MetersPerSecond' expects MetersPerSecond, got Meters`). Not done: units raised to a power as a notion (`Area` is just another unit), and chains the declarations do not state
+  (`Meters * Meters * Meters` needs its own `unit Volume = Area * Meters;`). `examples/units_derived.hotc`, `examples/units_derived_bad.hotc` (expected compile error).
+
+## `@hot_reload` field defaults
+
+`@hot_reload struct Enemy { speed: Float, health: Int = 100 }`: a struct field may carry `= expr` (any expression of the field's type), and only on a struct marked
+`@hot_reload` (otherwise a compile error, so the syntax means one thing). `Parser.struct_fields` collects the defaults (`fd_names`/`fd_types`/`fd_exprs`), and `struct_decl` writes one
+`fn hot_default__Enemy__health() -> Int { return 100; }` per default into the program (queued in `pending_event_fns` like the other synthesized fns). Nothing else changes: struct
+literals still name every field, and the annotation does nothing for a program that does not reload. `stdlib/hotstate.hotc`'s `HotCode::migrate` calls `declared_defaults`, which finds
+these functions by reflection in the reloaded game class and passes each result to the migrator as a default for `Enemy.health`; `set_default` calls are applied first and win.
+`examples/hotstate/v2/game.hotc` (tested by `examples/stdlib_hotstate.hotc`, 31 checks), `examples/hot_reload_default_bad.hotc` (expected compile error).
+
+## Hot reload (`hc --watch`, `--swap`, `hotstate`, `hc_dev.py --hot`)
+
+Three levels. `hc --watch` recompiles on save. `hotreload/HcHotReloadAgent.hotc` (`hc_dev.py --swap`) swaps method bodies in place; the JVM cannot add, remove or retype fields that
+way, so a changed class shape is rejected. `stdlib/hotstate.hotc` loads each rebuild with a new class loader and copies the live objects into the new classes by field name (defaults for
+new fields, number widening, shared references kept, a report of what changed; see `stdlib/README.md`). `python HotChocolate/tools/hc_dev.py <project> --hot` runs any project that way:
+the sources are compiled twice (the started program, kept for the run, in `build/hot_shared`; the reloadable program named `game` in `build/hot`), `tools/hot_host.hotc` is the program that is
+started and calls the project's `game_init(eng) -> State`, `game_tick(s, eng)` and `game_exit(s, eng)`, and `<project>/hot.cfg` sets the window title and size, functions to call before
+`game_init` and the globals to carry across. A rebuild is compiled into `build/hot_next` and only replaces `build/hot` when it succeeded (the compiler writes each class as soon as it has made
+it, so a mistake found late would otherwise leave half a build for the game to load). Harmonic Foundry runs this way.
+Limits as built: enum variants match by position (add new ones at the end); locals of a running function are not carried, so the state must live in structs; Java objects other than
+`HashMap`/`ArrayList` are shared; every struct and enum reachable from the started program must be `pub`; a global is shared with the started program and not reloaded; a rebuild that starts
+using a method of a generic container (`Vec<Long>`) that the first build never used needs a restart; anything in the engine or the standard library needs a restart. It is a library and a
+convention, not something the compiler knows about, apart from `@hot_reload` field defaults (next section).
+
+## Names per module: same-named types in different modules, and `import ... as`
+
+In a directory-mode compile (not a single file), two files may declare a struct, enum or interface with the same name if they are in different modules (`module a.b;` first in the file).
+Before, that was "duplicate struct". `Driver.hotc` does it on each file's tokens, before the file is parsed (`build_scope`, `scope_file_tokens`, `parse_source_file_scoped`, called from `parse_directory`),
+so the parser, checker and code generator never see two types with one name:
+
+* `build_scope` lexes every file once and records each top-level type name with the module of its file (`ScopeInfo`), and which names are declared in more than one module (the clashing names).
+* In each file, an identifier that is a clashing name becomes the file's own module's version, renamed `a_b_Name` (dots to underscores; the default, unnamed module keeps the plain name). That covers the
+  declaration, `impl`, struct literals, `Name::new()`, type annotations and casts alike. An identifier right after `.` or `::` is left alone (a field, method or variant).
+* A file whose module does not declare a clashing name that it uses has to say which one it means: `import a.b.Name as Other;` (at the top level, any number of them) makes `Other` that type in this file.
+  `import` is only recognised in this position and the statement is removed from the tokens. An alias of a type that does not clash is simply that name. Using a clashing name with neither is a compile
+  error listing the modules (`'Config' is declared in more than one module (lib, ui) and this file's module does not declare it -- say which with 'import <module>.Config as <Name>;'`). An import of a
+  module that declares no such type is an error too.
+* A compile with no clashing names and no `import` is unchanged (the tokens are passed through), and two declarations of one name in the SAME module are still "duplicate struct".
+* The `priv` check (above) runs on the same renamed tokens.
+
+Functions and statics (2026-12-04) use the same pass with the names recorded as `fn:name` / `st:name` (so they clash only with their own kind) and the same rules: the declaring module's version inside its
+own files, `import a.b.name as Alias;` anywhere else (the import looks for a type, then a function, then a static of that module), and an error listing the modules when a file uses a clashing name it neither
+declares nor imports. What counts as a function name: `fn name` outside any braces (a declaration), or `name(` not after `.`, `::` or `fn`. A static: any other use of the name that is not after `.`/`::`/`let`/`var`
+and not followed by `:` (a field, a parameter or a label), plus its `static name:` declaration. `examples/scoped_fns/`, `examples/scoped_fns_ambiguous/` (expected compile error).
+
+Qualified names and wildcard imports (2026-12-04), in the same pass: `a.b.Name`, `a.b.func(..)` and `a.b.STATIC` written inline become that module's version (the longest module prefix that declares the last
+segment wins; it must be a module some file declares, so a field chain like `self.config.x` is untouched); `import a.b.*;` makes every name `a.b` declares that another module also declares mean `a.b`'s here, except
+ones this file's own module declares, and two wildcards (or a wildcard and an alias) bringing the same name with different meanings is an error. `examples/scoped_paths/`, `examples/scoped_paths_ambiguous/`
+(expected compile error). A local variable spelled like a module and followed by `.Name` where that module declares `Name` would be misread as a qualified name.
+
+Limits as built: the rename is by spelling, so a local, field or enum variant spelled like a
+clashing type name must be avoided (after a `.` it is fine); the same goes for a local variable or parameter spelled like a clashing STATIC (its uses would be renamed but not its declaration), and a clashing function
+name used as a value (passed without `(`) is not renamed; the compiler's own messages show the renamed `a_b_Name`; there is still no separate "library" with its own dependencies (a library is a directory in the same
+compile); only directory-mode compiles and not single files. `examples/scoped_modules/` (two `Config`s, imported by alias), `examples/scoped_modules_ambiguous/` (expected compile error).
+
+## Networking: `@rpc`, `@replicated` and `stdlib/rpc.hotc`
+
+The decision the old backlog entry asked for: **the server is authoritative.** A client never changes shared state; it sends a request (an `@rpc` call) and the server's copy of the body does the change. The
+server publishes state and a client only reads it. There is no conflict resolution because there is only one writer. State goes out as the full text of a struct, and only when that text differs from the last
+one sent for the same key (`Replica::changed`), which is simple, needs no per-field dirty flags and is easy to test; per-field diffs can come later without changing the annotations.
+
+* `@rpc fn name(a: T, ..) { body }` (`Parser.rpc_fns`) becomes `name__rpc(..)` (the body as written) and `name(..)`: `if rpc_is_remote() { rpc_send(<message>) } else { name__rpc(..) }`. The message is the
+  name and each argument (`rpc_enc_<type>`) joined with code 31 (`rpc_begin`/`rpc_add`). Parameters: Int, Long, Float, Double, Bool, String, by value; no result (compile error otherwise).
+* `rpc_dispatch(message)` finds `<name>__rpc` by reflection in the class that holds the program's top-level functions (the class of `rpc_dispatch` itself, found from a stack trace), converts each part by the
+  parameter's type and calls it. Only `@rpc` bodies have that suffix, so a message cannot reach any other function. Strings escape `\`, line breaks and the separator.
+* `@replicated struct S { .. }` (`Parser.replicated_fns`) adds `encode_S(s: &S) -> String` and `decode_S(text: String) -> S` (the same six field types, at least one field), built from `rpc_enc_*` / `rpc_field` / `rpc_dec_*`.
+* Results: with a return type the wrapper is `fn f(..) -> Int` returning a request number: remote -> `return rpc_send_request(msg)` (adds the number as the last part), local -> `return
+  rpc_local_result(rpc_enc_T(f__rpc(..)))`. `rpc_dispatch` tells result-bearing bodies by reflection (`getReturnType() != void`), runs them and sends `__reply <number> <value>` (to `RPC_REPLY_TO`, set by
+  `rpc_dispatch_from`); a `__reply` message given to `rpc_dispatch` is filed in `RPC_RESULTS` for `rpc_ready`/`rpc_result_*`. No waiting primitive: use `wait_until`.
+* Deltas: a struct's text is its fields joined by code 31; `rpc_make_delta(old, new)` replaces each unchanged field by code 28 (a string field escapes a real 28 as `\k`), `rpc_apply_delta`
+  puts it on the receiver's last text. `Replica::delta` wraps the per-key memory. Stdlib only.
+* Hot reload: `rpc_dispatch` takes the program's class from the first stack frame (its own class) and looks it up with `Class.forName`, which uses the loader of the code running it, so with a reload loader (game
+  classes not on the application class path) it reaches that loader's copy. Checked with two builds of a tiny game loaded one after the other. The module's statics are not migrated unless `keep_static` is used (checked with `RPC_OUTBOX`: lost without it, kept with it).
+* Server to client: `rpc_to(id)` sets `RPC_TARGET` for the next call; `rpc_is_remote()` is then true even on the server, so the generated wrapper sends instead of running, and `rpc_send`
+  prefixes the outbox line with the target (and resets it). `rpc_take()` returns the untargeted lines (client to server), `rpc_take_for(id)` that client's; the rest stay queued.
+  `examples/stdlib_rpc_to.hotc`. No compiler change: the wrapper already asked `rpc_is_remote()`.
+* Either annotation makes the compiler add `use rpc;` (`needs_rpc`). The module has no sockets: the outbox (`rpc_take`) and `rpc_dispatch` are plain text in and out, so it works with `net`, with anything else, and in a test with no network.
+`examples/stdlib_rpc.hotc`, `examples/stdlib_rpc_net.hotc`, `examples/rpc_bad_result.hotc`.
+Not built: results coming back from a call; sending a call to one client by name (send the message with `NetHub::send` yourself); finding the program's class when the game is hot reloaded (it finds the started program's copy).
+
+## `@server` / `@client` build sides (`--side`)
+
+`@server` or `@client` before a top-level fn, struct, enum, interface, impl, static or extern class marks it as one side's code. A leading compiler flag `--side server|client` (before the subcommand, like
+`--release`: `hc --side client run game/`) leaves out everything marked for the other side; with no `--side` nothing is left out and the markers do nothing. It is done on each file's tokens before parsing
+(`side_process` in `Driver.hotc`, called from `parse_source_file` for a single file and from `build_scope` / `scope_file_tokens` for a directory), so nothing after the lexer knows about sides. The flag sets `BUILD_SIDE`
+(a `StringBuilder` static).
+
+* An item is found as the tokens from the end of the previous top-level item to its closing `}` (plus a `;` right after it) or `;`; its markers are the `@server` / `@client` (and `@rpc`) before its first
+  declaration keyword. The marker is dropped from items that stay.
+* An item for the other side is dropped whole, and its name is remembered (`f:name` for a fn, `t:name` for anything else) across all files of the compile. Any use of such a name in what stays is a compile
+  error with the file and line: `'damage_player' is @server code, which a client build leaves out, but it is used here` (a fn counts when it is called; a type when its name is written, but not after `.` or `::`; a cut-out *method* when it is called as `x.name(..)` and no kept method has that name: `method 'heal' is @server code, ... but it is called here`; `examples/sides_method_bad/`).
+* Inside an item (`side_nested`, run on the tokens `side_process` keeps): `@server` / `@client` before a method of an `impl` (`fn` .. its body), a struct field or a field in a struct literal (`name: Type,` / `name: expr,`, so a
+  literal can be filled for each side), a statement (to its `;`), an `if`/`else` chain, or a `while`/`for`/`loop`/`sequence`. This side's: just the two marker tokens are dropped. The other side's: the marked
+  tokens are cut (`side_nested_end` finds the end). Methods that are cut are not tracked for the "used here" error. `examples/sides_nested/`.
+* `--side` is accepted before and after `--classpath` (`side_flag_len`), because the Gradle plugin prepends `--classpath`; its `hotChocolate { side = "server" }` adds `--side`. The IntelliJ parser (`PsiParserDecls`/`PsiParserStmts`) accepts the
+  markers on fields and statements, and `cancellable` / `priority` / `named`.
+* `@rpc @server fn hit(..) { .. }` is the exception: in a client build the fn stays, with an empty body, so the client can call `hit(..)` (which sends the request, see Networking above) while the server's code and
+  its secrets are not in the client's classes (checked with `javap`: no `secret_rules` in the client build, no `draw_hud` in the server's).
+* Two items with the same name on the two sides (`@server fn main` and `@client fn main`) are the natural way to write a program with a different entry per side, and are accepted only with a `--side`;
+  with none both stay and it is "duplicate function".
+* A cut statement that declares a name (`@server let seed = ..;`) takes the name with it. Code that stays and uses it afterwards (in the rest of the enclosing block, up to a new `let seed`) is a compile error
+  (`side_check_cut_let`): `'seed' is declared by a @server statement, which a client build leaves out, but it is used here (mark this code @server too)`. Code marked for the same cut side is skipped (it goes too);
+  a use inside a string `{..}` counts, and so does one in a nested block. `examples/sides_let/` (fine in both builds), `examples/sides_let_bad/` (`--side client`: expected compile error).
+Limits: the check for a cut `let` looks at the rest of the enclosing block only (a name that is returned out of the block some other way is not followed); the flag is on the command-line compiler only (not the IntelliJ front end);
+a `--side server` build of a
+program with no server `main` compiles but has no entry. `examples/sides/` (run with `--side server` and `--side client`), `examples/sides_bad/` (`--side client`: expected compile error).
+
+## `@main_thread` inferred for systems that reach OpenGL/GLFW
+
+`Driver.infer_main_thread_systems` (called from `prepare_program`, before `check_deterministic_fns`) runs `find_nondeterministic_fns` with `ND_GL = 1`: the walk's "bad" operation is then a static call on an
+extern class from `org.lwjgl.opengl.*`/`org.lwjgl.glfw.*` (`GL_TYPES`), not a non-deterministic name, and the same transitive marking through fns, methods (by name) and `T::f` applies. Every system whose body
+then walks to a bad call is rebuilt with `has_main_thread: true`. Details and the evidence in `ECS_IDEAS.md`'s 2026-12-04 status. `examples/ecs_main_thread_inferred.hotc`.
+
+### Compile errors without a Java trace, and `let` kind mismatches
+
+**Added 2026-12-04.**
+
+- A compile error (parse, lex, scope, side, `@deterministic`, codegen ...) is a plain `RuntimeException` with a message. `run_cli` now catches one, prints `error: <message>` and exits 1, instead of printing `Exception in thread "main" java.lang.RuntimeException` and 15 or more compiler frames. An exception of any other class is a bug in the compiler itself and keeps its trace, and so does everything with `HC_TRACE=1` in the environment (or `-Dhc.trace=true`): that is the way to debug the compiler.
+- A parse or lex error names the file: `main.hotc:2: unexpected token ';'` (`located_error`), where it used to say only `Parse error at line 2`.
+- `let x: Int = "hi";` was accepted and ran (the declared type of a `let` was only compared for `dyn` and ranged types). `check_let_declared_kind` now rejects a mismatch between the three kinds that never convert, a `String`, a `Bool` and a number: `cannot assign String to 'x' of declared type Int`. A number to another number type is left to the usual rules.
+- Checker errors carry the line of the statement being checked (`Checker.error`, from `cur_line`, which was only used by the IDE before): `main.hotc:3: 'add' expects 2 args, got 1`, followed by the source line (`report_errors_with_source`). A compile of a directory has no single file, so it says `line 3 (fn main): ...` instead. An error outside any statement (a signature) has no line. A caret is put under the first thing the message quotes that the source line contains (`'undefined_fn'`, `'add'`): a guess from the message, not a recorded column. An error inside a stdlib function (or a method of a stdlib type) that the program does not also declare says `in library code (fn name, used by your program): ...` instead of a line, since its line would be a line of the stdlib file (`LIB_FNS`, set by `prepare_program`; written but not exercised, as no ordinary mistake reaches it). An error outside any statement uses the line the fn is declared on (`FN_LINES` in `Parser.hotc`, filled as each `fn` is parsed, reset by the driver; a name declared twice has no single line and gets none; the parser's own generated source is left out). The first such error: a fn that declares a result but has no `return` or `throw` anywhere in its body (it used to compile and quietly give back 0 or null; `check_returns_something`, run on the declarations as written, one that returns on some paths only is not looked for). The second: a parameter or result type that nothing declares (`fn make() -> Nope` used to compile and fail at run time with `NoClassDefFoundError`; `check_signature_types`, plain names only, skipping generic fns and methods; the caret goes under the first quoted name, so here under the fn's name). `examples/unknown_type_bad.hotc`, `missing_return_bad.hotc`, `let_type_mismatch_bad.hotc` (each: expected compile error). Limits: statement precision; a message that quotes nothing gets no caret; struct field types and generic signatures are not checked for unknown names.
+- Still open: parse errors stop at the first error.

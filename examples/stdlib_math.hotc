@@ -1,0 +1,110 @@
+// The extra `math` methods and `use mathx;` checked with `use testing;`. A good run prints one line: "math: N passed, 0 failed".
+use math;
+use mathx;
+use testing;
+use vec;
+
+fn v2(x: Float, y: Float) -> Vec2 {
+    return Vec2 { x: x, y: y };
+}
+
+fn main() {
+    var t = Tests::new("math");
+    let eps = 0.0001f;
+
+    t.section("Vec2");
+    t.near("distance", v2(0.0f, 0.0f).distance(&v2(3.0f, 4.0f)), 5.0f, eps);
+    t.check("perp", v2(1.0f, 0.0f).perp().approx_eq(&v2(0.0f, 1.0f), eps));
+    t.near("cross", v2(1.0f, 0.0f).cross(&v2(0.0f, 1.0f)), 1.0f, eps);
+    t.near("angle", v2(0.0f, 1.0f).angle(), PI_F() / 2.0f, eps);
+    t.check("from_angle", Vec2::from_angle(0.0f).approx_eq(&v2(1.0f, 0.0f), eps));
+    t.check("rotate", v2(1.0f, 0.0f).rotate(PI_F() / 2.0f).approx_eq(&v2(0.0f, 1.0f), eps));
+    t.check("reflect", v2(1.0f, -1.0f).reflect(&v2(0.0f, 1.0f)).approx_eq(&v2(1.0f, 1.0f), eps));
+    t.check("project", v2(3.0f, 4.0f).project(&v2(1.0f, 0.0f)).approx_eq(&v2(3.0f, 0.0f), eps));
+    t.check("project on nothing", v2(3.0f, 4.0f).project(&v2(0.0f, 0.0f)).approx_eq(&v2(0.0f, 0.0f), eps));
+    t.check("clamp_length", v2(3.0f, 4.0f).clamp_length(2.5f).approx_eq(&v2(1.5f, 2.0f), eps) && v2(1.0f, 0.0f).clamp_length(2.5f).approx_eq(&v2(1.0f, 0.0f), eps));
+    t.check("neg", v2(1.0f, -2.0f).neg().approx_eq(&v2(-1.0f, 2.0f), eps));
+
+    t.section("Vec3");
+    let x3 = Vec3 { x: 1.0f, y: 0.0f, z: 0.0f };
+    let y3 = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
+    t.near("angle_to", x3.angle_to(&y3), PI_F() / 2.0f, eps);
+    t.near("distance", x3.distance(&y3), 1.4142135f, eps);
+    t.check("reflect", Vec3 { x: 1.0f, y: -1.0f, z: 0.0f }.reflect(&y3).approx_eq(&Vec3 { x: 1.0f, y: 1.0f, z: 0.0f }, eps));
+    t.check("project", Vec3 { x: 2.0f, y: 5.0f, z: 0.0f }.project(&y3).approx_eq(&Vec3 { x: 0.0f, y: 5.0f, z: 0.0f }, eps));
+    t.near("clamp_length", Vec3 { x: 0.0f, y: 0.0f, z: 9.0f }.clamp_length(2.0f).length(), 2.0f, eps);
+
+    t.section("Quaternion");
+    let up = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
+    let quarter = Quaternion::from_axis_angle(&up, PI_F() / 2.0f);
+    t.check("rotate", quarter.rotate(&x3).approx_eq(&Vec3 { x: 0.0f, y: 0.0f, z: -1.0f }, eps));
+    t.near("angle", Quaternion::from_axis_angle(&up, 1.0f).angle(), 1.0f, eps);
+    t.near("inverse undoes it", quarter.multiply(&quarter.inverse()).w, 1.0f, eps);
+    t.near("conjugate", quarter.conjugate().y, -quarter.y, eps);
+    t.near("dot with itself", quarter.dot(&quarter), 1.0f, eps);
+    t.check("from_euler about y matches the axis form", Quaternion::from_euler(PI_F() / 2.0f, 0.0f, 0.0f).rotate(&x3).approx_eq(&quarter.rotate(&x3), eps));
+
+    t.section("Mat4");
+    let pos = Vec3 { x: 1.0f, y: 2.0f, z: 3.0f };
+    let size = Vec3 { x: 2.0f, y: 3.0f, z: 4.0f };
+    let m = Mat4::compose(&pos, &Quaternion::from_euler(0.5f, 0.3f, 0.2f), &size);
+    t.check("inverse undoes it", m.multiply(&m.inverse()).approx_eq(&Mat4::identity(), 0.001f));
+    t.check("transpose twice", m.transpose().transpose().approx_eq(&m, eps));
+    t.near("determinant of a scaling", Mat4::scaling(2.0f, 3.0f, 4.0f).determinant(), 24.0f, 0.001f);
+    t.near("determinant of compose is the volume scale", m.determinant(), 24.0f, 0.01f);
+    t.check("a flat matrix has no inverse (identity)", Mat4::scaling(0.0f, 1.0f, 1.0f).inverse().approx_eq(&Mat4::identity(), eps));
+    t.check("compose puts the origin at pos", m.transform_vec3(&Vec3 { x: 0.0f, y: 0.0f, z: 0.0f }).approx_eq(&pos, eps));
+    let o = Mat4::orthographic(0.0f, 800.0f, 0.0f, 600.0f, -1.0f, 1.0f);
+    t.check("orthographic maps the middle to 0", o.transform_vec3(&Vec3 { x: 400.0f, y: 300.0f, z: 0.0f }).approx_eq(&Vec3 { x: 0.0f, y: 0.0f, z: 0.0f }, eps));
+    t.check("orthographic maps the corner to 1", o.transform_vec3(&Vec3 { x: 800.0f, y: 600.0f, z: 0.0f }).approx_eq(&Vec3 { x: 1.0f, y: 1.0f, z: 0.0f }, eps));
+
+    t.section("numbers");
+    t.eq_int("wrap_int", wrap_int(-1, 10), 9);
+    t.eq_int("wrap_int up", wrap_int(23, 10), 3);
+    t.near("wrap_float", wrap_float(370.0f, 0.0f, 360.0f), 10.0f, 0.001f);
+    t.near("wrap_float below", wrap_float(-10.0f, 0.0f, 360.0f), 350.0f, 0.001f);
+    t.near("ping_pong", ping_pong(4.0f, 3.0f), 2.0f, eps);
+    t.near("ping_pong later", ping_pong(7.0f, 3.0f), 1.0f, eps);
+    t.near("move_toward step", move_toward(0.0f, 10.0f, 3.0f), 3.0f, eps);
+    t.near("move_toward arrives", move_toward(9.0f, 10.0f, 3.0f), 10.0f, eps);
+    t.near("move_toward down", move_toward(10.0f, 0.0f, 3.0f), 7.0f, eps);
+    t.near("angle_diff the short way", angle_diff(0.1f, 6.2f), -0.18318f, 0.001f);
+    t.near("lerp_angle goes through zero", angle_diff(lerp_angle(deg_to_rad(350.0f), deg_to_rad(10.0f), 1.0f), deg_to_rad(10.0f)), 0.0f, 0.001f);
+    t.near("degrees", rad_to_deg(deg_to_rad(90.0f)), 90.0f, 0.001f);
+    t.eq_int("floor_int of a negative", floor_int(-2.5f), -3);
+    t.eq_int("ceil_int of a negative", ceil_int(-2.5f), -2);
+    t.eq_int("ceil_int", ceil_int(2.1f), 3);
+    t.eq_int("round_int half up", round_int(2.5f), 3);
+    t.eq_int("round_int negative half", round_int(-2.5f), -2);
+    t.near("fract of a negative", fract(-0.25f), 0.75f, eps);
+    t.near("sign and saturate", sign_float(-3.0f) + saturate(7.0f), 0.0f, eps);
+    t.eq_int("sign_int", sign_int(-9) + sign_int(4) + sign_int(0), 0);
+    t.near("pow_float", pow_float(2.0f, 10.0f), 1024.0f, 0.01f);
+    t.near("damp with no time", damp(0.0f, 10.0f, 10.0f, 0.0f), 0.0f, eps);
+    t.check("damp with lots of time", damp(0.0f, 10.0f, 10.0f, 5.0f) > 9.99f);
+    t.eq_int("gcd", gcd_int(48, 180), 12);
+    t.eq_int("lcm", lcm_int(4, 6), 12);
+    t.check("primes", is_prime_int(97) && is_prime_int(2) && !is_prime_int(91) && !is_prime_int(1) && !is_prime_int(-7));
+    t.eq_long("20 factorial", factorial_long(20), 2432902008176640000L);
+    t.eq_long("5 choose 2", binomial_long(5, 2), 10L);
+    t.eq_long("52 choose 5", binomial_long(52, 5), 2598960L);
+    t.eq_long("choose out of range", binomial_long(3, 5), 0L);
+    t.check("powers of two", is_pow2(64) && !is_pow2(65) && !is_pow2(0) && next_pow2(65) == 128 && next_pow2(64) == 64);
+    t.eq_int("ceil_div", ceil_div(7, 2), 4);
+
+    t.section("shapes");
+    var square = vec_of(v2(0.0f, 0.0f));
+    square.push(v2(2.0f, 0.0f));
+    square.push(v2(2.0f, 2.0f));
+    square.push(v2(0.0f, 2.0f));
+    t.near("polygon_area", polygon_area(&square), 4.0f, eps);
+    t.check("point inside", point_in_polygon(&v2(1.0f, 1.0f), &square));
+    t.check("point outside", !point_in_polygon(&v2(3.0f, 1.0f), &square));
+    t.near("point_segment_distance", point_segment_distance(&v2(1.0f, 1.0f), &v2(0.0f, 0.0f), &v2(2.0f, 0.0f)), 1.0f, eps);
+    t.near("point past the end", point_segment_distance(&v2(4.0f, 0.0f), &v2(0.0f, 0.0f), &v2(2.0f, 0.0f)), 2.0f, eps);
+    var hit = v2(0.0f, 0.0f);
+    t.check("segments cross", segment_intersection(&v2(0.0f, 0.0f), &v2(2.0f, 2.0f), &v2(0.0f, 2.0f), &v2(2.0f, 0.0f), &mut hit) && hit.approx_eq(&v2(1.0f, 1.0f), eps));
+    t.check("parallel segments do not", !segment_intersection(&v2(0.0f, 0.0f), &v2(2.0f, 0.0f), &v2(0.0f, 1.0f), &v2(2.0f, 1.0f), &mut hit));
+    t.check("short segments that miss", !segment_intersection(&v2(0.0f, 0.0f), &v2(1.0f, 1.0f), &v2(3.0f, 0.0f), &v2(3.0f, 5.0f), &mut hit));
+    t.finish_and_exit();
+}

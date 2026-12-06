@@ -1,0 +1,34 @@
+// `@main_thread extern class` marks a Java class that only works on the thread that made it (a window, a GL context, a native library's handle). A system that reaches it, directly or through
+// the functions it calls (a static call such as `Canvas::new()`, or a method the class declares), counts as a `@main_thread` system: it runs alone, a group of its own, so two of them never
+// run side by side. Run with `--explain-schedule` to see the groups: `Draw` and `Hud` each reach `Canvas`, so they run one after the other (and `Physics` after them, since a main-thread
+// system is never grouped with an ordinary one).
+use ecs;
+
+@main_thread
+extern class Canvas = "java.lang.StringBuilder" {
+    fn new() -> Self;
+    fn append(&self, s: String) -> Self;
+}
+
+component Pos { x: Int }
+component Sprite { id: Int }
+component Label { id: Int }
+
+fn paint(n: Int) {
+    let c = Canvas::new();
+    let r = c.append("{n}");
+}
+
+system Draw { fn run(s: &Sprite) { paint(s.id); } }
+system Hud { fn run(l: &Label) { paint(l.id); } }
+system Physics { fn run(p: &mut Pos) { p.x = p.x + 1; } }
+
+fn main() {
+    var world = World::new();
+    let a = world.spawn(Pos { x: 0 }, Sprite { id: 1 });
+    let b = world.spawn(Label { id: 2 });
+    world.run_all();
+    world.run_all();
+    world.shutdown();
+    print("done");
+}

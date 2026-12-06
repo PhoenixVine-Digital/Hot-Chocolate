@@ -1,0 +1,79 @@
+// `use queues;` checked with `use testing;`. A good run prints one line: "queues: N passed, 0 failed".
+use queues;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("queues");
+    t.section("Deque");
+    var d = deque_new::<Int>();
+    t.check("starts empty", d.is_empty() && d.length() == 0);
+    var i = 0;
+    while i < 10 { d.push_back(i); i = i + 1; }
+    t.eq_int("length", d.length(), 10);
+    t.eq_int("front", d.front(), 0);
+    t.eq_int("back", d.back(), 9);
+    t.eq_int("pop_front", d.pop_front(), 0);
+    t.eq_int("next pop_front", d.pop_front(), 1);
+    t.eq_int("get", d.get(0), 2);
+    t.eq_int("pop_back", d.pop_back(), 9);
+    d.push_front(100);
+    t.eq_int("push_front after pops", d.front(), 100);
+    t.eq_int("length now", d.length(), 8);
+    var e = deque_new::<Int>();
+    e.push_front(7);
+    e.push_front(8);
+    t.check("push_front on a fresh one", e.front() == 8 && e.back() == 7 && e.length() == 2);
+    // a long run keeps the order and does not grow for ever
+    var q = deque_new::<Int>();
+    var ok = true;
+    var next = 0;
+    var sent = 0;
+    while sent < 5000 {
+        q.push_back(sent);
+        q.push_back(sent + 1);
+        sent = sent + 2;
+        if q.pop_front() != next { ok = false; }
+        next = next + 1;
+    }
+    t.check("order over a long run", ok);
+    t.eq_int("what is left", q.length(), 2500);
+    q.clear();
+    t.check("clear", q.is_empty());
+    var words = deque_new::<String>();
+    words.push_back("a");
+    words.push_back("b");
+    t.eq_str("strings too", words.pop_front(), "a");
+
+    t.section("Heap");
+    var h = heap_new::<String>();
+    t.check("starts empty", h.is_empty());
+    h.push("sleep", 9.0f);
+    h.push("eat", 2.0f);
+    h.push("work", 5.0f);
+    h.push("wake", 1.0f);
+    t.eq_int("length", h.length(), 4);
+    t.eq_str("peek", h.peek(), "wake");
+    t.near("peek_priority", h.peek_priority(), 1.0f, 0.0001f);
+    t.eq_str("pop 1", h.pop(), "wake");
+    t.eq_str("pop 2", h.pop(), "eat");
+    h.push("snack", 3.0f);
+    t.eq_str("pop 3", h.pop(), "snack");
+    t.eq_str("pop 4", h.pop(), "work");
+    t.eq_str("pop 5", h.pop(), "sleep");
+    t.check("empty again", h.is_empty());
+    // a lot of numbers come out in order
+    var hn = heap_new::<Int>();
+    i = 0;
+    while i < 500 { hn.push(i, ((i * 37) % 101) as Float); i = i + 1; }
+    var prev = -1.0f;
+    var sorted = true;
+    while !hn.is_empty() {
+        let p = hn.peek_priority();
+        if p < prev { sorted = false; }
+        prev = p;
+        hn.pop();
+    }
+    t.check("500 pushed, popped in order", sorted);
+    t.finish_and_exit();
+}

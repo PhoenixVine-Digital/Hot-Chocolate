@@ -1,0 +1,20 @@
+// A handler with `named label` can be switched off and on while the program runs: `handler_set("Event", "label", false)`.
+// Which handlers exist is still fixed at compile time; only whether a named one takes part in each `emit_` changes. Unnamed handlers are always on.
+event Hit(target: String, dmg: Int);
+
+handle Hit(t, d) {
+    print("{t} takes {d}");
+}
+
+handle Hit(t, d) priority 5 named armor {
+    print("  armor soaks some of the hit on {t}");
+}
+
+fn main() {
+    emit_Hit("Steve", 10);
+    handler_set("Hit", "armor", false);
+    print("armor on: {handler_is_on("Hit", "armor")}");
+    emit_Hit("Steve", 10);
+    handler_set("Hit", "armor", true);
+    emit_Hit("Steve", 10);
+}

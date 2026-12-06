@@ -1,0 +1,92 @@
+// `use camera;` -- smooth follow, shake, orbit and 2D screen/world conversion. Every line should print true.
+use camera;
+
+fn near(a: Float, b: Float) -> Bool {
+    let d = a - b;
+    return d < 0.001f && d > -0.001f;
+}
+
+fn main() {
+    // ---- follow ----
+    var f = Follow::new(0.0f, 0.0f, 0.0f);
+    f.step(10.0f, 4.0f, -6.0f, 0.016f);
+    print(f.x > 0.0f && f.x < 10.0f && f.y > 0.0f && f.z < 0.0f && f.z > -6.0f);   // true: moves towards, not all the way
+    var i = 0;
+    while i < 600 { f.step(10.0f, 4.0f, -6.0f, 0.016f); i = i + 1; }
+    print(near(f.x, 10.0f) && near(f.y, 4.0f) && near(f.z, -6.0f));              // true: arrives
+    // frame-rate independent: one 0.1 step equals ten 0.01 steps
+    var a = Follow::new(0.0f, 0.0f, 0.0f);
+    var b = Follow::new(0.0f, 0.0f, 0.0f);
+    a.step(8.0f, 0.0f, 0.0f, 0.1f);
+    i = 0;
+    while i < 10 { b.step(8.0f, 0.0f, 0.0f, 0.01f); i = i + 1; }
+    print(near(a.x, b.x));                                                       // true
+    // dead zone: a target within the radius does not move it
+    var d = Follow::new(0.0f, 0.0f, 0.0f);
+    d.set_dead_zone(2.0f);
+    d.step(1.0f, 0.0f, 1.0f, 0.1f);
+    print(d.x == 0.0f && d.z == 0.0f);                                           // true
+    i = 0;
+    while i < 600 { d.step(5.0f, 0.0f, 0.0f, 0.016f); i = i + 1; }
+    print(near(d.x, 3.0f));                                                      // true: settles the radius short of the target
+    // bounds
+    var bnd = Follow::new(0.0f, 0.0f, 0.0f);
+    bnd.set_bounds(-1.0f, -1.0f, 1.0f, 1.0f);
+    i = 0;
+    while i < 300 { bnd.step(50.0f, 0.0f, -50.0f, 0.016f); i = i + 1; }
+    print(near(bnd.x, 1.0f) && near(bnd.z, -1.0f));                              // true
+    bnd.snap(9.0f, 2.0f, 0.0f);
+    print(near(bnd.x, 1.0f) && near(bnd.y, 2.0f));                               // true: snap is bounded too
+
+    // ---- shake ----
+    var s = Shake::new();
+    print(!s.active() && s.x() == 0.0f);                                         // true: still when nothing hit
+    s.kick(0.7f);
+    s.kick(0.7f);
+    print(near(s.trauma(), 1.0f) && s.active());                                 // true: stacks to 1
+    var biggest = 0.0f;
+    var within = true;
+    i = 0;
+    while i < 40 {
+        s.step(0.01f);
+        var v = s.x();
+        if v < 0.0f { v = -v; }
+        if v > biggest { biggest = v; }
+        if v > 0.5f { within = false; }
+        i = i + 1;
+    }
+    print(biggest > 0.05f && within);                                            // true: shakes, never past the maximum
+    i = 0;
+    while i < 200 { s.step(0.01f); i = i + 1; }
+    print(!s.active() && s.x() == 0.0f);                                         // true: dies away
+
+    // ---- orbit ----
+    var o = Orbit::new(10.0f);
+    print(near(o.eye_y(0.0f), 10.0f * 0.38941833f));                             // true: pitch 0.4 -> height 10 * sin(0.4)
+    var c = o.eye_x(0.0f);
+    var cz = o.eye_z(0.0f);
+    var flat = 10.0f * 0.92106098f;                                              // 10 * cos(0.4)
+    print(near(c * c + cz * cz, flat * flat));                                   // true: the flat distance is right
+    o.drag(0.0f, 100000.0f);
+    print(o.pitch <= 1.5f && o.pitch > 1.4f);                                    // true: pitch is clamped
+    o.set_distance_range(2.0f, 20.0f);
+    i = 0;
+    while i < 100 { o.zoom(1.0f); i = i + 1; }
+    print(near(o.distance, 2.0f));                                               // true
+    i = 0;
+    while i < 100 { o.zoom(-1.0f); i = i + 1; }
+    print(near(o.distance, 20.0f));                                              // true
+
+    // ---- 2D ----
+    print(near(world_to_screen_x(5.0f, 5.0f, 3.0f, 800.0f), 400.0f));            // true: the camera point is mid-window
+    print(near(world_to_screen_y(6.0f, 5.0f, 3.0f, 600.0f), 303.0f));            // true
+    let wx = screen_to_world_x(123.0f, 7.0f, 2.5f, 800.0f);
+    print(near(world_to_screen_x(wx, 7.0f, 2.5f, 800.0f), 123.0f));              // true: round trip
+    let wy = screen_to_world_y(77.0f, -3.0f, 4.0f, 600.0f);
+    print(near(world_to_screen_y(wy, -3.0f, 4.0f, 600.0f), 77.0f));              // true
+    print(near(zoom_to_fit(20.0f, 10.0f, 800.0f, 600.0f), 40.0f));               // true: width-limited
+    print(near(zoom_to_fit(10.0f, 20.0f, 800.0f, 600.0f), 30.0f));               // true: height-limited
+    print(near(camera_clamp_axis(0.0f, 10.0f, 0.0f, 100.0f), 5.0f));             // true: view stays inside
+    print(near(camera_clamp_axis(200.0f, 10.0f, 0.0f, 100.0f), 95.0f));          // true
+    print(near(camera_clamp_axis(3.0f, 10.0f, 0.0f, 6.0f), 3.0f));               // true: a small world is centred
+}

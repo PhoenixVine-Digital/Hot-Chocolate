@@ -1,0 +1,24 @@
+// `@deterministic` also follows METHODS: `clock.jitter()` reaches `nanoTime`, and a method name counts when every method of that name does
+// (the checker does not know `clock`'s type at this point). Associated fns (`Clock::now_ms()`) are followed exactly.
+// Expected: a compile error naming `jitter` -- not a run.
+extern class JSystemDet = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+struct Clock { base: Long }
+
+impl Clock {
+    fn jitter(&self) -> Long {
+        return self.base + JSystemDet::nanoTime();
+    }
+}
+
+@deterministic
+fn step(c: &Clock) -> Long {
+    return c.jitter();
+}
+
+fn main() {
+    let c = Clock { base: 1L };
+    print(step(&c));
+}

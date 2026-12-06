@@ -1,4 +1,4 @@
-// Data-driven scenes -- `use scene;`. See stdlib/README.md. Depends on `json` (and the topics it needs), `fs`.
+// Data-driven scenes -- `use scene;`. See stdlib/README.md. Depends on `json` (and the topics it needs), `fs`, `ease`.
 //
 // A scene is a JSON file listing what to put in the world. Each entry names a PREFAB (a recipe your program knows how to build: "orbiter",
 // "wall", "player") and gives it settings; the loader parses the file and hands your code the entries, and your code spawns them. Spawning stays
@@ -396,7 +396,7 @@ pub fn scene_unknown_prefabs(s: &Scene, known: &Vec<String>) -> Vec<String> {
 // `target` is the `name` of the entry it moves (all that have the name; inside a prefab, those of the same instance). A track is named after a number of the
 // target ("x", "y", "z", "half_x", the settings of an emitter, `x` of a prefab instance, which moves everything in it) and lists keys in time order: at `t`
 // seconds the number is `v`, and from one key to the next it goes by the `ease` of the first: "linear" (the default), "in" (slow start), "out" (slow end),
-// "smooth" (both) or "step" (stays until the next key). Before the first key and after the last it keeps their values.
+// "smooth" (both), "step" (stays until the next key), or any curve of the `ease` module by name ("out_back", "in_out_cubic", "out_bounce", ...). Before the first key and after the last it keeps their values.
 // `length` is the seconds the keys cover, `mode` what happens after that ("loop" the default, "pingpong" there and back, "once" stops at the end), `speed` a
 // factor on the clock (1 by default) and `offset` seconds added to it.
 //
@@ -410,7 +410,8 @@ pub fn anim_ease(name: String, t: Float) -> Float {
     if name == "out" { return 1.0f - (1.0f - x) * (1.0f - x); }
     if name == "smooth" { return x * x * (3.0f - 2.0f * x); }
     if name == "step" { if x >= 1.0f { return 1.0f; } return 0.0f; }
-    return x;
+    // any curve of the `ease` module by its name ("out_back", "in_out_cubic", "out_bounce", ...); an unknown name is linear
+    return ease(ease_id(name), x);
 }
 
 fn anim_key_num(track: &Json, i: Int, name: String, default_value: Float) -> Float {

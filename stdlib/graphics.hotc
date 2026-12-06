@@ -121,6 +121,7 @@ extern class GL20 = "org.lwjgl.opengl.GL20" {
     static fn glGetProgrami(program: Int, pname: Int) -> Int;
     static fn glGetProgramInfoLog(program: Int) -> String;
     static fn glUseProgram(program: Int) -> Unit;
+    static fn glDeleteProgram(program: Int) -> Unit;
     static fn glVertexAttribPointer(index: Int, size: Int, type: Int, normalized: Bool, stride: Int, pointer: Long) -> Unit;
     static fn glEnableVertexAttribArray(index: Int) -> Unit;
     // Real declared param type for `name` is `CharSequence` too -- same `JCharSequenceWin` reuse
@@ -200,6 +201,7 @@ extern class JHashMapGfx = "java.util.HashMap" {
     fn new() -> Self;
     fn get(&self, k: JObjectGfx) -> JObjectGfx;
     fn put(&self, k: JObjectGfx, v: JObjectGfx) -> JObjectGfx;
+    fn remove(&self, k: JObjectGfx) -> JObjectGfx;
 }
 
 // program id -> (uniform name -> location). Asking GL for a uniform's location by name is a native call that converts the string each time;
@@ -338,7 +340,7 @@ impl Shader {
 // machine -- no manual per-channel unpacking needed on the HC side (which has no bitshift
 // operator to do that with even if it were needed).
 // A picture decoded into pixels, ready for `Texture::from_pixels`: ARGB, row by row from the top left. Making one needs no graphics context, so any thread can.
-@sendable struct ImagePixels {
+@sendable pub struct ImagePixels {
     width: Int,
     height: Int,
     pixels: [Int],
@@ -966,3 +968,199 @@ impl FrameTimer {
         return self.delta_seconds;
     }
 }
+
+// ---- shaders that reload when their files change ----
+
+extern class JFileHot = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn lastModified(&self) -> Long;
+    fn exists(&self) -> Bool;
+}
+
+extern class JFwHot = "java.io.FileWriter" {
+    fn new(path: String) -> Self;
+    fn write(&self, text: String) -> Unit;
+    fn close(&self) -> Unit;
+}
+
+extern class JFisHot = "java.io.FileInputStream" {
+    fn new(path: String) -> Self;
+    fn readAllBytes(&self) -> [Byte];
+    fn close(&self) -> Unit;
+}
+
+extern class JStringHot = "java.lang.String" {
+    fn new(bytes: [Byte], offset: Int, length: Int, charset: String) -> Self;
+    fn toString(&self) -> String;
+}
+
+// What `shader_try_compile` made: whether it worked, the program (use it only when `ok`), and the compiler's complaints when it did not.
+pub struct ShaderBuild {
+    ok: Bool,
+    shader: Shader,
+    log: String,
+}
+
+// `Shader::compile` that tells you when it failed instead of printing and handing back a program that draws nothing: a failed build frees what it made.
+pub fn shader_try_compile(vertex_src: String, fragment_src: String) -> ShaderBuild {
+    var log = "";
+    var ok = true;
+    let vs = GL20::glCreateShader(GL20::GL_VERTEX_SHADER);
+    GL20::glShaderSource(vs, vertex_src as JCharSequenceWin);
+    GL20::glCompileShader(vs);
+    if GL20::glGetShaderi(vs, GL20::GL_COMPILE_STATUS) == GL11::GL_FALSE {
+        log = log + "vertex shader: " + GL20::glGetShaderInfoLog(vs) + "\n";
+        ok = false;
+    }
+    let fs = GL20::glCreateShader(GL20::GL_FRAGMENT_SHADER);
+    GL20::glShaderSource(fs, fragment_src as JCharSequenceWin);
+    GL20::glCompileShader(fs);
+    if GL20::glGetShaderi(fs, GL20::GL_COMPILE_STATUS) == GL11::GL_FALSE {
+        log = log + "fragment shader: " + GL20::glGetShaderInfoLog(fs) + "\n";
+        ok = false;
+    }
+    let program = GL20::glCreateProgram();
+    if ok {
+        GL20::glAttachShader(program, vs);
+        GL20::glAttachShader(program, fs);
+        GL20::glLinkProgram(program);
+        if GL20::glGetProgrami(program, GL20::GL_LINK_STATUS) == GL11::GL_FALSE {
+            log = log + "link: " + GL20::glGetProgramInfoLog(program) + "\n";
+            ok = false;
+        }
+    }
+    GL20::glDeleteShader(vs);
+    GL20::glDeleteShader(fs);
+    if !ok {
+        GL20::glDeleteProgram(program);
+        return ShaderBuild { ok: false, shader: Shader { program: 0 }, log: log };
+    }
+    return ShaderBuild { ok: true, shader: Shader { program: program }, log: "" };
+}
+
+// Frees a program and forgets the uniform places remembered for it (GL may give the same number to the next program).
+pub fn shader_free(shader: &Shader) {
+    if shader.program == 0 { return; }
+    SHADER_UNIFORM_CACHE.remove(JIntegerGfx::valueOf(shader.program) as JObjectGfx);
+    GL20::glDeleteProgram(shader.program);
+}
+
+fn hot_write_text(path: String, text: String) {
+    let w = JFwHot::new(path);
+    w.write(text);
+    w.close();
+}
+
+fn hot_read_text(path: String) -> String {
+    if !JFileHot::new(path).exists() { return ""; }
+    let input = JFisHot::new(path);
+    let bytes = input.readAllBytes();
+    input.close();
+    return JStringHot::new(bytes, 0, bytes.length, "UTF-8").toString();
+}
+
+// A shader program read from two files that is built again whenever either file is saved, for tuning a look while the game runs. A change that does not
+// compile is reported (`error`) and the last good program keeps drawing, so a typo never blacks out the screen.
+//
+//     var glow = WatchedShader::load("assets/glow.vert", "assets/glow.frag");
+//     ...each frame (on the thread that owns the GL context):
+//     if glow.poll() { print("glow shader reloaded"); }
+//     if glow.error != "" { /* show glow.error somewhere */ }
+//     glow.use_program();
+//     glow.shader.set_mat4("uMVP", &mvp);          // `shader` is a plain `Shader`: always ask the WatchedShader, a reload gives a new program
+//
+// Uniform values are not carried over: set the ones the shader needs every frame (as you would anyway) or after `poll()` says it reloaded.
+pub struct WatchedShader {
+    vertex_path: String,
+    fragment_path: String,
+    shader: Shader,
+    // whether there is a working program at all (false until a build has succeeded), the last build's complaints ("" when it went well) and how many reloads happened
+    ok: Bool,
+    error: String,
+    reloads: Int,
+    // the files' times as built, and as last seen while waiting for a save to finish
+    vstamp: Long,
+    fstamp: Long,
+    pv: Long,
+    pf: Long,
+    // `poll` looks at the files every `every` calls
+    every: Int,
+    countdown: Int,
+}
+
+impl WatchedShader {
+    // Reads and builds the two files now. If that fails, `ok` is false and `error` says why; the first good save later makes it work.
+    static fn load(vertex_path: String, fragment_path: String) -> WatchedShader {
+        var w = WatchedShader { vertex_path: vertex_path, fragment_path: fragment_path, shader: Shader { program: 0 }, ok: false, error: "", reloads: 0, vstamp: 0L, fstamp: 0L, pv: 0L, pf: 0L, every: 10, countdown: 1 };
+        w.vstamp = JFileHot::new(vertex_path).lastModified();
+        w.fstamp = JFileHot::new(fragment_path).lastModified();
+        w.pv = w.vstamp;
+        w.pf = w.fstamp;
+        w.build();
+        return w;
+    }
+
+    // Looks at the files every `n` calls to `poll` (10 as made; 1 for every call).
+    fn set_every(&mut self, n: Int) {
+        self.every = n;
+        if self.every < 1 { self.every = 1; }
+        self.countdown = 1;
+    }
+
+    fn build(&mut self) {
+        if !JFileHot::new(self.vertex_path).exists() || !JFileHot::new(self.fragment_path).exists() {
+            self.error = "shader file not found: " + self.vertex_path + " / " + self.fragment_path;
+            return;
+        }
+        let made = shader_try_compile(hot_read_text(self.vertex_path), hot_read_text(self.fragment_path));
+        if made.ok {
+            if self.ok { shader_free(&self.shader); }
+            self.shader = made.shader;
+            self.ok = true;
+            self.error = "";
+        } else {
+            self.error = made.log;
+        }
+    }
+
+    // Call each frame. When a file has changed (and stopped changing, so a half-written save is not read) it builds again: true when that gave a new working
+    // program. A build that fails returns false and sets `error`; the old program stays.
+    fn poll(&mut self) -> Bool {
+        self.countdown = self.countdown - 1;
+        if self.countdown > 0 { return false; }
+        self.countdown = self.every;
+        let v = JFileHot::new(self.vertex_path).lastModified();
+        let f = JFileHot::new(self.fragment_path).lastModified();
+        if v == self.vstamp && f == self.fstamp {
+            self.pv = v;
+            self.pf = f;
+            return false;
+        }
+        if v != self.pv || f != self.pf {
+            // changed, but it may still be being written: wait for the next look to see the same times
+            self.pv = v;
+            self.pf = f;
+            return false;
+        }
+        self.vstamp = v;
+        self.fstamp = f;
+        let before = self.reloads;
+        let had = self.ok;
+        let old = self.shader.program;
+        self.build();
+        if self.shader.program != old || (!had && self.ok) {
+            self.reloads = self.reloads + 1;
+        }
+        return self.reloads != before;
+    }
+
+    fn use_program(&self) {
+        self.shader.use_program();
+    }
+
+    // The program number now (0 while nothing has built).
+    fn program(&self) -> Int {
+        return self.shader.program;
+    }
+}
+

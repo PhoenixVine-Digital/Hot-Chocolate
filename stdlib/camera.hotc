@@ -1,0 +1,250 @@
+// Camera helpers that are only numbers -- `use camera;`. See stdlib/README.md. No dependencies. They make positions for `Camera3` / `begin_2d_camera` (engine) to use.
+//
+//     var follow = Follow::new(0.0f, 0.0f, 0.0f);          // a smooth follower (works for 2D too: x and z are the two axes, leave y alone)
+//     follow.set_bounds(-20.0f, -20.0f, 20.0f, 20.0f);       // keep it inside the level (x and z)
+//     follow.step(player_x, player_y, player_z, dt);         // every frame: it eases towards the target
+//
+//     var shake = Shake::new();
+//     shake.kick(0.6f);                                      // a hit: 0.0 to 1.0, stacks, fades by itself
+//     shake.step(dt);
+//     let cam_x = follow.x + shake.x();                      // add the offsets to the camera place
+//
+//     var orbit = Orbit::new(8.0f);                          // a camera circling a point: drag turns it, the wheel zooms
+//     orbit.drag(mouse_dx, mouse_dy);  orbit.zoom(wheel);
+//     let cam = Camera3::look(orbit.eye_x(tx), orbit.eye_y(ty), orbit.eye_z(tz), tx, ty, tz);
+//
+//     let wx = screen_to_world_x(mouse_x, cam_x, zoom, width);   // 2D: which world place is under the mouse (matches `begin_2d_camera`)
+
+extern class __CamMath = "java.lang.Math" {
+    static fn exp(x: Double) -> Double;
+    static fn sin(x: Double) -> Double;
+    static fn cos(x: Double) -> Double;
+    static fn sqrt(x: Double) -> Double;
+}
+
+fn cam_clamp(v: Float, lo: Float, hi: Float) -> Float {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+// A camera place that eases towards a target. `stiffness` is how eagerly (about 5 is lazy, 15 snappy; 0 stays put); the target may move around inside the dead zone
+// (a radius, default 0) without the camera moving at all.
+pub struct Follow {
+    x: Float,
+    y: Float,
+    z: Float,
+    stiffness: Float,
+    dead: Float,
+    bounded: Bool,
+    min_x: Float,
+    min_z: Float,
+    max_x: Float,
+    max_z: Float,
+}
+
+impl Follow {
+    static fn new(x: Float, y: Float, z: Float) -> Follow {
+        return Follow { x: x, y: y, z: z, stiffness: 8.0f, dead: 0.0f, bounded: false, min_x: 0.0f, min_z: 0.0f, max_x: 0.0f, max_z: 0.0f };
+    }
+
+    fn set_stiffness(&mut self, stiffness: Float) {
+        self.stiffness = stiffness;
+    }
+
+    fn set_dead_zone(&mut self, radius: Float) {
+        self.dead = radius;
+    }
+
+    // Keeps the camera's x within min_x..max_x and z within min_z..max_z.
+    fn set_bounds(&mut self, min_x: Float, min_z: Float, max_x: Float, max_z: Float) {
+        self.bounded = true;
+        self.min_x = min_x;
+        self.min_z = min_z;
+        self.max_x = max_x;
+        self.max_z = max_z;
+    }
+
+    fn clear_bounds(&mut self) {
+        self.bounded = false;
+    }
+
+    // Jumps straight to a place (a scene change, a respawn).
+    fn snap(&mut self, x: Float, y: Float, z: Float) {
+        self.x = x;
+        self.y = y;
+        self.z = z;
+        self.limit();
+    }
+
+    fn limit(&mut self) {
+        if self.bounded {
+            self.x = cam_clamp(self.x, self.min_x, self.max_x);
+            self.z = cam_clamp(self.z, self.min_z, self.max_z);
+        }
+    }
+
+    // Moves towards (tx, ty, tz) for a frame of `dt` seconds. The result does not depend on the frame rate.
+    fn step(&mut self, tx: Float, ty: Float, tz: Float, dt: Float) {
+        let k = 1.0f - (__CamMath::exp((-self.stiffness * dt) as Double) as Float);
+        var dx = tx - self.x;
+        var dz = tz - self.z;
+        if self.dead > 0.0f {
+            let dist = __CamMath::sqrt((dx * dx + dz * dz) as Double) as Float;
+            if dist <= self.dead {
+                dx = 0.0f;
+                dz = 0.0f;
+            } else {
+                let keep = (dist - self.dead) / dist;
+                dx = dx * keep;
+                dz = dz * keep;
+            }
+        }
+        self.x = self.x + dx * k;
+        self.y = self.y + (ty - self.y) * k;
+        self.z = self.z + dz * k;
+        self.limit();
+    }
+}
+
+// Screen shake in the "trauma" style: a hit adds trauma (0.0 to 1.0), it fades on its own, and the shake grows with its square so small knocks are gentle and big ones violent.
+pub struct Shake {
+    trauma: Float,
+    time: Float,
+    max_offset: Float,
+    decay: Float,
+}
+
+impl Shake {
+    static fn new() -> Shake {
+        return Shake { trauma: 0.0f, time: 0.0f, max_offset: 0.5f, decay: 1.5f };
+    }
+
+    // How far (world units, or pixels in 2D) the strongest shake moves the camera.
+    fn set_max_offset(&mut self, offset: Float) {
+        self.max_offset = offset;
+    }
+
+    // How much trauma is lost each second (1.5 means a full shake lasts under a second).
+    fn set_decay(&mut self, per_second: Float) {
+        self.decay = per_second;
+    }
+
+    // Adds trauma (stacking, up to 1.0).
+    fn kick(&mut self, amount: Float) {
+        self.trauma = cam_clamp(self.trauma + amount, 0.0f, 1.0f);
+    }
+
+    fn step(&mut self, dt: Float) {
+        self.time = self.time + dt;
+        self.trauma = cam_clamp(self.trauma - self.decay * dt, 0.0f, 1.0f);
+    }
+
+    fn active(&self) -> Bool {
+        return self.trauma > 0.0f;
+    }
+
+    fn trauma(&self) -> Float {
+        return self.trauma;
+    }
+
+    fn wobble(&self, speed: Float, phase: Float) -> Float {
+        let t = (self.time * speed + phase) as Double;
+        return ((__CamMath::sin(t) * 0.6 + __CamMath::sin(t * 2.3 + 1.7) * 0.4) as Float) * self.trauma * self.trauma * self.max_offset;
+    }
+
+    fn x(&self) -> Float {
+        return self.wobble(37.0f, 0.0f);
+    }
+
+    fn y(&self) -> Float {
+        return self.wobble(41.0f, 11.0f);
+    }
+
+    fn z(&self) -> Float {
+        return self.wobble(43.0f, 23.0f);
+    }
+}
+
+// A camera circling a point: `yaw` turns it round, `pitch` lifts it (clamped so it never flips over the top), `distance` is how far away (clamped to a range).
+pub struct Orbit {
+    yaw: Float,
+    pitch: Float,
+    distance: Float,
+    min_distance: Float,
+    max_distance: Float,
+    sensitivity: Float,
+}
+
+impl Orbit {
+    static fn new(distance: Float) -> Orbit {
+        return Orbit { yaw: 0.0f, pitch: 0.4f, distance: distance, min_distance: 1.0f, max_distance: 100.0f, sensitivity: 0.005f };
+    }
+
+    fn set_distance_range(&mut self, min_distance: Float, max_distance: Float) {
+        self.min_distance = min_distance;
+        self.max_distance = max_distance;
+        self.distance = cam_clamp(self.distance, min_distance, max_distance);
+    }
+
+    // Radians turned per pixel dragged.
+    fn set_sensitivity(&mut self, per_pixel: Float) {
+        self.sensitivity = per_pixel;
+    }
+
+    // Turns the camera by a mouse movement in pixels (dragging right swings it round the point, dragging down lifts it).
+    fn drag(&mut self, dx: Float, dy: Float) {
+        self.yaw = self.yaw - dx * self.sensitivity;
+        self.pitch = cam_clamp(self.pitch + dy * self.sensitivity, -1.4f, 1.5f);
+    }
+
+    // Zooms by wheel notches: each notch is a tenth of the distance (positive comes closer).
+    fn zoom(&mut self, notches: Float) {
+        self.distance = cam_clamp(self.distance * (1.0f - 0.1f * notches), self.min_distance, self.max_distance);
+    }
+
+    // Where the eye is for a camera circling (tx, ty, tz); the same maths as `Camera3::orbit`.
+    fn eye_x(&self, tx: Float) -> Float {
+        return tx + self.distance * (__CamMath::cos(self.pitch as Double) as Float) * (__CamMath::cos(self.yaw as Double) as Float);
+    }
+
+    fn eye_y(&self, ty: Float) -> Float {
+        return ty + self.distance * (__CamMath::sin(self.pitch as Double) as Float);
+    }
+
+    fn eye_z(&self, tz: Float) -> Float {
+        return tz + self.distance * (__CamMath::cos(self.pitch as Double) as Float) * (__CamMath::sin(self.yaw as Double) as Float);
+    }
+}
+
+// ---- 2D: the same arrangement as `begin_2d_camera(cam_x, cam_y, zoom)`: the camera's point is the middle of the window, one world unit is `zoom` pixels ----
+
+pub fn world_to_screen_x(wx: Float, cam_x: Float, zoom: Float, width: Float) -> Float {
+    return (wx - cam_x) * zoom + width * 0.5f;
+}
+
+pub fn world_to_screen_y(wy: Float, cam_y: Float, zoom: Float, height: Float) -> Float {
+    return (wy - cam_y) * zoom + height * 0.5f;
+}
+
+pub fn screen_to_world_x(sx: Float, cam_x: Float, zoom: Float, width: Float) -> Float {
+    return (sx - width * 0.5f) / zoom + cam_x;
+}
+
+pub fn screen_to_world_y(sy: Float, cam_y: Float, zoom: Float, height: Float) -> Float {
+    return (sy - height * 0.5f) / zoom + cam_y;
+}
+
+// The largest zoom at which a world of `world_w` by `world_h` units fits a window `width` by `height` pixels.
+pub fn zoom_to_fit(world_w: Float, world_h: Float, width: Float, height: Float) -> Float {
+    let zx = width / world_w;
+    let zy = height / world_h;
+    if zx < zy { return zx; }
+    return zy;
+}
+
+// A camera x (or y) that keeps the view inside a world: `view` is the view's size in world units (window pixels / zoom). A world smaller than the view is centred.
+pub fn camera_clamp_axis(cam: Float, view: Float, world_min: Float, world_max: Float) -> Float {
+    if world_max - world_min <= view { return (world_min + world_max) * 0.5f; }
+    return cam_clamp(cam, world_min + view * 0.5f, world_max - view * 0.5f);
+}

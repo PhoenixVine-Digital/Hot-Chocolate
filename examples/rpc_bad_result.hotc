@@ -1,0 +1,8 @@
+// Expected: a compile error -- an `@rpc` result can only be Int, Long, Float, Double, Bool or String.
+struct Pos { x: Int }
+
+@rpc
+fn where_is(id: Int) -> Pos {
+    return Pos { x: id };
+}
+fn main() { where_is(1); }

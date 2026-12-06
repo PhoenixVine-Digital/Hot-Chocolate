@@ -1,0 +1,294 @@
+// `use replay;` -- record a simulation tick by tick and scrub back through it. Needs `vec`.
+//
+//     @derive(Snapshot)
+//     struct World { hp: Int, x: Int }                // `snapshot()` / `restore()` come from the annotation
+//
+//     var timeline = Timeline<World> { frames: Vec<World> { data: [], len: 0 }, first_tick: 0, capacity: 600 };   // keeps the last 600 ticks (0: all)
+//     timeline.record(&world);                        // after each tick: keeps its snapshot, returns the tick number (0, 1, 2, ..)
+//     timeline.scrub(120, &mut world);                // look at tick 120 (the timeline is left as it is)
+//     timeline.rewind(120, &mut world);               // go back to tick 120 and drop everything after it: the simulation carries on from there
+//
+// What makes a replay come out the same is the simulation, not this module: write the tick as a `@deterministic` fn of (state, inputs), take randomness and time as
+// parameters, and keep what the player did in an `InputLog` (`log.add(tick, "jump")`, `log.at(tick)`). Then "restore tick N's snapshot and run the logged inputs again"
+// gives the same state as the first time (see `examples/replay_timeline.hotc`). Snapshots are `@derive(Snapshot)`'s shallow copies: a field that holds a reference
+// (a `Vec`, another struct) is shared with the live state, so keep the simulation's state in plain fields or snapshot it yourself.
+//
+// `Timeline` keeps a whole snapshot per tick: fine for a small state and a few hundred ticks. For a bigger state with few fields changing per tick use `TextTimeline` (below), which keeps
+// only the fields that changed. `capacity` bounds the memory either way: the oldest ticks fall off the front. Not done: recording the mutations themselves (event sourcing).
+
+pub struct Timeline<T> {
+    frames: Vec<T>,
+    first_tick: Int,
+    capacity: Int,
+}
+
+impl<T> Timeline<T> {
+    // Keeps a snapshot of `state` as the next tick and returns that tick's number. Past `capacity` the oldest tick is dropped.
+    fn record(&mut self, state: &T) -> Int {
+        self.frames.push(state.snapshot());
+        if self.capacity > 0 && self.frames.length() > self.capacity {
+            let dropped = self.frames.remove(0);
+            self.first_tick = self.first_tick + 1;
+        }
+        return self.first_tick + self.frames.length() - 1;
+    }
+
+    // The number of the oldest tick still kept, and of the newest (-1 when there is none).
+    fn oldest(&self) -> Int {
+        return self.first_tick;
+    }
+
+    fn newest(&self) -> Int {
+        return self.first_tick + self.frames.length() - 1;
+    }
+
+    fn has(&self, tick: Int) -> Bool {
+        return tick >= self.first_tick && tick < self.first_tick + self.frames.length();
+    }
+
+    // Puts tick `tick`'s state into `state`; false (and `state` untouched) if that tick is not kept.
+    fn scrub(&self, tick: Int, state: &mut T) -> Bool {
+        if !self.has(tick) { return false; }
+        state.restore(self.frames.get(tick - self.first_tick));
+        return true;
+    }
+
+    // `scrub`, and then forget every tick after it, so the next `record` is tick + 1: the simulation continues from the past.
+    fn rewind(&mut self, tick: Int, state: &mut T) -> Bool {
+        if !self.scrub(tick, state) { return false; }
+        self.frames.truncate(tick - self.first_tick + 1);
+        return true;
+    }
+}
+
+// What the player did, by tick, as text the game understands ("jump", "move 1 0", ...). Replaying a stretch means restoring a snapshot and feeding these back in.
+pub struct InputLog {
+    ticks: Vec<Int>,
+    inputs: Vec<String>,
+}
+
+pub fn input_log_new() -> InputLog {
+    return InputLog { ticks: Vec<Int> { data: [], len: 0 }, inputs: Vec<String> { data: [], len: 0 } };
+}
+
+impl InputLog {
+    fn add(&mut self, tick: Int, input: String) {
+        self.ticks.push(tick);
+        self.inputs.push(input);
+    }
+
+    // The inputs made in this tick, in the order they were added.
+    fn at(&self, tick: Int) -> Vec<String> {
+        var out = Vec<String> { data: [], len: 0 };
+        var i = 0;
+        while i < self.ticks.length() {
+            if self.ticks.get(i) == tick { out.push(self.inputs.get(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Forget every input made after `tick` (to go with `Timeline::rewind`).
+    fn truncate_after(&mut self, tick: Int) {
+        var i = self.ticks.length() - 1;
+        while i >= 0 {
+            if self.ticks.get(i) > tick {
+                let t = self.ticks.remove(i);
+                let s = self.inputs.remove(i);
+            }
+            i = i - 1;
+        }
+    }
+}
+
+// ---- storing only what changed ----
+//
+//     @replicated struct World { hp: Int, x: Int, name: String }                 // `use rpc;` gives it encode_World(&w) -> String and decode_World(text) -> World
+//     var tl = text_timeline_new(600, 60);                                          // keep the last 600 ticks, with a whole copy every 60 ticks
+//     tl.record(encode_World(&world));                                              // after each tick: stores only the fields that differ from the tick before
+//     let back = decode_World(tl.text_at(120));                                     // any kept tick, rebuilt from the nearest whole copy and the changes after it
+//     tl.rewind(120);                                                               // forget every tick after 120 (the next `record` is tick 121)
+//
+// It works on the struct's text form (fields joined by character 31, the form `@replicated` makes), so it is not tied to one struct type, and it needs no snapshot support from the type.
+// A tick that changes one field of twenty costs that one field plus a little bookkeeping, instead of twenty. `key_every` trades memory for speed: `text_at(tick)` applies at most
+// `key_every - 1` changes to the nearest whole copy (0: no extra copies, so the cost of reading grows with the distance from the oldest tick). If the field count changes between ticks, that
+// tick is stored whole. Not done: the changes inside one field (a long string that changes a little is stored again in full), and fields that are collections.
+
+extern class ReplayChar = "java.lang.Character" {
+    static fn toString(cp: Int) -> String;
+}
+
+// What differs between two ticks' text: the numbers of the fields that changed and their new values, or (`whole`) the new text itself.
+pub struct TextDelta {
+    idx: Vec<Int>,
+    vals: Vec<String>,
+    whole: Bool,
+    full: String,
+}
+
+fn replay_sep() -> String {
+    return ReplayChar::toString(31);
+}
+
+pub fn text_delta_make(old_text: String, new_text: String) -> TextDelta {
+    let a = old_text.split(replay_sep());
+    let b = new_text.split(replay_sep());
+    var d = TextDelta { idx: Vec<Int> { data: [], len: 0 }, vals: Vec<String> { data: [], len: 0 }, whole: false, full: "" };
+    if a.length != b.length {
+        d.whole = true;
+        d.full = new_text;
+        return d;
+    }
+    var i = 0;
+    while i < b.length {
+        if a[i] != b[i] {
+            d.idx.push(i);
+            d.vals.push(b[i]);
+        }
+        i = i + 1;
+    }
+    return d;
+}
+
+pub fn text_delta_apply(base: String, d: &TextDelta) -> String {
+    if d.whole { return d.full; }
+    if d.idx.length() == 0 { return base; }
+    let a = base.split(replay_sep());
+    var out = "";
+    var i = 0;
+    var next = 0;
+    while i < a.length {
+        if i > 0 { out = out + replay_sep(); }
+        if next < d.idx.length() && d.idx.get(next) == i {
+            out = out + d.vals.get(next);
+            next = next + 1;
+        } else {
+            out = out + a[i];
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub struct TextTimeline {
+    first_tick: Int,
+    capacity: Int,
+    key_every: Int,
+    count: Int,
+    base: String,
+    last: String,
+    deltas: Vec<TextDelta>,
+    key_ticks: Vec<Int>,
+    key_texts: Vec<String>,
+}
+
+pub fn text_timeline_new(capacity: Int, key_every: Int) -> TextTimeline {
+    return TextTimeline {
+        first_tick: 0, capacity: capacity, key_every: key_every, count: 0, base: "", last: "",
+        deltas: Vec<TextDelta> { data: [], len: 0 },
+        key_ticks: Vec<Int> { data: [], len: 0 },
+        key_texts: Vec<String> { data: [], len: 0 },
+    };
+}
+
+impl TextTimeline {
+    // Keeps `text` as the next tick and returns that tick's number. Past `capacity` the oldest tick is dropped.
+    fn record(&mut self, text: String) -> Int {
+        if self.count == 0 {
+            self.base = text;
+            self.last = text;
+            self.count = 1;
+            return self.first_tick;
+        }
+        self.deltas.push(text_delta_make(self.last, text));
+        self.last = text;
+        self.count = self.count + 1;
+        let tick = self.first_tick + self.count - 1;
+        if self.key_every > 0 && (tick - self.first_tick) % self.key_every == 0 {
+            self.key_ticks.push(tick);
+            self.key_texts.push(text);
+        }
+        if self.capacity > 0 && self.count > self.capacity {
+            let gone = self.deltas.remove(0);
+            self.base = text_delta_apply(self.base, &gone);
+            self.first_tick = self.first_tick + 1;
+            self.count = self.count - 1;
+            while self.key_ticks.length() > 0 && self.key_ticks.get(0) <= self.first_tick {
+                let kt = self.key_ticks.remove(0);
+                let kx = self.key_texts.remove(0);
+            }
+        }
+        return tick;
+    }
+
+    fn oldest(&self) -> Int {
+        return self.first_tick;
+    }
+
+    fn newest(&self) -> Int {
+        return self.first_tick + self.count - 1;
+    }
+
+    fn has(&self, tick: Int) -> Bool {
+        return self.count > 0 && tick >= self.first_tick && tick < self.first_tick + self.count;
+    }
+
+    // The text of tick `tick` ("" if that tick is not kept): the nearest whole copy at or before it, with the changes after it applied.
+    fn text_at(&self, tick: Int) -> String {
+        if !self.has(tick) { return ""; }
+        var from = self.first_tick;
+        var text = self.base;
+        var k = self.key_ticks.length() - 1;
+        while k >= 0 {
+            if self.key_ticks.get(k) <= tick {
+                from = self.key_ticks.get(k);
+                text = self.key_texts.get(k);
+                k = -1;
+            } else {
+                k = k - 1;
+            }
+        }
+        var t = from;
+        while t < tick {
+            text = text_delta_apply(text, &self.deltas.get(t - self.first_tick));
+            t = t + 1;
+        }
+        return text;
+    }
+
+    // Forget every tick after `tick`, so the next `record` is tick + 1; false (nothing changed) if `tick` is not kept.
+    fn rewind(&mut self, tick: Int) -> Bool {
+        if !self.has(tick) { return false; }
+        let target = self.text_at(tick);
+        self.deltas.truncate(tick - self.first_tick);
+        self.count = tick - self.first_tick + 1;
+        self.last = target;
+        var keep = 0;
+        while keep < self.key_ticks.length() && self.key_ticks.get(keep) <= tick { keep = keep + 1; }
+        self.key_ticks.truncate(keep);
+        self.key_texts.truncate(keep);
+        return true;
+    }
+
+    // How many characters of text are held: the oldest tick, the whole copies, and the changed fields. (What a `Timeline` of the same ticks would hold is about `count` times the text's length.)
+    fn stored_chars(&self) -> Int {
+        var n = self.base.length();
+        var i = 0;
+        while i < self.key_texts.length() {
+            n = n + self.key_texts.get(i).length();
+            i = i + 1;
+        }
+        i = 0;
+        while i < self.deltas.length() {
+            let d = self.deltas.get(i);
+            n = n + d.full.length();
+            var j = 0;
+            while j < d.vals.length() {
+                n = n + d.vals.get(j).length();
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return n;
+    }
+}

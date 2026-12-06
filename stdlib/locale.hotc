@@ -1,0 +1,96 @@
+// Text tables for translation and for keeping a game's words out of its code -- `use locale;`. See stdlib/README.md. Depends on `collections`, `json` and `strings`.
+//
+//     var text = Locale::new();
+//     text.load(&english);                          // a JSON file read earlier: { "menu.play": "Play", "found": "You found {count} {item}!" }
+//     text.load(&french);                           // a later table replaces the keys it has and leaves the rest: a missing translation falls back to English
+//     let label = text.get("menu.play");            // "Jouer"
+//     let line = text.format("found", &names, &values);   // names = ["count", "item"], values = ["3", "keys"] (two Vec<String>): "You found 3 keys!"
+//     let coins = text.format1("coins", "n", "5");          // one value: "You have {n} coins" becomes "You have 5 coins"
+//
+// A key with no text anywhere gives back `[key]`, so a missing string shows up in the game instead of as a blank. `{name}` in a text is replaced by the value given for
+// `name` (a name with no value stays as it is).
+
+pub struct Locale {
+    table: HashMap<String>,
+    keys: Vec<String>,
+}
+
+impl Locale {
+    static fn new() -> Locale {
+        return Locale { table: hash_map_empty(""), keys: Vec<String> { data: [], len: 0 } };
+    }
+
+    // Sets one text (replacing an earlier one with the same key).
+    fn set(&mut self, key: String, text: String) {
+        if !self.table.contains_key(key) { self.keys.push(key); }
+        self.table.register(key, text);
+    }
+
+    // Reads a flat JSON object of key to text, replacing keys already present and adding the rest. Values that are not text are skipped. Returns how many keys it read.
+    fn load(&mut self, j: &Json) -> Int {
+        let names = json_keys(j);
+        var n = 0;
+        var i = 0;
+        while i < names.length() {
+            let v = json_get_or_null(j, names.get(i));
+            if !json_is_null(&v) {
+                self.set(names.get(i), json_as_string(&v, ""));
+                n = n + 1;
+            }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    fn has(&self, key: String) -> Bool {
+        return self.table.contains_key(key);
+    }
+
+    // The text for `key`, or `[key]` when there is none.
+    fn get(&self, key: String) -> String {
+        return self.table.get_or(key, "[" + key + "]");
+    }
+
+    // The text for `key` with each `{names[i]}` replaced by `values[i]`.
+    fn format(&self, key: String, names: &Vec<String>, values: &Vec<String>) -> String {
+        var text = self.get(key);
+        var i = 0;
+        while i < names.length() && i < values.length() {
+            text = str_replace(text, "\{" + names.get(i) + "}", values.get(i));
+            i = i + 1;
+        }
+        return text;
+    }
+
+    // One value: `format("coins", "n", "5")` for "You have {n} coins".
+    fn format1(&self, key: String, name: String, value: String) -> String {
+        return str_replace(self.get(key), "\{" + name + "}", value);
+    }
+
+    // How many texts there are.
+    fn count(&self) -> Int {
+        return self.keys.length();
+    }
+
+    // Every key, in the order first set (for a tool that lists what is missing in another language).
+    fn all_keys(&self) -> Vec<String> {
+        var out = Vec<String> { data: [], len: 0 };
+        var i = 0;
+        while i < self.keys.length() {
+            out.push(self.keys.get(i));
+            i = i + 1;
+        }
+        return out;
+    }
+}
+
+// The keys of `base` that `other` has no text for: what still needs translating.
+pub fn locale_missing(base: &Locale, other: &Locale) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    var i = 0;
+    while i < base.keys.length() {
+        if !other.has(base.keys.get(i)) { out.push(base.keys.get(i)); }
+        i = i + 1;
+    }
+    return out;
+}

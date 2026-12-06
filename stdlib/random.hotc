@@ -32,6 +32,7 @@ extern class JRandomHc = "java.util.Random" {
     fn nextFloat(&self) -> Float;
     fn nextDouble(&self) -> Double;
     fn nextBoolean(&self) -> Bool;
+    fn nextGaussian(&self) -> Double;
 }
 
 pub struct Random {
@@ -62,5 +63,81 @@ impl Random {
 
     fn boolean(&self) -> Bool {
         return self.inner.nextBoolean();
+    }
+
+    // A float from `lo` up to (not including) `hi`.
+    fn float_range(&self, lo: Float, hi: Float) -> Float {
+        return lo + self.inner.nextFloat() * (hi - lo);
+    }
+
+    // True with probability `p` (0.0 never, 1.0 always): `if rng.chance(0.25f) { drop_loot(); }`.
+    fn chance(&self, p: Float) -> Bool {
+        return self.inner.nextFloat() < p;
+    }
+
+    // A bell-curve number: mean 0, standard deviation 1 (scale and shift it: `mean + rng.gaussian() * spread`).
+    fn gaussian(&self) -> Float {
+        return self.inner.nextGaussian() as Float;
+    }
+}
+
+// A generator whose whole state is one number you can read, save and put back: `rng.state()` into a save file, `Rng::from_state(n)` after loading, and the numbers go on exactly
+// where they left off. `copy()` makes an independent one that will repeat what this one is about to say (replays, "what if" lookahead). The same generator Java's own uses
+// (48 bits of state), so it is plenty for games and not for security.
+pub struct Rng {
+    seed_state: Long,
+}
+
+fn rng_mask() -> Long {
+    return ((1 as Long) << 48) - (1 as Long);
+}
+
+fn rng_mul() -> Long {
+    return ((1502 as Long) << 24) + (15525485 as Long);
+}
+
+impl Rng {
+    static fn new(seed: Long) -> Rng {
+        return Rng { seed_state: (seed ^ rng_mul()) & rng_mask() };
+    }
+
+    // Takes a number that `state()` gave.
+    static fn from_state(state: Long) -> Rng {
+        return Rng { seed_state: state & rng_mask() };
+    }
+
+    fn state(&self) -> Long {
+        return self.seed_state;
+    }
+
+    fn copy(&self) -> Rng {
+        return Rng { seed_state: self.seed_state };
+    }
+
+    // The next 31 random bits (0 up to 2147483647).
+    fn next_bits(&mut self) -> Int {
+        self.seed_state = (self.seed_state * rng_mul() + (11 as Long)) & rng_mask();
+        return (self.seed_state >> 17) as Int;
+    }
+
+    // 0.0 up to (not including) 1.0.
+    fn next_float(&mut self) -> Float {
+        return (self.next_bits() as Float) / 2147483648.0f;
+    }
+
+    // From `lo` to `hi`, both included.
+    fn range(&mut self, lo: Int, hi: Int) -> Int {
+        if hi <= lo { return lo; }
+        return lo + self.next_bits() % (hi - lo + 1);
+    }
+
+    fn chance(&mut self, p: Float) -> Bool {
+        return self.next_float() < p;
+    }
+
+    // A random index below `n` (0 when `n` is 0 or less): `items.get(rng.pick(items.length()))` chooses one.
+    fn pick(&mut self, n: Int) -> Int {
+        if n <= 0 { return 0; }
+        return self.next_bits() % n;
     }
 }

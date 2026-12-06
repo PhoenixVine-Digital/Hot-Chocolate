@@ -1,5 +1,18 @@
 # ECS with ownership-derived scheduling — design doc
 
+**Status, 2026-12-05**: entity lifecycle and queries. `world.despawn(id)` (queued, applied at the start of the next `run_all()`), `world.alive(id)`, an `e: Entity` system parameter (a system learns its
+own entity id, so it can despawn or change itself through `World::new()`), `world.count()` / `world.count(T)`, `world.ids()` / `world.ids(T)`, and a `world.get(id)` that no longer searches every row (it uses the
+entity's recorded archetype and row). A system that queues a despawn / add / remove is run alone like a `@main_thread` one (the queues are not safe to push to from two threads). `@main_thread extern class`
+declares a thread-affine class of your own, so inference is no longer limited to OpenGL/GLFW. Archetype-move batching stays deferred (not a bottleneck, see "Explicitly deferred"). Still not supported:
+spawning from inside a system, and "these systems share one thread other than the main one". See ARCHITECTURE.md's "ECS: entity lifecycle, counts and queries".
+
+**Status, 2026-12-04**: `@main_thread` is now INFERRED. `Driver.infer_main_thread_systems` (run in `prepare_program` before the other checks) reuses the `@deterministic` call walk in a second mode
+(`ND_GL`): a `system` whose body reaches a static call on an `extern class` whose Java class is in `org.lwjgl.opengl` or `org.lwjgl.glfw` -- directly, or through any chain of fns, methods
+(by name: any method of that name reaching GL counts) and `Type::f` calls -- gets `has_main_thread = true`, as if `@main_thread` had been written, so `check_systems` forces it to run alone as before.
+Over-cautious on purpose (a missed system crashes the GL context; an extra one only loses some parallelism); a program with no systems or no GL extern is untouched, and the other ECS examples
+schedule exactly as they did. Not covered: a thread-affine thing that is not OpenGL/GLFW (nothing else in the stdlib is), and any other thread than the main one. `examples/ecs_main_thread_inferred.hotc`
+(needs LWJGL to run; `--explain-schedule` prints the schedule first: `Move` and `Draw` in two groups, where without the GL call they would be one parallel group).
+
 **Status, 2026-09-15 (later still)**: the GL-thread-safety hazard right below is **fixed**, not
 just worked around. `@main_thread` -- a bare directive, same shape `@profile` already has --
 marks a system as touching a thread-affine external resource; `check_systems` now forces any TWO
@@ -14,8 +27,7 @@ originally used as a stopgap -- and the compiler correctly reports "systems 'X' 
 both, 1 parallel group WITHOUT it (`--explain-schedule` confirms both directions), plus the full
 existing example/ECS regression suite with zero output changes (including a real stress test's
 own genuine parallel dispatch, unaffected). This only solves the "author remembers to mark it"
-half -- whether the checker could ever INFER this automatically (by seeing a system's own body
-call into `window`/`graphics`) is still open, and not attempted here.
+half -- inferring it automatically was left open here and done on 2026-12-04 (see above).
 
 **Status, 2026-09-15 (later)**: a real, previously-latent hazard found adding a SECOND rendering
 system to Marshmallow's ECS use (a `PlayerMove`/`PlayerRender` pair, driven by a new `Input`

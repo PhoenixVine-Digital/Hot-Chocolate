@@ -177,8 +177,20 @@ impl RenderTarget {
     }
 }
 
+// The composite pass's GLSL, as functions so `PostFx::watch` can write it out as files to edit.
+fn postfx_composite_vertex() -> String {
+    return "#version 330 core\nout vec2 vUV;\nvoid main() \{\n    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n    vUV = p;\n    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n\}\n";
+}
+
+fn postfx_composite_fragment() -> String {
+    return "#version 330 core\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uColor;\nuniform sampler2D uDepth;\nuniform vec2 uTexel;\nuniform float uNear;\nuniform float uFar;\nuniform vec4 uFog;\nuniform float uFogStart;\nuniform vec4 uOutline;\nuniform float uOutlineWidth;\nuniform float uVignette;\nuniform float uSaturation;\nuniform float uContrast;\nuniform vec3 uTint;\nuniform float uGrain;\nuniform float uTime;\nuniform float uPixel;\nuniform sampler2D uAO;\nuniform sampler2D uBloom;\nuniform float uAOOn;\nuniform float uBloomK;\nfloat lin(vec2 uv) \{\n    float z = texture(uDepth, uv).r * 2.0 - 1.0;\n    return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));\n\}\nvoid main() \{\n    vec2 uv = vUV;\n    if (uPixel > 1.0) uv = (floor(uv / (uTexel * uPixel)) + 0.5) * uTexel * uPixel;\n    vec3 c = texture(uColor, uv).rgb;\n    float d = lin(uv);\n    if (uAOOn > 0.0) c *= texture(uAO, uv).r;\n    if (uOutline.a > 0.0) \{\n        vec2 o = uTexel * uOutlineWidth;\n        float dl = lin(uv - vec2(o.x, 0.0));\n        float dr = lin(uv + vec2(o.x, 0.0));\n        float du = lin(uv - vec2(0.0, o.y));\n        float dd = lin(uv + vec2(0.0, o.y));\n        float e = abs(dl + dr - 2.0 * d) + abs(du + dd - 2.0 * d);\n        float edge = smoothstep(0.015 * d, 0.06 * d, e);\n        c = mix(c, uOutline.rgb, edge * uOutline.a);\n    \}\n    if (uFog.a > 0.0) \{\n        float f = 1.0 - exp(-max(d - uFogStart, 0.0) * uFog.a);\n        c = mix(c, uFog.rgb, clamp(f, 0.0, 1.0));\n    \}\n    if (uBloomK > 0.0) c += texture(uBloom, vUV).rgb * uBloomK;\n    float grey = dot(c, vec3(0.299, 0.587, 0.114));\n    c = mix(vec3(grey), c, uSaturation);\n    c = (c - 0.5) * uContrast + 0.5;\n    c *= uTint;\n    vec2 q = vUV - 0.5;\n    c *= 1.0 - uVignette * dot(q, q) * 2.0;\n    if (uGrain > 0.0) \{\n        float n = fract(sin(dot(gl_FragCoord.xy + vec2(uTime * 61.0, uTime * 37.0), vec2(12.9898, 78.233))) * 43758.5453);\n        c += (n - 0.5) * uGrain;\n    \}\n    FragColor = vec4(c, 1.0);\n\}\n";
+}
+
 pub struct PostFx {
     shader: Shader,
+    // the composite pass read from files (see `watch`)
+    watched: WatchedShader,
+    watching: Bool,
     vao: Int,
     // the camera's near and far planes, as given to `Mat4::perspective` (fog and outlines measure real distance with them)
     near: Float,
@@ -244,14 +256,14 @@ pub struct PostFx {
 
 impl PostFx {
     static fn new() -> PostFx {
-        let shader = Shader::compile("#version 330 core\nout vec2 vUV;\nvoid main() \{\n    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n    vUV = p;\n    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n\}\n", "#version 330 core\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uColor;\nuniform sampler2D uDepth;\nuniform vec2 uTexel;\nuniform float uNear;\nuniform float uFar;\nuniform vec4 uFog;\nuniform float uFogStart;\nuniform vec4 uOutline;\nuniform float uOutlineWidth;\nuniform float uVignette;\nuniform float uSaturation;\nuniform float uContrast;\nuniform vec3 uTint;\nuniform float uGrain;\nuniform float uTime;\nuniform float uPixel;\nuniform sampler2D uAO;\nuniform sampler2D uBloom;\nuniform float uAOOn;\nuniform float uBloomK;\nfloat lin(vec2 uv) \{\n    float z = texture(uDepth, uv).r * 2.0 - 1.0;\n    return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));\n\}\nvoid main() \{\n    vec2 uv = vUV;\n    if (uPixel > 1.0) uv = (floor(uv / (uTexel * uPixel)) + 0.5) * uTexel * uPixel;\n    vec3 c = texture(uColor, uv).rgb;\n    float d = lin(uv);\n    if (uAOOn > 0.0) c *= texture(uAO, uv).r;\n    if (uOutline.a > 0.0) \{\n        vec2 o = uTexel * uOutlineWidth;\n        float dl = lin(uv - vec2(o.x, 0.0));\n        float dr = lin(uv + vec2(o.x, 0.0));\n        float du = lin(uv - vec2(0.0, o.y));\n        float dd = lin(uv + vec2(0.0, o.y));\n        float e = abs(dl + dr - 2.0 * d) + abs(du + dd - 2.0 * d);\n        float edge = smoothstep(0.015 * d, 0.06 * d, e);\n        c = mix(c, uOutline.rgb, edge * uOutline.a);\n    \}\n    if (uFog.a > 0.0) \{\n        float f = 1.0 - exp(-max(d - uFogStart, 0.0) * uFog.a);\n        c = mix(c, uFog.rgb, clamp(f, 0.0, 1.0));\n    \}\n    if (uBloomK > 0.0) c += texture(uBloom, vUV).rgb * uBloomK;\n    float grey = dot(c, vec3(0.299, 0.587, 0.114));\n    c = mix(vec3(grey), c, uSaturation);\n    c = (c - 0.5) * uContrast + 0.5;\n    c *= uTint;\n    vec2 q = vUV - 0.5;\n    c *= 1.0 - uVignette * dot(q, q) * 2.0;\n    if (uGrain > 0.0) \{\n        float n = fract(sin(dot(gl_FragCoord.xy + vec2(uTime * 61.0, uTime * 37.0), vec2(12.9898, 78.233))) * 43758.5453);\n        c += (n - 0.5) * uGrain;\n    \}\n    FragColor = vec4(c, 1.0);\n\}\n");
+        let shader = Shader::compile(postfx_composite_vertex(), postfx_composite_fragment());
         shader.use_program();
         shader.set_int("uColor", 0);
         shader.set_int("uDepth", 1);
         shader.set_int("uAO", 2);
         shader.set_int("uBloom", 3);
         return PostFx {
-            shader: shader, vao: GL30::glGenVertexArrays(), near: 0.1f, far: 100.0f,
+            shader: shader, watched: WatchedShader { vertex_path: "", fragment_path: "", shader: Shader { program: 0 }, ok: false, error: "", reloads: 0, vstamp: 0L, fstamp: 0L, pv: 0L, pf: 0L, every: 10, countdown: 1 }, watching: false, vao: GL30::glGenVertexArrays(), near: 0.1f, far: 100.0f,
             fog_density: 0.0f, fog_start: 0.0f, fog_r: 0.8f, fog_g: 0.8f, fog_b: 0.85f,
             outline: 0.0f, outline_width: 1.0f, outline_r: 0.15f, outline_g: 0.11f, outline_b: 0.2f,
             vignette: 0.0f, saturation: 1.0f, contrast: 1.0f, tint_r: 1.0f, tint_g: 1.0f, tint_b: 1.0f,
@@ -263,6 +275,30 @@ impl PostFx {
     }
 
     // Compiles the extra passes' shaders (once) and makes their pictures to fit `target` (again when its size changes).
+    // Reads the composite pass (fog, outlines, grading, grain, ...) from `dir/postfx.vert` and `dir/postfx.frag` and builds it again whenever either is saved, so
+    // the look can be tuned with the game running. The files are written from the built-in shader when they are not there yet. A change that does not compile
+    // is reported in `watched.error` and the last good shader keeps drawing.
+    fn watch(&mut self, dir: String) {
+        let vp = dir + "/postfx.vert";
+        let fp = dir + "/postfx.frag";
+        if !JFileHot::new(vp).exists() { hot_write_text(vp, postfx_composite_vertex()); }
+        if !JFileHot::new(fp).exists() { hot_write_text(fp, postfx_composite_fragment()); }
+        self.watched = WatchedShader::load(vp, fp);
+        self.watched.set_every(15);
+        self.watching = self.watched.ok;
+        if self.watching { self.take_watched(); }
+    }
+
+    // Uses the watched program as the composite pass and tells it which texture is on which unit.
+    fn take_watched(&mut self) {
+        self.shader = Shader { program: self.watched.program() };
+        self.shader.use_program();
+        self.shader.set_int("uColor", 0);
+        self.shader.set_int("uDepth", 1);
+        self.shader.set_int("uAO", 2);
+        self.shader.set_int("uBloom", 3);
+    }
+
     fn prepare(&mut self, target: &RenderTarget) {
         if !self.ready {
             self.ao_shader = Shader::compile("#version 330 core\nout vec2 vUV;\nvoid main() \{\n    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n    vUV = p;\n    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n", "#version 330 core\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uDepth;\nuniform vec2 uTexel;\nuniform float uNear;\nuniform float uFar;\nuniform vec2 uProj;\nuniform float uRadius;\nuniform float uStrength;\nfloat lin(vec2 uv) \{\n    float z = texture(uDepth, uv).r * 2.0 - 1.0;\n    return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));\n}\nvec3 vpos(vec2 uv, float d) \{\n    vec2 ndc = uv * 2.0 - 1.0;\n    return vec3(ndc.x * d / uProj.x, ndc.y * d / uProj.y, -d);\n}\nvoid main() \{\n    float d = lin(vUV);\n    if (d > uFar * 0.98) \{ FragColor = vec4(1.0); return; }\n    vec3 p = vpos(vUV, d);\n    vec2 ox = vec2(uTexel.x, 0.0);\n    vec2 oy = vec2(0.0, uTexel.y);\n    float dr = lin(vUV + ox);\n    float dl = lin(vUV - ox);\n    float du = lin(vUV + oy);\n    float dd = lin(vUV - oy);\n    vec3 dx = abs(dr - d) < abs(dl - d) ? vpos(vUV + ox, dr) - p : p - vpos(vUV - ox, dl);\n    vec3 dy = abs(du - d) < abs(dd - d) ? vpos(vUV + oy, du) - p : p - vpos(vUV - oy, dd);\n    vec3 n = normalize(cross(dx, dy));\n    if (dot(n, -p) < 0.0) n = -n;\n    vec3 helper = abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n    vec3 t = normalize(cross(helper, n));\n    vec3 b = cross(n, t);\n    float rnd = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n    float occ = 0.0;\n    for (int i = 0; i < 16; i++) \{\n        float fi = (float(i) + 0.5) / 16.0;\n        float ang = rnd + float(i) * 2.399963;\n        float r = sqrt(fi);\n        vec3 h = vec3(cos(ang) * r, sin(ang) * r, sqrt(1.0 - fi));\n        vec3 s = p + (t * h.x + b * h.y + n * h.z) * uRadius * mix(0.25, 1.0, fi * fi);\n        if (s.z > -0.01) continue;\n        vec2 uv = vec2(s.x * uProj.x / -s.z, s.y * uProj.y / -s.z) * 0.5 + 0.5;\n        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;\n        float scene = lin(uv);\n        float diff = -s.z - scene;\n        float range = smoothstep(0.0, 1.0, uRadius / max(abs(d - scene), 0.0001));\n        if (diff > 0.02 * uRadius) occ += range;\n    }\n    float ao = 1.0 - occ / 16.0;\n    FragColor = vec4(vec3(pow(clamp(ao, 0.0, 1.0), uStrength)), 1.0);\n}\n");
@@ -362,6 +398,7 @@ impl PostFx {
 
     // Draws `target`'s picture over the whole window (or whatever is being drawn into) through the effects.
     fn draw(&mut self, target: &RenderTarget) {
+        if self.watching && self.watched.poll() { self.take_watched(); }
         GL11::glDisable(GL11::GL_DEPTH_TEST);
         let want_ao = self.ssao > 0.0f;
         let want_bloom = self.bloom > 0.0f;

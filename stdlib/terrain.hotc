@@ -300,7 +300,7 @@ fn terrain_ints(v: &Vec<Int>) -> [Int] {
 
 // The scratch space of one chunk's mesher. `block` is the 18 x 18 x 18 densities around the chunk (the chunk's own 16 x 16 x 16 cells, and one more point
 // on every side, which the quads along the chunk's faces need); `cache` holds, for every cell, the index of its vertex (-1: not made yet).
-struct TerrainMesher {
+pub struct TerrainMesher {
     block: [Float],
     verts: Vec<Float>,
     idx: Vec<Int>,
@@ -478,6 +478,25 @@ impl TerrainWorld {
             return TerrainContact { hit: false, nx: 0.0f, ny: 0.0f, nz: 0.0f, depth: 0.0f };
         }
         return TerrainContact { hit: true, nx: 0.0f - gx / len, ny: 0.0f - gy / len, nz: 0.0f - gz / len, depth: radius + dist };
+    }
+
+    // Stands a physics body on the ground (`use physics;` is brought in with `terrain`): a round body is tested as balls (a capsule as three), a box as one ball
+    // of its smallest half size. Each touching ball pushes the body out along the ground's normal and changes its velocity like `collide_static`. The columns
+    // around the body must be loaded (`update`). Returns true when the body touched the ground.
+    fn collide_body(&self, body: &mut Body, bounce: Float, friction: Float) -> Bool {
+        if body.inv_mass == 0.0f || body.asleep { return false; }
+        let r = body.probe_radius();
+        var hit = false;
+        var n = 0;
+        while n < body.probe_count() {
+            let c = self.contact(body.x, body.probe_y(n), body.z, r);
+            if c.hit {
+                body.collide_surface(c.nx, c.ny, c.nz, c.depth, bounce, friction);
+                hit = true;
+            }
+            n = n + 1;
+        }
+        return hit;
     }
 
     // Marches a ray from (ox, oy, oz) along the direction (dx, dy, dz) (unit length) for up to `max_dist`, and reports the first point where it enters the

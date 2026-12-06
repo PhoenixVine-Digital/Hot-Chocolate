@@ -47,7 +47,8 @@ that's the case.
 15. [Talking to real Java code](#15-talking-to-real-java-code)
 16. [`@serializable`](#16-serializable)
 17. [Modules and multi-file projects](#17-modules-and-multi-file-projects)
-18. [Where to go next](#18-where-to-go-next)
+18. [Events, networking and replay](#18-events-networking-and-replay)
+19. [Where to go next](#19-where-to-go-next)
 
 ---
 
@@ -755,7 +756,40 @@ one-off script, see ARCHITECTURE.md's "Gradle plugin" section for wiring a
 `sourceDir` into your build so `.hc` sources compile automatically
 alongside your Java.
 
-## 18. Where to go next
+## 18. Events, networking and replay
+
+Short tours of the game-oriented features; each has a full section in ARCHITECTURE.md and a runnable file in `examples/`.
+
+**Same names in different modules.** In a directory compile, two files in different modules (`module audio;`, `module video;`) may each declare a type, function or static with the same name. Inside a module the
+name means that module's own. Elsewhere say which: `import video.describe as video_describe;`, `import video.*;` (every clashing name `video` declares), or inline `audio.describe()` /
+`lib.Config { .. }`. (`examples/scoped_modules/`, `scoped_fns/`, `scoped_paths/`.) This replaces the "one flat namespace" simplification described in section 17 whenever names actually clash.
+
+**Events.**
+
+```
+event Hit(target: String, dmg: Int) cancellable dynamic;
+
+handle Hit(t, d) priority 10 named armor { if d < 2 { return true; } return false; }   // highest priority first; `named` can be switched off
+handler_set("Hit", "armor", false);                                                     // ...at run time
+let id = subscribe_Hit(|t, d| { return false; });                                       // `dynamic`: add a closure at run time
+unsubscribe_Hit(id);
+let cancelled = emit_Hit("Steve", 4);
+```
+
+(`examples/events_cancel.hotc`, `events_priority.hotc`, `events_toggle.hotc`, `events_dynamic.hotc`.)
+
+**Networking** (`use rpc;`, server-authoritative). `@rpc fn shoot(target: Int) { .. }` is a request: it runs where it is received (a client's call is sent, `rpc_dispatch` runs it on the server). A function may
+return a value: the call gives a request number and the answer arrives later (`rpc_ready(n)`, `rpc_result_int(n)`). `rpc_to(client)` makes the server call a client. `@replicated struct` gets
+`encode_`/`decode_`, and `Replica::delta` sends only the fields that changed. `@server` / `@client` (also on methods, fields and statements) leave one side's code out of the other build: `hc --side client run game/`.
+(`examples/stdlib_rpc.hotc`, `stdlib_rpc_result.hotc`, `stdlib_rpc_to.hotc`, `sides/`, `sides_nested/`.)
+
+**Replay** (`use replay;`). `@derive(Snapshot)` gives a struct `snapshot()` / `restore()`; `Timeline<T>` keeps one per tick so you can `scrub` to any tick or `rewind` and carry on, and `InputLog` records what the
+player did. Write the tick as a `@deterministic` fn (randomness and time passed in; the compiler rejects `random_new`, `nanoTime` and friends, also through helpers) and a replay comes out the same.
+(`examples/replay_timeline.hotc`, `deterministic_replay.hotc`.)
+
+---
+
+## 19. Where to go next
 
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — the full reference. Every feature has a
   dedicated section going deeper than this tutorial does, plus the design

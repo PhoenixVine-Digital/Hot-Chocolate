@@ -1,0 +1,198 @@
+// Whole numbers of any size -- `use bigint;`. See stdlib/README.md. Depends on `result`.
+//
+//     var f = bigint_from_int(1);
+//     var i = 2;
+//     while i <= 30 {
+//         f = f.mul(&bigint_from_int(i));
+//         i = i + 1;
+//     }
+//     print(f.text());                              // 265252859812191058636308480000000  (30!, far past what a Long holds)
+//     match bigint_parse("123456789012345678901234567890") {
+//         Ok { value: big } => print(big.add(&bigint_from_int(1)).text()),
+//         Err { error: why } => print(why),         // "not a whole number: ..."
+//     }
+//
+// A `BigInt` never changes: `add`, `sub`, `mul` and the rest give a new one. Dividing by zero gives 0 (rather than stopping the program), so check `is_zero()` first when it matters.
+// `div` rounds toward zero and `rem` has the sign of the left number (like `/` and `%` on an Int); `modulo` is never negative.
+
+extern class __BigJ = "java.math.BigInteger" {
+    fn new(s: String) -> Self;
+    static fn valueOf(n: Long) -> Self;
+    fn add(&self, o: __BigJ) -> __BigJ;
+    fn subtract(&self, o: __BigJ) -> __BigJ;
+    fn multiply(&self, o: __BigJ) -> __BigJ;
+    fn divide(&self, o: __BigJ) -> __BigJ;
+    fn remainder(&self, o: __BigJ) -> __BigJ;
+    fn mod(&self, o: __BigJ) -> __BigJ;
+    fn pow(&self, e: Int) -> __BigJ;
+    fn modPow(&self, e: __BigJ, m: __BigJ) -> __BigJ;
+    fn gcd(&self, o: __BigJ) -> __BigJ;
+    fn negate(&self) -> __BigJ;
+    fn abs(&self) -> __BigJ;
+    fn sqrt(&self) -> __BigJ;
+    fn signum(&self) -> Int;
+    fn compareTo(&self, o: __BigJ) -> Int;
+    fn bitLength(&self) -> Int;
+    fn isProbablePrime(&self, certainty: Int) -> Bool;
+    fn longValue(&self) -> Long;
+    fn doubleValue(&self) -> Double;
+    fn toString(&self) -> String;
+}
+extern class __BigException = "java.lang.Exception" {
+    fn getMessage(&self) -> String;
+}
+
+pub struct BigInt {
+    v: __BigJ,
+}
+
+pub fn bigint_from_long(n: Long) -> BigInt {
+    return BigInt { v: __BigJ::valueOf(n) };
+}
+
+pub fn bigint_from_int(n: Int) -> BigInt {
+    return BigInt { v: __BigJ::valueOf(n as Long) };
+}
+
+pub fn bigint_zero() -> BigInt {
+    return bigint_from_int(0);
+}
+
+// Reads digits (with an optional leading - or +).
+pub fn bigint_parse(text: String) -> Result<BigInt, String> {
+    try {
+        return Ok { value: BigInt { v: __BigJ::new(text.trim()) } };
+    } catch (e: __BigException) {
+        return Err { error: "not a whole number: " + text };
+    }
+}
+
+// n! -- grows fast: 1000! has 2568 digits.
+pub fn bigint_factorial(n: Int) -> BigInt {
+    var f = bigint_from_int(1);
+    var i = 2;
+    while i <= n {
+        f = f.mul(&bigint_from_int(i));
+        i = i + 1;
+    }
+    return f;
+}
+
+impl BigInt {
+    fn add(&self, o: &BigInt) -> BigInt {
+        return BigInt { v: self.v.add(o.v) };
+    }
+
+    fn sub(&self, o: &BigInt) -> BigInt {
+        return BigInt { v: self.v.subtract(o.v) };
+    }
+
+    fn mul(&self, o: &BigInt) -> BigInt {
+        return BigInt { v: self.v.multiply(o.v) };
+    }
+
+    fn div(&self, o: &BigInt) -> BigInt {
+        if o.v.signum() == 0 { return bigint_zero(); }
+        return BigInt { v: self.v.divide(o.v) };
+    }
+
+    fn rem(&self, o: &BigInt) -> BigInt {
+        if o.v.signum() == 0 { return bigint_zero(); }
+        return BigInt { v: self.v.remainder(o.v) };
+    }
+
+    // The remainder that is never negative (the divisor must be above zero; otherwise 0).
+    fn modulo(&self, m: &BigInt) -> BigInt {
+        if m.v.signum() <= 0 { return bigint_zero(); }
+        return BigInt { v: self.v.mod(m.v) };
+    }
+
+    fn pow(&self, e: Int) -> BigInt {
+        if e < 0 { return bigint_zero(); }
+        return BigInt { v: self.v.pow(e) };
+    }
+
+    // self^e mod m, worked out without ever building the huge power (m above zero, e not negative; otherwise 0).
+    fn mod_pow(&self, e: &BigInt, m: &BigInt) -> BigInt {
+        if m.v.signum() <= 0 || e.v.signum() < 0 { return bigint_zero(); }
+        return BigInt { v: self.v.modPow(e.v, m.v) };
+    }
+
+    fn gcd(&self, o: &BigInt) -> BigInt {
+        return BigInt { v: self.v.gcd(o.v) };
+    }
+
+    fn neg(&self) -> BigInt {
+        return BigInt { v: self.v.negate() };
+    }
+
+    fn abs(&self) -> BigInt {
+        return BigInt { v: self.v.abs() };
+    }
+
+    // The whole-number square root, rounded down (0 for a negative number).
+    fn sqrt(&self) -> BigInt {
+        if self.v.signum() < 0 { return bigint_zero(); }
+        return BigInt { v: self.v.sqrt() };
+    }
+
+    // -1, 0 or 1.
+    fn sign(&self) -> Int {
+        return self.v.signum();
+    }
+
+    fn is_zero(&self) -> Bool {
+        return self.v.signum() == 0;
+    }
+
+    // -1 if this is smaller than `o`, 0 if equal, 1 if bigger.
+    fn cmp(&self, o: &BigInt) -> Int {
+        return self.v.compareTo(o.v);
+    }
+
+    fn eq(&self, o: &BigInt) -> Bool {
+        return self.v.compareTo(o.v) == 0;
+    }
+
+    fn lt(&self, o: &BigInt) -> Bool {
+        return self.v.compareTo(o.v) < 0;
+    }
+
+    fn le(&self, o: &BigInt) -> Bool {
+        return self.v.compareTo(o.v) <= 0;
+    }
+
+    // Quite sure it is prime (the chance of being wrong is below one in a billion billion).
+    fn is_prime(&self) -> Bool {
+        return self.v.isProbablePrime(64);
+    }
+
+    // How many binary digits it takes.
+    fn bit_length(&self) -> Int {
+        return self.v.bitLength();
+    }
+
+    // The number of decimal digits (not counting a minus sign).
+    fn digit_count(&self) -> Int {
+        return self.v.abs().toString().length();
+    }
+
+    // True when it fits in a Long.
+    fn fits_long(&self) -> Bool {
+        return self.v.bitLength() < 64;
+    }
+
+    // The low 64 bits (only the right number when `fits_long()`).
+    fn to_long(&self) -> Long {
+        return self.v.longValue();
+    }
+
+    // The nearest Double (it loses digits past about 15).
+    fn to_double(&self) -> Double {
+        return self.v.doubleValue();
+    }
+
+    fn text(&self) -> String {
+        return self.v.toString();
+    }
+}

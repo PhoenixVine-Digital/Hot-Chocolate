@@ -48,6 +48,7 @@ fn pp_top_level_item(b: &PbBuilder) {
     // `priv struct` / `priv enum` / `priv interface` -- a bare visibility modifier, no node of its own.
     if pp_at_kw(b, "priv") { b.advanceLexer(); }
     if pp_at_kw(b, "use") { pp_use_decl(b); return; }
+    if pp_at_ident(b, "import") { pp_import_decl(b); return; }
     if pp_at_kw(b, "module") { pp_module_decl(b); return; }
     if pp_at_kw(b, "struct") { pp_struct_decl(b); return; }
     if pp_at_kw(b, "arena") { pp_arena_struct_decl(b); return; }
@@ -96,6 +97,23 @@ fn pp_use_decl(b: &PbBuilder) {
     m.done(El::USE_DECL);
 }
 
+// `import a.b.Name as Alias;` or `import a.b.*;` (an ordinary identifier at the start of a top-level item, not a keyword)
+fn pp_import_decl(b: &PbBuilder) {
+    let m = b.mark();
+    b.advanceLexer();
+    pp_expect(b, Tk::IDENT, "a module name");
+    while pp_at(b, Tk::DOT) {
+        b.advanceLexer();
+        if pp_at_op(b, "*") { b.advanceLexer(); } else { pp_expect(b, Tk::IDENT, "a name"); }
+    }
+    if pp_at_kw(b, "as") || pp_at_ident(b, "as") {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "an alias");
+    }
+    pp_expect(b, Tk::SEMI, "';'");
+    m.done(El::USE_DECL);
+}
+
 fn pp_component_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "component");
@@ -130,9 +148,24 @@ fn pp_unit_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "unit");
     pp_expect(b, Tk::IDENT, "a unit name");
+    if pp_at_op(b, "=") {                 // `unit Speed = Meters / Seconds;`
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a unit name");
+        if pp_at_op(b, "*") || pp_at_op(b, "/") { b.advanceLexer(); } else { b.error("expected '*' or '/'"); }
+        pp_expect(b, Tk::IDENT, "a unit name");
+        pp_expect(b, Tk::SEMI, "';'");
+        m.done(El::UNIT_DECL);
+        return;
+    }
     pp_expect(b, Tk::LPAREN, "'('");
     pp_expect(b, Tk::IDENT, "a base type name");
     pp_expect(b, Tk::RPAREN, "')'");
+    if pp_at_op(b, "=") {                 // `unit Feet(Float) = Meters * 3.28084f;`
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a unit name");
+        if pp_at_op(b, "*") || pp_at_op(b, "/") { b.advanceLexer(); } else { b.error("expected '*' or '/'"); }
+        pp_expression(b);
+    }
     pp_expect(b, Tk::SEMI, "';'");
     m.done(El::UNIT_DECL);
 }
@@ -170,11 +203,12 @@ fn pp_event_decl(b: &PbBuilder) {
     pp_expect_kw(b, "event");
     pp_expect(b, Tk::IDENT, "an event name");
     pp_param_list(b);
+    while pp_at_ident(b, "cancellable") || pp_at_ident(b, "dynamic") { b.advanceLexer(); }
     pp_expect(b, Tk::SEMI, "';'");
     m.done(El::EVENT_DECL);
 }
 
-// `handle Name(bind1, bind2) { body }`
+// `handle Name(bind1, bind2) [priority N] [named label] { body }`
 fn pp_handle_decl(b: &PbBuilder) {
     let m = b.mark();
     pp_expect_kw(b, "handle");
@@ -188,6 +222,15 @@ fn pp_handle_decl(b: &PbBuilder) {
         }
     }
     pp_expect(b, Tk::RPAREN, "')'");
+    if pp_at_ident(b, "priority") {
+        b.advanceLexer();
+        if pp_at_op(b, "-") { b.advanceLexer(); }
+        pp_expect(b, Tk::INT, "a priority number");
+    }
+    if pp_at_ident(b, "named") {
+        b.advanceLexer();
+        pp_expect(b, Tk::IDENT, "a handler name");
+    }
     pp_block(b);
     m.done(El::HANDLE_DECL);
 }
@@ -389,10 +432,15 @@ fn pp_field_list(b: &PbBuilder) {
     pp_expect(b, Tk::LBRACE, "'\{'");
     while !pp_at(b, Tk::RBRACE) && !b.eof() {
         let before = b.getCurrentOffset();
+        pp_leading_annotations(b);       // `@server secret: Int,` (a side marker)
         let fm = b.mark();
         pp_expect(b, Tk::IDENT, "a field name");
         pp_expect(b, Tk::COLON, "':'");
         pp_type_ref(b);
+        if pp_at_op(b, "=") {              // `health: Int = 77`, a `@hot_reload` default
+            b.advanceLexer();
+            pp_expression(b);
+        }
         fm.done(El::FIELD_DECL);
         if !pp_at(b, Tk::RBRACE) {
             if pp_at(b, Tk::COMMA) { b.advanceLexer(); } else { b.error("expected ',' or '\}'"); }
@@ -436,7 +484,7 @@ fn pp_static_decl(b: &PbBuilder) {
     m.done(El::STATIC_DECL);
 }
 
-// `(a: Int, &self, &mut self, ...)`
+// `(a: Int, &self, &mut self, own self, ...)`
 fn pp_param_list(b: &PbBuilder) {
     let m = b.mark();
     pp_expect(b, Tk::LPAREN, "'('");
@@ -448,6 +496,8 @@ fn pp_param_list(b: &PbBuilder) {
             if pp_at_kw(b, "mut") { b.advanceLexer(); }
             if pp_at_ident(b, "self") { b.advanceLexer(); } else { b.error("expected 'self'"); }
         } else {
+            // `own self`: the method consumes its receiver (`own` is an ordinary identifier, special only right before `self`)
+            if pp_at_ident(b, "own") && pp_la(b, 1, Tk::IDENT) { b.advanceLexer(); }
             if pp_at_ident(b, "self") {
                 b.advanceLexer();
             } else {

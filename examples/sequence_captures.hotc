@@ -1,4 +1,4 @@
-// Phase 3 of "true async" (see IDEAS.md's "Coroutines for game-logic sequencing" entry): proves
+// Phase 3 of "true async" (see ARCHITECTURE.md's "sequence { } coroutines" section): proves
 // `sequence { ... }` can now reference an outer-scope local -- the real gap `examples/sequence_
 // coroutines.hotc` never exercised (it captures nothing). `enemy` here is an outer `Enemy` local;
 // the sequence body calls a real method on it across two `wait` suspension points, and the

@@ -297,5 +297,5 @@ fn bad_context() -> Int {
 
 - Rust's `?` operator: https://doc.rust-lang.org/edition-guide/rust-2015/error-handling/try-operator.html
 - Kotlin's `?:` operator (different but related): https://kotlinlang.org/docs/null-safety.html#elvis-operator
-- **Ideas.md entry:** See IDEAS.md line 119-155 for detailed rationale
+- **Ideas.md entry:** removed from `IDEAS.md` once the operator shipped; see `TRY_OPERATOR_IMPLEMENTATION_STATUS.md` for what was built
 - **Prelude.kt:** Result<T, E> is already defined in the self-hosted prelude

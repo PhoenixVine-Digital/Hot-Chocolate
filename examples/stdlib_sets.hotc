@@ -1,0 +1,52 @@
+// `use sets;` checked with `use testing;`. A good run prints one line: "sets: N passed, 0 failed".
+use sets;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("sets");
+    t.section("StringSet");
+    var s = StringSet::new();
+    t.check("starts empty", s.is_empty() && s.length() == 0);
+    t.check("add is new", s.add("apple"));
+    t.check("add again is not new", !s.add("apple"));
+    s.add("pear");
+    s.add("fig");
+    t.eq_int("length", s.length(), 3);
+    t.check("contains", s.contains("pear") && !s.contains("plum"));
+    var sorted = s.sorted();
+    t.check("sorted", sorted.get(0) == "apple" && sorted.get(1) == "fig" && sorted.get(2) == "pear");
+    t.check("remove", s.remove("fig") && !s.remove("fig") && s.length() == 2);
+    var other = StringSet::of(&vec_of("pear"));
+    other.add("plum");
+    let both = s.intersect(&other);
+    t.check("intersect", both.length() == 1 && both.contains("pear"));
+    let all = s.union(&other);
+    t.check("union", all.length() == 3 && all.contains("apple") && all.contains("plum"));
+    let only = s.difference(&other);
+    t.check("difference", only.length() == 1 && only.contains("apple"));
+    t.check("subset", both.is_subset_of(&s) && !s.is_subset_of(&both));
+    t.check("equals", s.equals(&s.copy()) && !s.equals(&other));
+    var copy = s.copy();
+    copy.add("kiwi");
+    t.check("copy is independent", !s.contains("kiwi") && copy.contains("kiwi"));
+    s.clear();
+    t.check("clear", s.is_empty());
+
+    t.section("IntSet");
+    var n = IntSet::new();
+    var i = 0;
+    while i < 1000 { n.add(i % 100); i = i + 1; }
+    t.eq_int("duplicates collapse", n.length(), 100);
+    t.check("contains", n.contains(99) && !n.contains(100) && !n.contains(-1));
+    var evens = IntSet::new();
+    i = 0;
+    while i < 100 { if i % 2 == 0 { evens.add(i); } i = i + 1; }
+    t.eq_int("difference", n.difference(&evens).length(), 50);
+    t.eq_int("intersect", n.intersect(&evens).length(), 50);
+    t.eq_int("union", evens.union(&IntSet::of(&vec_of(1))).length(), 51);
+    let ordered = IntSet::of(&vec_of(5)).union(&IntSet::of(&vec_of(-3))).sorted();
+    t.check("sorted ints", ordered.get(0) == -3 && ordered.get(1) == 5);
+    t.check("remove", n.remove(5) && !n.contains(5) && !n.remove(5));
+    t.finish_and_exit();
+}

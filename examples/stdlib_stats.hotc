@@ -1,0 +1,80 @@
+// `use stats;` checked with `use testing;`. A good run prints one line: "stats: N passed, 0 failed".
+use stats;
+use testing;
+use vec;
+
+fn nums() -> Vec<Float> {
+    var v = vec_of(2.0f);
+    v.push(4.0f);
+    v.push(4.0f);
+    v.push(4.0f);
+    v.push(5.0f);
+    v.push(5.0f);
+    v.push(7.0f);
+    v.push(9.0f);
+    return v;
+}
+
+fn main() {
+    var t = Tests::new("stats");
+    let v = nums();
+    t.near("sum", stats_sum(&v), 40.0f, 0.001f);
+    t.near("mean", stats_mean(&v), 5.0f, 0.001f);
+    t.near("min and max", stats_max(&v) - stats_min(&v), 7.0f, 0.001f);
+    t.near("variance", stats_variance(&v), 4.0f, 0.001f);
+    t.near("stddev", stats_stddev(&v), 2.0f, 0.001f);
+    t.near("sample variance", stats_variance_sample(&v), 4.5714f, 0.001f);
+    t.near("sample stddev", stats_stddev_sample(&v), 2.138f, 0.001f);
+    t.near("median", stats_median(&v), 4.5f, 0.001f);
+    t.near("percentile 0", stats_percentile(&v, 0.0f), 2.0f, 0.001f);
+    t.near("percentile 100", stats_percentile(&v, 100.0f), 9.0f, 0.001f);
+    t.near("percentile past the end is the end", stats_percentile(&v, 250.0f), 9.0f, 0.001f);
+    t.near("percentile between neighbours", stats_percentile(&v, 25.0f), 4.0f, 0.001f);
+
+    var mixed = vec_of(9.0f);
+    mixed.push(1.0f);
+    mixed.push(5.0f);
+    mixed.push(3.0f);
+    let s = stats_sorted(&mixed);
+    t.check("sorted", s.get(0) == 1.0f && s.get(1) == 3.0f && s.get(2) == 5.0f && s.get(3) == 9.0f);
+    t.check("the original is untouched", mixed.get(0) == 9.0f);
+    t.near("median of an odd count", stats_median(&s), 4.0f, 0.001f);
+
+    var nothing = vec_of(1.0f);
+    nothing.clear();
+    t.check("nothing gives zero", stats_mean(&nothing) == 0.0f && stats_median(&nothing) == 0.0f && stats_stddev(&nothing) == 0.0f && stats_max(&nothing) == 0.0f);
+
+    var xs = vec_of(1.0f);
+    xs.push(2.0f);
+    xs.push(3.0f);
+    xs.push(4.0f);
+    var up = vec_of(3.0f);
+    up.push(5.0f);
+    up.push(7.0f);
+    up.push(9.0f);
+    var down = vec_of(8.0f);
+    down.push(6.0f);
+    down.push(4.0f);
+    down.push(2.0f);
+    t.near("correlated", stats_correlation(&xs, &up), 1.0f, 0.001f);
+    t.near("opposite", stats_correlation(&xs, &down), -1.0f, 0.001f);
+    let fit = stats_line_fit(&xs, &up);
+    t.near("line slope", fit.slope, 2.0f, 0.001f);
+    t.near("line intercept", fit.intercept, 1.0f, 0.001f);
+    t.near("line at 10", fit.at(10.0f), 21.0f, 0.001f);
+
+    let h = stats_histogram(&v, 0.0f, 10.0f, 5);
+    t.check("histogram", h.length() == 5 && h.get(0) == 0 && h.get(1) == 1 && h.get(2) == 5 && h.get(3) == 1 && h.get(4) == 1);
+
+    var run = Running::new();
+    var i = 0;
+    while i < v.length() {
+        run.add(v.get(i));
+        i = i + 1;
+    }
+    t.eq_int("running count", run.count(), 8);
+    t.near("running mean", run.mean(), 5.0f, 0.001f);
+    t.near("running stddev", run.stddev(), 2.0f, 0.001f);
+    t.check("running min and max", run.min() == 2.0f && run.max() == 9.0f);
+    t.finish_and_exit();
+}

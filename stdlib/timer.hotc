@@ -1,0 +1,195 @@
+// Timers and cooldowns -- `use timer;`. See stdlib/README.md. Depends on `vec`.
+//
+//     var timers = Timers::new();
+//     let door = timers.after(2.0f);          // fires once, 2 seconds from now
+//     let spawn = timers.every(0.5f);         // fires every half second
+//     // each frame:
+//     timers.step(eng.dt);
+//     if timers.fired(door) { open_the_door(); }
+//     if timers.fired(spawn) { spawn_one(); }
+//     let bar = timers.progress(door);        // 0.0 to 1.0, for a progress bar
+//
+//     var gun = Cooldown::new(0.4f);          // a thing that can be used, then not again for a while
+//     gun.step(eng.dt);
+//     if shoot_pressed && gun.trigger() { fire(); }
+//
+// `step` moves every timer on and decides which fired; `fired(id)` answers for the last `step` only (so ask once a frame, after stepping). A timer that fires with a big `dt`
+// (a stall) fires as many times as fit: `times(id)` says how many. A one-shot timer is finished once it has fired and its number is free to be handed out again by the next
+// `after` / `every`, so keep a number only while its timer is alive: ask it the frame it fires and let it go. `cancel(id)` frees a timer at once.
+
+extern class __TimerMath = "java.lang.Math" {
+    static fn floor(x: Double) -> Double;
+}
+
+pub struct Timers {
+    left: Vec<Float>,       // seconds until it fires next
+    interval: Vec<Float>,   // 0 for a one-shot timer, the period of a repeating one
+    alive: Vec<Int>,        // 1 while the timer exists
+    hits: Vec<Int>,         // how many times it fired in the last `step`
+    total: Vec<Float>,      // the length of the current wait, for `progress`
+}
+
+impl Timers {
+    static fn new() -> Timers {
+        return Timers { left: Vec<Float> { data: [], len: 0 }, interval: Vec<Float> { data: [], len: 0 }, alive: Vec<Int> { data: [], len: 0 },
+            hits: Vec<Int> { data: [], len: 0 }, total: Vec<Float> { data: [], len: 0 } };
+    }
+
+    fn add(&mut self, seconds: Float, interval: Float) -> Int {
+        var at = 0;
+        while at < self.alive.length() && self.alive.get(at) != 0 {
+            at = at + 1;
+        }
+        if at == self.alive.length() {
+            self.left.push(0.0f);
+            self.interval.push(0.0f);
+            self.alive.push(0);
+            self.hits.push(0);
+            self.total.push(0.0f);
+        }
+        self.left.set(at, seconds);
+        self.interval.set(at, interval);
+        self.alive.set(at, 1);
+        self.hits.set(at, 0);
+        self.total.set(at, seconds);
+        return at;
+    }
+
+    // A timer that fires once, `seconds` from now. Its number is a handle: see the notes at the top.
+    fn after(&mut self, seconds: Float) -> Int {
+        return self.add(seconds, 0.0f);
+    }
+
+    // A timer that fires every `seconds` (the first time `seconds` from now).
+    fn every(&mut self, seconds: Float) -> Int {
+        var s = seconds;
+        if s < 0.0001f { s = 0.0001f; }
+        return self.add(s, s);
+    }
+
+    fn cancel(&mut self, id: Int) {
+        if id < 0 || id >= self.alive.length() { return; }
+        self.alive.set(id, 0);
+        self.hits.set(id, 0);
+    }
+
+    // Starts the timer's current wait again from the beginning.
+    fn restart(&mut self, id: Int) {
+        if !self.exists(id) { return; }
+        if self.interval.get(id) > 0.0f { self.left.set(id, self.interval.get(id)); self.total.set(id, self.interval.get(id)); }
+        else { self.left.set(id, self.total.get(id)); }
+    }
+
+    fn exists(&self, id: Int) -> Bool {
+        return id >= 0 && id < self.alive.length() && self.alive.get(id) != 0;
+    }
+
+    // Moves every timer on by `dt` seconds.
+    fn step(&mut self, dt: Float) {
+        var i = 0;
+        while i < self.alive.length() {
+            self.hits.set(i, 0);
+            if self.alive.get(i) != 0 {
+                var left = self.left.get(i) - dt;
+                if left <= 0.0f {
+                    if self.interval.get(i) > 0.0f {
+                        // as many times as fit in the time that passed
+                        let extra = __TimerMath::floor(((0.0f - left) / self.interval.get(i)) as Double) as Int;
+                        self.hits.set(i, 1 + extra);
+                        left = left + ((1 + extra) as Float) * self.interval.get(i);
+                        self.left.set(i, left);
+                    } else {
+                        self.hits.set(i, 1);
+                        self.alive.set(i, 0);
+                        self.left.set(i, 0.0f);
+                    }
+                } else {
+                    self.left.set(i, left);
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    // Did the timer fire in the last `step`?
+    fn fired(&self, id: Int) -> Bool {
+        return self.times(id) > 0;
+    }
+
+    // How many times it fired in the last `step` (more than 1 only for a repeating timer after a long frame).
+    fn times(&self, id: Int) -> Int {
+        if id < 0 || id >= self.hits.length() { return 0; }
+        return self.hits.get(id);
+    }
+
+    // Seconds until it fires next (0 for a timer that has finished or was cancelled).
+    fn remaining(&self, id: Int) -> Float {
+        if !self.exists(id) { return 0.0f; }
+        return self.left.get(id);
+    }
+
+    // How far through its current wait it is, 0.0 to 1.0 (1.0 for a timer that has finished).
+    fn progress(&self, id: Int) -> Float {
+        if !self.exists(id) { return 1.0f; }
+        let t = self.total.get(id);
+        if t <= 0.0f { return 1.0f; }
+        return 1.0f - self.left.get(id) / t;
+    }
+
+    // How many timers are alive.
+    fn count(&self) -> Int {
+        var n = 0;
+        var i = 0;
+        while i < self.alive.length() {
+            if self.alive.get(i) != 0 { n = n + 1; }
+            i = i + 1;
+        }
+        return n;
+    }
+}
+
+// Something that can be used, then not again until a time has passed (a gun, a dash, an ability).
+pub struct Cooldown {
+    length: Float,
+    left: Float,
+}
+
+impl Cooldown {
+    // `seconds` between uses; ready at the start.
+    static fn new(seconds: Float) -> Cooldown {
+        return Cooldown { length: seconds, left: 0.0f };
+    }
+
+    fn step(&mut self, dt: Float) {
+        if self.left > 0.0f {
+            self.left = self.left - dt;
+            if self.left < 0.0f { self.left = 0.0f; }
+        }
+    }
+
+    fn ready(&self) -> Bool {
+        return self.left <= 0.0f;
+    }
+
+    // Uses it if it is ready (and starts the wait): true when it was used, false when it is still cooling down.
+    fn trigger(&mut self) -> Bool {
+        if self.left > 0.0f { return false; }
+        self.left = self.length;
+        return true;
+    }
+
+    // Ready again now.
+    fn reset(&mut self) {
+        self.left = 0.0f;
+    }
+
+    fn remaining(&self) -> Float {
+        return self.left;
+    }
+
+    // 1.0 when ready, 0.0 just after use: for a filling bar.
+    fn charge(&self) -> Float {
+        if self.length <= 0.0f { return 1.0f; }
+        return 1.0f - self.left / self.length;
+    }
+}

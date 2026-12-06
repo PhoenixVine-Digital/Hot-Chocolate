@@ -1,0 +1,111 @@
+// Comma-separated values -- `use csv;`. See stdlib/README.md. Depends on `vec` and `builder`.
+//
+//     let rows = csv_parse("name,age\nAnn,31\n\"Smith, Bob\",40", ",");      // a list of rows, each a list of cells
+//     print(rows.get(2).get(0));                                              // Smith, Bob   (a cell in quotes may hold commas, line breaks and "" for a quote mark)
+//     let text = csv_write(&rows, ",");                                       // back to text; cells that need quotes get them
+//
+// Any separator letter works (`'\t'` for tab-separated, `';'` as many countries use). Both \n and \r\n line ends are read; a line break at the very end does not make a blank row.
+
+extern class __CsvChar = "java.lang.Character" {
+    static fn toString(code: Int) -> String;
+}
+
+fn csv_quote() -> String {
+    return __CsvChar::toString(34);
+}
+
+// Reads the text into rows of cells.
+pub fn csv_parse(text: String, separator: String) -> Vec<Vec<String>> {
+    var rows = Vec<Vec<String>> { data: [], len: 0 };
+    var row = Vec<String> { data: [], len: 0 };
+    var cell = StringBuilder::new();
+    let sep = separator;
+    let q = csv_quote();
+    var in_quotes = false;
+    var any = false;      // something has been read of the current row
+    var i = 0;
+    while i < text.length() {
+        let c = text.substring(i, i + 1);
+        if in_quotes {
+            if c == q {
+                if i + 1 < text.length() && text.substring(i + 1, i + 2) == q {
+                    cell.append(q);
+                    i = i + 1;
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cell.append(c);
+            }
+        } else if c == q {
+            in_quotes = true;
+            any = true;
+        } else if c == sep {
+            row.push(cell.to_string());
+            cell.clear();
+            any = true;
+        } else if c == "\n" || c == "\r" {
+            if c == "\r" && i + 1 < text.length() && text.substring(i + 1, i + 2) == "\n" { i = i + 1; }
+            if any || cell.length() > 0 {
+                row.push(cell.to_string());
+                rows.push(row);
+            }
+            row = Vec<String> { data: [], len: 0 };
+            cell.clear();
+            any = false;
+        } else {
+            cell.append(c);
+            any = true;
+        }
+        i = i + 1;
+    }
+    if any || cell.length() > 0 {
+        row.push(cell.to_string());
+        rows.push(row);
+    }
+    return rows;
+}
+
+// One cell as it is written: in quotes (with quote marks doubled) when it holds the separator, a quote mark or a line break.
+pub fn csv_escape(cell: String, separator: String) -> String {
+    let sep = separator;
+    let q = csv_quote();
+    var needs = false;
+    var i = 0;
+    while i < cell.length() {
+        let c = cell.substring(i, i + 1);
+        if c == sep || c == q || c == "\n" || c == "\r" { needs = true; }
+        i = i + 1;
+    }
+    if !needs { return cell; }
+    var out = StringBuilder::new();
+    out.append(q);
+    i = 0;
+    while i < cell.length() {
+        let c = cell.substring(i, i + 1);
+        if c == q { out.append(q); }
+        out.append(c);
+        i = i + 1;
+    }
+    out.append(q);
+    return out.to_string();
+}
+
+// Rows of cells as text, one row to a line (each line, the last too, ends with a line break).
+pub fn csv_write(rows: &Vec<Vec<String>>, separator: String) -> String {
+    let sep = separator;
+    var out = StringBuilder::new();
+    var r = 0;
+    while r < rows.length() {
+        let row = rows.get(r);
+        var c = 0;
+        while c < row.length() {
+            if c > 0 { out.append(sep); }
+            out.append(csv_escape(row.get(c), separator));
+            c = c + 1;
+        }
+        out.append("\n");
+        r = r + 1;
+    }
+    return out.to_string();
+}

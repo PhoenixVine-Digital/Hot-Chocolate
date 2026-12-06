@@ -1,0 +1,36 @@
+// `use scene;` -- an animator's keys can name any easing curve of the `ease` module ("out_bounce", "in_out_cubic", ...), besides the old "in", "out", "smooth", "step".
+// Every line should print true.
+use scene;
+use json;
+
+fn near(a: Float, b: Float) -> Bool {
+    var d = a - b;
+    if d < 0.0f { d = 0.0f - d; }
+    return d < 0.001f;
+}
+
+// A track of two keys, 0 at t=0 (easing by `ease_name` to the next key) and 10 at t=1, read at time `t`.
+fn value_at(ease_name: String, t: Float) -> Float {
+    var first = json_object();
+    json_set(&first, "t", json_num(0.0));
+    json_set(&first, "v", json_num(0.0));
+    json_set(&first, "ease", json_str(ease_name));
+    var last = json_object();
+    json_set(&last, "t", json_num(1.0));
+    json_set(&last, "v", json_num(10.0));
+    var track = json_array();
+    json_push(&track, first);
+    json_push(&track, last);
+    return anim_track_value(&track, t, 0.0f);
+}
+
+fn main() {
+    // the old names behave as they did
+    print(near(value_at("linear", 0.5f), 5.0f) && near(value_at("in", 0.5f), 2.5f) && near(value_at("out", 0.5f), 7.5f) && near(value_at("smooth", 0.5f), 5.0f));   // true
+    print(near(value_at("step", 0.5f), 0.0f) && near(value_at("step", 1.0f), 10.0f));                // true
+    // a curve by name: out_back goes past the end on the way, in_back dips below the start, in_out_cubic is symmetric
+    print(value_at("out_back", 0.8f) > 10.0f && value_at("in_back", 0.2f) < 0.0f && near(value_at("in_out_cubic", 0.5f), 5.0f));   // true
+    print(near(value_at("in_cubic", 0.5f), 1.25f) && near(value_at("out_quad", 0.5f), 7.5f));         // true
+    // an unknown name is linear, as before
+    print(near(value_at("no_such_curve", 0.5f), 5.0f));                                              // true
+}

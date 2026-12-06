@@ -6,7 +6,7 @@
 // process) that notices a `.class` file changed on disk -- the exact files `hc --watch` keeps
 // rewriting -- and calls `java.lang.instrument.Instrumentation.redefineClasses` for it, swapping
 // the running method bodies live. Written in plain HC (dogfooding this compiler's own real `Byte`/
-// `[Byte]` support, shipped 2026-09-16 -- see `IDEAS.md`'s own entry -- which is exactly what
+// `[Byte]` support, shipped 2026-09-16 -- the now-removed `IDEAS.md`'s entry -- which is exactly what
 // `ClassDefinition`'s real constructor needs: `Files.readAllBytes` returns a real `byte[]`, bound
 // here as `[Byte]` like any other extern array type).
 //

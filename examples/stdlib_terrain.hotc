@@ -2,6 +2,7 @@
 // remembering edits. (Building and drawing the meshes needs an OpenGL context: Marshmallow does that.) Every check should print true.
 use noise;
 use terrain;
+use physics;
 
 fn main() {
     var world = terrain_world_new(1234, 2);
@@ -89,4 +90,19 @@ fn main() {
     let same_seed = terrain_island_params(1234, 3, -2);
     let other_seed = terrain_island_params(99, 3, -2);
     print("{again.get(0) == same_seed.get(0)} {again.get(0) != other_seed.get(0)}");
+
+    // physics bodies stand on the ground: a ball and an upright capsule dropped onto the island come to rest on its surface, a box acts as a ball of its smallest half size
+    var ball = Body::sphere(ix, top + 3.0f, iz, 0.5f, 1.0f);
+    var pill = Body::capsule(ix + 4.0f, world.surface_y(ix + 4.0f, iz) + 3.0f, iz, 0.4f, 0.6f, 1.0f);
+    var step = 0;
+    while step < 240 {
+        ball.integrate(-18.0f, 1.0f / 60.0f);
+        world.collide_body(&mut ball, 0.0f, 0.5f);
+        pill.integrate(-18.0f, 1.0f / 60.0f);
+        world.collide_body(&mut pill, 0.0f, 0.5f);
+        step = step + 1;
+    }
+    let ball_gap = ball.y - 0.5f - world.surface_y(ball.x, ball.z);
+    let pill_gap = pill.y - 1.0f - world.surface_y(pill.x, pill.z);
+    print("{ball.grounded} {ball_gap > -0.3f && ball_gap < 0.3f} {pill.grounded} {pill_gap > -0.4f && pill_gap < 0.4f}");
 }

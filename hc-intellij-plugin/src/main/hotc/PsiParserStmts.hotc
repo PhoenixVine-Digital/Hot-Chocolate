@@ -15,6 +15,8 @@ fn pp_block(b: &PbBuilder) {
 }
 
 fn pp_statement(b: &PbBuilder) {
+    // `@server print(..);` / `@client if .. { }`: a side marker in front of a statement
+    if pp_at(b, Tk::AT) { pp_leading_annotations(b); }
     if pp_at_kw(b, "let") || pp_at_kw(b, "var") { pp_let_stmt(b); return; }
     if pp_at_kw(b, "if") { pp_if_or_if_let_or_dev_stmt(b); return; }
     if pp_at_kw(b, "while") { pp_while_stmt(b); return; }

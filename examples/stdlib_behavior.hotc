@@ -1,0 +1,117 @@
+// `use behavior;` -- behaviour trees: conditions, actions, sequences, selectors, invert, wait and cooldown. Every line should print true.
+use behavior;
+use vec;
+
+fn main() {
+    // a guard: attack when near, chase when it can see the player, else patrol
+    let CAN_SEE = 0;
+    let NEAR = 1;
+    let CHASE = 0;
+    let ATTACK = 1;
+    let PATROL = 2;
+    var b = Behavior::new();
+    let attack = b.sequence2(b.condition(NEAR), b.action(ATTACK));
+    let chase = b.sequence2(b.condition(CAN_SEE), b.action(CHASE));
+    let root = b.selector3(attack, chase, b.action(PATROL));
+    b.set_root(root);
+
+    b.tick(0.1f);
+    print(b.active_action() == PATROL);                            // true: nothing seen
+    b.set_fact(CAN_SEE, true);
+    b.tick(0.1f);
+    print(b.active_action() == CHASE);                             // true: reacts the moment a fact changes
+    b.set_fact(NEAR, true);
+    b.tick(0.1f);
+    print(b.active_action() == ATTACK);                            // true: the first branch wins
+    b.set_fact(NEAR, false);
+    b.set_fact(CAN_SEE, false);
+    b.tick(0.1f);
+    print(b.active_action() == PATROL);                            // true
+
+    // a chain remembers where it is: an action is running until the game finishes it, and a finished action is reported once
+    var c = Behavior::new();
+    let go = c.action(7);
+    let after = c.action(8);
+    c.set_root(c.chain2(go, after));
+    print(c.tick(0.1f) == 2 && c.active_action() == 7);            // true: running, and the second action is not reached yet
+    c.finish_action(7, true);
+    print(c.tick(0.1f) == 2 && c.active_action() == 8);            // true: the first succeeded, so the second runs
+    print(c.tick(0.1f) == 2 && c.active_action() == 8);            // true: still running
+    c.finish_action(8, true);
+    print(c.tick(0.1f) == 1 && c.active_action() == -1);           // true: the whole sequence succeeded
+    print(c.tick(0.1f) == 2 && c.active_action() == 7);            // true: and starts over (reports are used once)
+
+    // a plain sequence does NOT remember: its first step is looked at again every tick
+    var plain = Behavior::new();
+    plain.set_root(plain.sequence2(plain.action(1), plain.action(2)));
+    plain.tick(0.1f);
+    plain.finish_action(1, true);
+    print(plain.tick(0.1f) == 2 && plain.active_action() == 2);    // true: the report was seen
+    print(plain.tick(0.1f) == 2 && plain.active_action() == 1);    // true: the first step is running again
+
+    // a chain starts over when a step fails, or when a tick does not reach it
+    var ch = Behavior::new();
+    ch.set_root(ch.selector2(ch.sequence2(ch.condition(0), ch.chain3(ch.action(1), ch.action(2), ch.action(3))), ch.action(9)));
+    ch.set_fact(0, true);
+    ch.tick(0.1f);
+    ch.finish_action(1, true);
+    print(ch.tick(0.1f) == 2 && ch.active_action() == 2);          // true: on to the second step
+    ch.set_fact(0, false);
+    print(ch.tick(0.1f) == 2 && ch.active_action() == 9);          // true: the chain was not reached, the fallback runs
+    ch.set_fact(0, true);
+    print(ch.tick(0.1f) == 2 && ch.active_action() == 1);          // true: the chain starts again from its first step
+
+    // a failed action makes a sequence fail and a selector try the next
+    var d = Behavior::new();
+    let first = d.action(1);
+    let second = d.action(2);
+    d.set_root(d.selector2(first, second));
+    d.tick(0.1f);
+    d.finish_action(1, false);
+    print(d.tick(0.1f) == 2 && d.active_action() == 2);            // true: the first failed, the second runs
+    var e = Behavior::new();
+    e.set_root(e.sequence2(e.action(1), e.action(2)));
+    e.tick(0.1f);
+    e.finish_action(1, false);
+    print(e.tick(0.1f) == 0 && e.active_action() == -1);           // true: a sequence fails when a step fails
+
+    // invert and succeed
+    var f = Behavior::new();
+    f.set_root(f.invert(f.condition(3)));
+    print(f.tick(0.1f) == 1);                                       // true: the fact is false, so the inverse succeeds
+    f.set_fact(3, true);
+    print(f.tick(0.1f) == 0);                                       // true
+    var g = Behavior::new();
+    g.set_root(g.succeed(g.condition(3)));
+    print(g.tick(0.1f) == 1);                                       // true: succeeds whatever the child says
+
+    // wait: running until it has been reached for long enough, then it succeeds
+    var w = Behavior::new();
+    w.set_root(w.sequence2(w.wait(1.0f), w.action(5)));
+    print(w.tick(0.4f) == 2 && w.active_action() == -1);           // true: 0.4 s so far
+    print(w.tick(0.4f) == 2 && w.active_action() == -1);           // true: 0.8 s
+    print(w.tick(0.4f) == 2 && w.active_action() == 5);            // true: 1.2 s: the wait is over and the action runs
+
+    // a wait starts over when a tick does not reach it
+    var v = Behavior::new();
+    v.set_root(v.sequence2(v.condition(0), v.wait(1.0f)));
+    v.set_fact(0, true);
+    v.tick(0.6f);
+    v.set_fact(0, false);
+    v.tick(0.6f);                                                   // not reached
+    v.set_fact(0, true);
+    print(v.tick(0.6f) == 2);                                       // true: it started again from 0
+    print(v.tick(0.6f) == 1);                                       // true: 1.2 s of reached ticks in a row
+
+    // cooldown: after the child succeeds it fails for the cooldown
+    var h = Behavior::new();
+    h.set_root(h.cooldown(1.0f, h.condition(0)));
+    h.set_fact(0, true);
+    print(h.tick(0.1f) == 1);                                       // true: ready
+    print(h.tick(0.5f) == 0);                                       // true: cooling down
+    print(h.tick(0.6f) == 1);                                       // true: 1.2 s since it succeeded: ready again
+
+    // an empty tree fails
+    var empty = Behavior::new();
+    print(empty.tick(0.1f) == 0 && empty.active_action() == -1);   // true
+}

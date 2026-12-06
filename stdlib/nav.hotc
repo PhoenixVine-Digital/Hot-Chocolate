@@ -1,0 +1,386 @@
+// Grid navigation: paths, line of sight and flow fields -- `use nav;`. See stdlib/README.md. Depends on `vec`.
+//
+// A `NavGrid` is a flat map of square cells over the ground plane, each open or blocked and optionally costing extra to cross (mud, shallows).
+// Cells are named by their number `row * cols + col` (`nav_id`), or by `(col, row)`. Everything is plain integers inside, so the same grid and the
+// same question always give the same answer.
+//
+//     var nav = NavGrid::new(0.0f, 0.0f, 1.0f, 40, 40);          // 40 by 40 cells of one unit, the corner at (0, 0)
+//     nav.block_rect(10.0f, 0.0f, 11.0f, 30.0f);                  // a wall (any shape that covers cells)
+//     let path = nav.find_path_xz(2.5f, 2.5f, 35.5f, 20.5f);     // cell numbers from start to goal; empty when there is no way
+//     let x = nav.center_x(path.get(1));                          // the world point to walk to next
+//
+// Moves go to the four neighbours and the four diagonals (a diagonal is taken only when both cells beside it are open, so nobody cuts a corner).
+// A step costs 10 and a diagonal 14, plus the extra cost of the cell entered. `smooth_path` drops the cells a straight, unblocked line can skip.
+// For many walkers heading for one place, build one `flow_field` to the goal and let each ask `flow_next` where to step: one search serves all.
+
+extern class __NavMath = "java.lang.Math" {
+    static fn floor(x: Double) -> Double;
+}
+
+pub struct NavGrid {
+    origin_x: Float,
+    origin_z: Float,
+    cell: Float,
+    cols: Int,
+    rows: Int,
+    blocked: Vec<Int>,
+    extra: Vec<Int>,
+}
+
+// The number of the cell at column `col`, row `row`.
+pub fn nav_id(grid: &NavGrid, col: Int, row: Int) -> Int {
+    return row * grid.cols + col;
+}
+
+impl NavGrid {
+    // `cols` by `rows` open cells of side `cell`, the grid's low corner at (`origin_x`, `origin_z`).
+    static fn new(origin_x: Float, origin_z: Float, cell: Float, cols: Int, rows: Int) -> NavGrid {
+        var blocked = Vec<Int> { data: [], len: 0 };
+        var extra = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < cols * rows {
+            blocked.push(0);
+            extra.push(0);
+            i = i + 1;
+        }
+        return NavGrid { origin_x: origin_x, origin_z: origin_z, cell: cell, cols: cols, rows: rows, blocked: blocked, extra: extra };
+    }
+
+    // Is (col, row) outside the grid?
+    fn outside(&self, col: Int, row: Int) -> Bool {
+        return col < 0 || row < 0 || col >= self.cols || row >= self.rows;
+    }
+
+    // Blocked, or outside the grid (nothing walks off the edge).
+    fn is_blocked(&self, col: Int, row: Int) -> Bool {
+        if self.outside(col, row) { return true; }
+        return self.blocked.get(row * self.cols + col) != 0;
+    }
+
+    fn set_blocked(&mut self, col: Int, row: Int, value: Bool) {
+        if self.outside(col, row) { return; }
+        var v = 0;
+        if value { v = 1; }
+        self.blocked.set(row * self.cols + col, v);
+    }
+
+    // Extra cost for entering the cell (0 is normal; 10 makes it as dear as a second step). Never negative.
+    fn set_cost(&mut self, col: Int, row: Int, extra: Int) {
+        if self.outside(col, row) { return; }
+        var e = extra;
+        if e < 0 { e = 0; }
+        self.extra.set(row * self.cols + col, e);
+    }
+
+    // The column holding world x (clamped to the grid) and the row holding world z.
+    fn col_of(&self, x: Float) -> Int {
+        var c = __NavMath::floor(((x - self.origin_x) / self.cell) as Double) as Int;
+        if c < 0 { c = 0; }
+        if c >= self.cols { c = self.cols - 1; }
+        return c;
+    }
+
+    fn row_of(&self, z: Float) -> Int {
+        var r = __NavMath::floor(((z - self.origin_z) / self.cell) as Double) as Int;
+        if r < 0 { r = 0; }
+        if r >= self.rows { r = self.rows - 1; }
+        return r;
+    }
+
+    // The middle of cell number `id`, in world units.
+    fn center_x(&self, id: Int) -> Float {
+        return self.origin_x + ((id % self.cols) as Float + 0.5f) * self.cell;
+    }
+
+    fn center_z(&self, id: Int) -> Float {
+        return self.origin_z + ((id / self.cols) as Float + 0.5f) * self.cell;
+    }
+
+    // Blocks (or opens) every cell the world rectangle touches.
+    fn block_rect(&mut self, min_x: Float, min_z: Float, max_x: Float, max_z: Float) {
+        self.fill_rect(min_x, min_z, max_x, max_z, true);
+    }
+
+    fn open_rect(&mut self, min_x: Float, min_z: Float, max_x: Float, max_z: Float) {
+        self.fill_rect(min_x, min_z, max_x, max_z, false);
+    }
+
+    fn fill_rect(&mut self, min_x: Float, min_z: Float, max_x: Float, max_z: Float, value: Bool) {
+        let c0 = self.col_of(min_x);
+        let c1 = self.col_of(max_x);
+        let r0 = self.row_of(min_z);
+        let r1 = self.row_of(max_z);
+        var r = r0;
+        while r <= r1 {
+            var c = c0;
+            while c <= c1 {
+                self.set_blocked(c, r, value);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+    }
+
+    // Can a walker go from the middle of one cell to the middle of the other in a straight line without crossing a blocked cell?
+    fn line_of_sight(&self, c0: Int, r0: Int, c1: Int, r1: Int) -> Bool {
+        var dx = c1 - c0;
+        if dx < 0 { dx = 0 - dx; }
+        var dy = r1 - r0;
+        if dy < 0 { dy = 0 - dy; }
+        var sx = 1;
+        if c0 > c1 { sx = -1; }
+        var sy = 1;
+        if r0 > r1 { sy = -1; }
+        var err = dx - dy;
+        var c = c0;
+        var r = r0;
+        while true {
+            if self.is_blocked(c, r) { return false; }
+            if c == c1 && r == r1 { return true; }
+            let e2 = 2 * err;
+            let step_c = e2 > 0 - dy;
+            let step_r = e2 < dx;
+            // a diagonal step also needs the two cells beside it open
+            if step_c && step_r && (self.is_blocked(c + sx, r) || self.is_blocked(c, r + sy)) { return false; }
+            if step_c { err = err - dy; c = c + sx; }
+            if step_r { err = err + dx; r = r + sy; }
+        }
+        return true;
+    }
+
+    // The cheapest way from cell (sc, sr) to (gc, gr) as cell numbers, start first and goal last. Empty when either end is blocked or no way exists.
+    fn find_path(&self, sc: Int, sr: Int, gc: Int, gr: Int) -> Vec<Int> {
+        var path = Vec<Int> { data: [], len: 0 };
+        if self.is_blocked(sc, sr) || self.is_blocked(gc, gr) { return path; }
+        let n = self.cols * self.rows;
+        let start = sr * self.cols + sc;
+        let goal = gr * self.cols + gc;
+        var best = Vec<Int> { data: [], len: 0 };      // cost so far, -1 for not reached
+        var came = Vec<Int> { data: [], len: 0 };
+        var closed = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < n {
+            best.push(-1);
+            came.push(-1);
+            closed.push(0);
+            i = i + 1;
+        }
+        var heap_key = Vec<Int> { data: [], len: 0 };
+        var heap_id = Vec<Int> { data: [], len: 0 };
+        best.set(start, 0);
+        nav_heap_push(&mut heap_key, &mut heap_id, nav_heuristic(sc, sr, gc, gr), start);
+        while heap_id.length() > 0 {
+            let cur = nav_heap_pop(&mut heap_key, &mut heap_id);
+            if closed.get(cur) != 0 { continue; }
+            closed.set(cur, 1);
+            if cur == goal { break; }
+            let cc = cur % self.cols;
+            let cr = cur / self.cols;
+            var d = 0;
+            while d < 8 {
+                let nc = cc + nav_dx(d);
+                let nr = cr + nav_dy(d);
+                if self.step_ok(cc, cr, nc, nr, d) {
+                    let nid = nr * self.cols + nc;
+                    if closed.get(nid) == 0 {
+                        let cost = best.get(cur) + nav_step_cost(d) + self.extra.get(nid);
+                        if best.get(nid) < 0 || cost < best.get(nid) {
+                            best.set(nid, cost);
+                            came.set(nid, cur);
+                            nav_heap_push(&mut heap_key, &mut heap_id, cost + nav_heuristic(nc, nr, gc, gr), nid);
+                        }
+                    }
+                }
+                d = d + 1;
+            }
+        }
+        if closed.get(goal) == 0 { return path; }
+        var at = goal;
+        while at >= 0 {
+            path.push(at);
+            at = came.get(at);
+        }
+        path.reverse();
+        return path;
+    }
+
+    // The same, between world points.
+    fn find_path_xz(&self, sx: Float, sz: Float, gx: Float, gz: Float) -> Vec<Int> {
+        return self.find_path(self.col_of(sx), self.row_of(sz), self.col_of(gx), self.row_of(gz));
+    }
+
+    // May a walker step from (c, r) in direction `d` to (nc, nr)? The cell must be open; a diagonal also needs both cells beside it open.
+    fn step_ok(&self, c: Int, r: Int, nc: Int, nr: Int, d: Int) -> Bool {
+        if self.is_blocked(nc, nr) { return false; }
+        if d >= 4 && (self.is_blocked(nc, r) || self.is_blocked(c, nr)) { return false; }
+        return true;
+    }
+
+    // `path` with every cell dropped that a straight line can skip (the walker heads for the farthest cell it can see).
+    fn smooth_path(&self, path: &Vec<Int>) -> Vec<Int> {
+        var out = Vec<Int> { data: [], len: 0 };
+        if path.length() == 0 { return out; }
+        var at = 0;
+        out.push(path.get(0));
+        while at < path.length() - 1 {
+            var far = at + 1;
+            var k = path.length() - 1;
+            while k > at + 1 {
+                let a = path.get(at);
+                let b = path.get(k);
+                if self.line_of_sight(a % self.cols, a / self.cols, b % self.cols, b / self.cols) {
+                    far = k;
+                    k = at;
+                } else {
+                    k = k - 1;
+                }
+            }
+            out.push(path.get(far));
+            at = far;
+        }
+        return out;
+    }
+
+    // The cost to reach goal cell (gc, gr) from every cell (-1 where it cannot be reached), by a search that spreads out from the goal. Build it once, then
+    // ask `flow_next` from as many places as you like; rebuild it when the goal moves or the grid changes.
+    fn flow_field(&self, gc: Int, gr: Int) -> Vec<Int> {
+        let n = self.cols * self.rows;
+        var dist = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < n {
+            dist.push(-1);
+            i = i + 1;
+        }
+        if self.is_blocked(gc, gr) { return dist; }
+        var heap_key = Vec<Int> { data: [], len: 0 };
+        var heap_id = Vec<Int> { data: [], len: 0 };
+        let goal = gr * self.cols + gc;
+        dist.set(goal, 0);
+        nav_heap_push(&mut heap_key, &mut heap_id, 0, goal);
+        while heap_id.length() > 0 {
+            let key = nav_heap_top_key(&heap_key);
+            let cur = nav_heap_pop(&mut heap_key, &mut heap_id);
+            if key > dist.get(cur) { continue; }
+            let cc = cur % self.cols;
+            let cr = cur / self.cols;
+            var d = 0;
+            while d < 8 {
+                let nc = cc + nav_dx(d);
+                let nr = cr + nav_dy(d);
+                if self.step_ok(cc, cr, nc, nr, d) {
+                    let nid = nr * self.cols + nc;
+                    // the cost of walking from `nid` to `cur`: the step, plus the extra of the cell entered (`cur`)
+                    let cost = dist.get(cur) + nav_step_cost(d) + self.extra.get(cur);
+                    if dist.get(nid) < 0 || cost < dist.get(nid) {
+                        dist.set(nid, cost);
+                        nav_heap_push(&mut heap_key, &mut heap_id, cost, nid);
+                    }
+                }
+                d = d + 1;
+            }
+        }
+        return dist;
+    }
+
+    // The neighbour of cell (c, r) that is cheapest to continue from, per `field` (from `flow_field`); -1 when (c, r) is the goal, cannot reach it or is outside.
+    fn flow_next(&self, field: &Vec<Int>, c: Int, r: Int) -> Int {
+        if self.outside(c, r) { return -1; }
+        let here = field.get(r * self.cols + c);
+        if here <= 0 { return -1; }
+        var best = here;
+        var best_id = -1;
+        var d = 0;
+        while d < 8 {
+            let nc = c + nav_dx(d);
+            let nr = r + nav_dy(d);
+            if self.step_ok(c, r, nc, nr, d) {
+                let nid = nr * self.cols + nc;
+                let v = field.get(nid);
+                if v >= 0 && v < best {
+                    best = v;
+                    best_id = nid;
+                }
+            }
+            d = d + 1;
+        }
+        return best_id;
+    }
+}
+
+// ---- helpers (plain functions: the grid's moves and the open list) ----
+
+// Directions 0 to 3 are east, west, south, north; 4 to 7 are the diagonals.
+pub fn nav_dx(d: Int) -> Int {
+    if d == 0 { return 1; }
+    if d == 1 { return -1; }
+    if d == 4 || d == 6 { return 1; }
+    if d == 5 || d == 7 { return -1; }
+    return 0;
+}
+
+pub fn nav_dy(d: Int) -> Int {
+    if d == 2 { return 1; }
+    if d == 3 { return -1; }
+    if d == 4 || d == 5 { return 1; }
+    if d == 6 || d == 7 { return -1; }
+    return 0;
+}
+
+pub fn nav_step_cost(d: Int) -> Int {
+    if d >= 4 { return 14; }
+    return 10;
+}
+
+// The least the rest of the way can cost (the straight and diagonal steps, with no extra costs): it never over-estimates, so the path found is the cheapest.
+pub fn nav_heuristic(c: Int, r: Int, gc: Int, gr: Int) -> Int {
+    var dx = c - gc;
+    if dx < 0 { dx = 0 - dx; }
+    var dy = r - gr;
+    if dy < 0 { dy = 0 - dy; }
+    var lo = dx;
+    var hi = dy;
+    if dy < dx { lo = dy; hi = dx; }
+    return 14 * lo + 10 * (hi - lo);
+}
+
+// A binary min-heap on two parallel lists: keys and the cell numbers they belong to.
+pub fn nav_heap_push(keys: &mut Vec<Int>, ids: &mut Vec<Int>, key: Int, id: Int) {
+    keys.push(key);
+    ids.push(id);
+    var i = keys.length() - 1;
+    while i > 0 {
+        let parent = (i - 1) / 2;
+        if keys.get(parent) <= keys.get(i) { break; }
+        keys.swap(parent, i);
+        ids.swap(parent, i);
+        i = parent;
+    }
+}
+
+pub fn nav_heap_top_key(keys: &Vec<Int>) -> Int {
+    return keys.get(0);
+}
+
+// Removes and returns the cell with the smallest key.
+pub fn nav_heap_pop(keys: &mut Vec<Int>, ids: &mut Vec<Int>) -> Int {
+    let top = ids.get(0);
+    let last = keys.length() - 1;
+    keys.swap(0, last);
+    ids.swap(0, last);
+    keys.pop();
+    ids.pop();
+    let n = keys.length();
+    var i = 0;
+    while true {
+        let l = 2 * i + 1;
+        let r = 2 * i + 2;
+        var m = i;
+        if l < n && keys.get(l) < keys.get(m) { m = l; }
+        if r < n && keys.get(r) < keys.get(m) { m = r; }
+        if m == i { break; }
+        keys.swap(m, i);
+        ids.swap(m, i);
+        i = m;
+    }
+    return top;
+}

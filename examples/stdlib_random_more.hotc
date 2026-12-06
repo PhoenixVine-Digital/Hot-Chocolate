@@ -1,0 +1,97 @@
+// `random` extras (float_range, chance, gaussian) and `procgen`'s random_weighted / random_order. Every line should print true.
+use random;
+use procgen;
+use tilemap;
+use nav;
+use vec;
+
+fn main() {
+    var rng = random_new(5 as Long);
+    var in_range = true;
+    var hits = 0;
+    var sum = 0.0f;
+    var i = 0;
+    while i < 2000 {
+        let f = rng.float_range(2.0f, 3.0f);
+        if f < 2.0f || f >= 3.0f { in_range = false; }
+        if rng.chance(0.25f) { hits = hits + 1; }
+        sum = sum + rng.gaussian();
+        i = i + 1;
+    }
+    print(in_range);                                       // true
+    print(hits > 400 && hits < 600);                       // true: about a quarter of 2000
+    print(sum / 2000.0f > -0.15f && sum / 2000.0f < 0.15f);   // true: centred on 0
+    print(!rng.chance(0.0f) && rng.chance(1.0f));          // true
+
+    var w = vec_of(1.0f);
+    w.push(0.0f);
+    w.push(3.0f);
+    var counts = vec_of(0);
+    counts.push(0);
+    counts.push(0);
+    i = 0;
+    while i < 4000 {
+        let k = random_weighted(&rng, &w);
+        counts.set(k, counts.get(k) + 1);
+        i = i + 1;
+    }
+    print(counts.get(1) == 0 && counts.get(2) > counts.get(0) * 2);   // true: the zero weight never, 3:1 otherwise
+    var none = vec_of(0.0f);
+    print(random_weighted(&rng, &none) == -1);             // true
+
+    let order = random_order(&rng, 10);
+    var seen = vec_of(0);
+    var k = 1;
+    while k < 10 { seen.push(0); k = k + 1; }
+    k = 0;
+    while k < order.length() { seen.set(order.get(k), seen.get(order.get(k)) + 1); k = k + 1; }
+    var perm = order.length() == 10;
+    k = 0;
+    while k < 10 { if seen.get(k) != 1 { perm = false; } k = k + 1; }
+    print(perm);                                           // true: every number once
+    print(random_order(&rng, 0).length() == 0);            // true
+
+    // ---- Rng: a generator with a state you can save ----
+    var g = Rng::new(123 as Long);
+    var h = Rng::new(123 as Long);
+    var same = true;
+    i = 0;
+    while i < 50 { if g.next_bits() != h.next_bits() { same = false; } i = i + 1; }
+    print(same);                                                // true: same seed, same numbers
+    let saved = g.state();
+    let c = g.copy();
+    var expect = vec_of(0);
+    expect.clear();
+    i = 0;
+    while i < 10 { expect.push(g.range(1, 100)); i = i + 1; }
+    var resumed = Rng::from_state(saved);
+    var matches = true;
+    i = 0;
+    while i < 10 { if resumed.range(1, 100) != expect.get(i) { matches = false; } i = i + 1; }
+    print(matches);                                             // true: a saved state picks up where it was
+    var cc = c;
+    print(cc.range(1, 100) == expect.get(0));                   // true: a copy repeats what the original said
+    var lo = 100;
+    var hi = 0;
+    var fl_ok = true;
+    var hits2 = 0;
+    i = 0;
+    while i < 3000 {
+        let v = g.range(3, 7);
+        if v < lo { lo = v; }
+        if v > hi { hi = v; }
+        let f = g.next_float();
+        if f < 0.0f || f >= 1.0f { fl_ok = false; }
+        if g.chance(0.5f) { hits2 = hits2 + 1; }
+        i = i + 1;
+    }
+    print(lo == 3 && hi == 7 && fl_ok);                         // true: inclusive range, floats in 0..1
+    print(hits2 > 1300 && hits2 < 1700);                        // true: fair coin
+    print(g.pick(0) == 0 && g.pick(1) == 0 && g.pick(5) < 5);   // true
+    var other = Rng::new(124 as Long);
+    var differs = false;
+    var base = Rng::new(123 as Long);
+    i = 0;
+    while i < 10 { if other.next_bits() != base.next_bits() { differs = true; } i = i + 1; }
+    print(differs);                                             // true: another seed, other numbers
+}

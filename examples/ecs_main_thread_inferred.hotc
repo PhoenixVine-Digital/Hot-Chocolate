@@ -1,0 +1,38 @@
+// A system that reaches an OpenGL call is treated as `@main_thread` without the author writing it: a GL context only works on the thread that made it,
+// and these two systems share no component, so they would otherwise run in parallel. Check with `--explain-schedule`: `Draw` is forced to run alone.
+// Needs LWJGL on the class path to run (`use graphics;` loads it); the schedule is printed before that, so `--explain-schedule` shows the point either way.
+// With the call to `prepare()` replaced by a print, `Draw` and `Move` run together as one parallel group.
+use graphics;
+use phoenix;
+
+component Position { x: Int }
+component Health { hp: Int }
+
+static DRAW_FOR_REAL: Bool = false;
+
+fn upload_something() {
+    if DRAW_FOR_REAL {
+        GL11Tex::glTexImage2D(0, 0, 0, 1, 1, 0, 0, 0, null as JIntBufferGfx);
+    }
+}
+
+fn prepare() {
+    upload_something();
+}
+
+system Move {
+    fn run(p: &mut Position) {
+        p.x = p.x + 1;
+    }
+}
+
+// no GL in this body, but the helper it calls two levels down reaches it
+system Draw {
+    fn run(h: &Health) {
+        prepare();
+    }
+}
+
+fn main() {
+    print("ok");
+}

@@ -1,0 +1,42 @@
+// The game for `host.hotc`: orbs bouncing in a window. Click to add one. Edit this file while it runs -- add a field to `Orb` or `World`, change the gravity or the
+// colours -- and save: the orbs already on screen carry on, now running the new code.
+use engine;
+use vec;
+
+struct Orb { x: Float, y: Float, vx: Float, vy: Float, size: Float }
+struct World { orbs: Vec<Orb>, time: Float, clicked: Bool, bounces: Int }
+
+fn make_world() -> World {
+    var orbs: Vec<Orb> = Vec<Orb> { data: [], len: 0 };
+    orbs.push(Orb { x: 200.0f, y: 100.0f, vx: 140.0f, vy: 0.0f, size: 28.0f });
+    return World { orbs: orbs, time: 0.0f, clicked: false, bounces: 0 };
+}
+
+// One frame: move the orbs, bounce them off the floor and walls, draw them.
+fn tick(w: &mut World, eng: &mut Engine, dt: Float) {
+    w.time = w.time + dt;
+    let down = eng.mouse_down(0);
+    if down && !w.clicked {
+        w.orbs.push(Orb { x: eng.mouse_x, y: eng.mouse_y, vx: 90.0f, vy: 0.0f - 200.0f, size: 22.0f });
+    }
+    w.clicked = down;
+    let floor = (eng.height as Float) - 20.0f;
+    let right = (eng.width as Float) - 20.0f;
+    eng.begin_2d();
+    var i = 0;
+    while i < w.orbs.length() {
+        var o = w.orbs.get(i);
+        o.vy = o.vy + 600.0f * dt;
+        o.x = o.x + o.vx * dt;
+        o.y = o.y + o.vy * dt;
+        if o.y > floor { o.y = floor; o.vy = 0.0f - o.vy * 0.85f; w.bounces = w.bounces + 1; }
+        if o.x > right { o.x = right; o.vx = 0.0f - o.vx; }
+        if o.x < 20.0f { o.x = 20.0f; o.vx = 0.0f - o.vx; }
+        eng.batch.rect(o.x - o.size / 2.0f, o.y - o.size / 2.0f, o.size, o.size, 0.9f, 0.45f, 0.3f, 1.0f);
+        i = i + 1;
+    }
+    eng.end_2d();
+    eng.text("{w.orbs.length()} orbs, {w.bounces} bounces", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+}
+
+fn main() { }

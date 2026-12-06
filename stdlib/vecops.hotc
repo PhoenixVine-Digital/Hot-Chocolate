@@ -31,7 +31,7 @@ interface IntComparator {
     fn compare(&self, a: Int, b: Int) -> Int;
 }
 
-struct IntAscending {}
+pub struct IntAscending {}
 
 impl IntComparator for IntAscending {
     fn compare(&self, a: Int, b: Int) -> Int {
@@ -170,7 +170,7 @@ interface StringComparator {
     fn compare(&self, a: String, b: String) -> Int;
 }
 
-struct StringAscending {}
+pub struct StringAscending {}
 
 impl StringComparator for StringAscending {
     fn compare(&self, a: String, b: String) -> Int {

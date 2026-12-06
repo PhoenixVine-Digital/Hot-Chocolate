@@ -1,0 +1,401 @@
+// Items in slots, and crafting -- `use inventory;`. See stdlib/README.md. Depends on `vec` and `json`.
+//
+// An item is a number (the game gives them names: 1 wood, 2 stone, 3 plank ...). A `Container` is a row of slots, each holding one kind of item and how many: a player's
+// backpack, a chest, a machine's input hopper. Items stack up to a limit (per container, or per item).
+//
+//     var pack = Container::new(8, 64);          // 8 slots, 64 to a stack
+//     let left = pack.add(WOOD, 100);            // 100 wood in: two stacks (64 + 36); `left` is what did not fit (0 here)
+//     if pack.has(WOOD, 4) { pack.remove(WOOD, 4); }
+//
+//     var plank = CraftRecipe::new(1.0f);        // inputs and outputs of a craft, and how long it takes
+//     plank.needs(WOOD, 1);  plank.makes(PLANK, 4);
+//     if can_craft(&pack, &plank) { craft(&mut pack, &plank); }     // takes the wood, puts the planks in (only when everything fits)
+//
+//     let saved = container_to_json(&pack);      // for a save file; container_from_json(&saved) reads it back
+//
+// Nothing here knows what an item IS: names, pictures and what they do are the game's. A slot with no item has item -1.
+
+pub struct Container {
+    item: Vec<Int>,       // per slot: the item, -1 for empty
+    count: Vec<Int>,      // per slot: how many
+    limit: Int,           // the most of one item in a slot, unless the item has its own
+    own_limit: Vec<Int>,  // by item number: its own limit, 0 for none
+}
+
+impl Container {
+    // `slots` empty slots that each hold up to `stack_limit` of an item.
+    static fn new(slots: Int, stack_limit: Int) -> Container {
+        var item = Vec<Int> { data: [], len: 0 };
+        var count = Vec<Int> { data: [], len: 0 };
+        var i = 0;
+        while i < slots {
+            item.push(-1);
+            count.push(0);
+            i = i + 1;
+        }
+        var lim = stack_limit;
+        if lim < 1 { lim = 1; }
+        return Container { item: item, count: count, limit: lim, own_limit: Vec<Int> { data: [], len: 0 } };
+    }
+
+    // A copy to try things on.
+    fn copy(&self) -> Container {
+        var c = Container::new(self.item.length(), self.limit);
+        var i = 0;
+        while i < self.item.length() {
+            c.item.set(i, self.item.get(i));
+            c.count.set(i, self.count.get(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < self.own_limit.length() {
+            c.own_limit.push(self.own_limit.get(i));
+            i = i + 1;
+        }
+        return c;
+    }
+
+    // Item `item` stacks up to `limit` in this container (a sword: 1, a coin: 999).
+    fn set_stack_limit(&mut self, item: Int, limit: Int) {
+        if item < 0 { return; }
+        while self.own_limit.length() <= item {
+            self.own_limit.push(0);
+        }
+        var l = limit;
+        if l < 1 { l = 1; }
+        self.own_limit.set(item, l);
+    }
+
+    fn limit_of(&self, item: Int) -> Int {
+        if item >= 0 && item < self.own_limit.length() && self.own_limit.get(item) > 0 { return self.own_limit.get(item); }
+        return self.limit;
+    }
+
+    fn slots(&self) -> Int {
+        return self.item.length();
+    }
+
+    fn slot_item(&self, slot: Int) -> Int {
+        if slot < 0 || slot >= self.item.length() { return -1; }
+        return self.item.get(slot);
+    }
+
+    fn slot_count(&self, slot: Int) -> Int {
+        if slot < 0 || slot >= self.item.length() { return 0; }
+        return self.count.get(slot);
+    }
+
+    // Puts `count` of `item` in the slot, replacing what was there (count 0 empties it). For a game that lets the player drag things about.
+    fn set_slot(&mut self, slot: Int, item: Int, count: Int) {
+        if slot < 0 || slot >= self.item.length() { return; }
+        if count <= 0 || item < 0 {
+            self.item.set(slot, -1);
+            self.count.set(slot, 0);
+        } else {
+            var n = count;
+            if n > self.limit_of(item) { n = self.limit_of(item); }
+            self.item.set(slot, item);
+            self.count.set(slot, n);
+        }
+    }
+
+    // How many of `item` there are in all.
+    fn count_of(&self, item: Int) -> Int {
+        var n = 0;
+        var i = 0;
+        while i < self.item.length() {
+            if self.item.get(i) == item { n = n + self.count.get(i); }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    fn has(&self, item: Int, count: Int) -> Bool {
+        return self.count_of(item) >= count;
+    }
+
+    fn free_slots(&self) -> Int {
+        var n = 0;
+        var i = 0;
+        while i < self.item.length() {
+            if self.item.get(i) < 0 { n = n + 1; }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    fn is_full(&self) -> Bool {
+        return self.free_slots() == 0;
+    }
+
+    // How many more of `item` would fit (room in its partial stacks plus the empty slots).
+    fn room_for(&self, item: Int) -> Int {
+        let lim = self.limit_of(item);
+        var room = 0;
+        var i = 0;
+        while i < self.item.length() {
+            if self.item.get(i) == item { room = room + (lim - self.count.get(i)); }
+            if self.item.get(i) < 0 { room = room + lim; }
+            i = i + 1;
+        }
+        if room < 0 { return 0; }
+        return room;
+    }
+
+    // Puts `count` of `item` in, filling its partial stacks first and then the empty slots. Returns how many did NOT fit (0 when all went in).
+    fn add(&mut self, item: Int, count: Int) -> Int {
+        if item < 0 || count <= 0 { return 0; }
+        var left = count;
+        let lim = self.limit_of(item);
+        var i = 0;
+        while i < self.item.length() && left > 0 {
+            if self.item.get(i) == item && self.count.get(i) < lim {
+                var put = lim - self.count.get(i);
+                if put > left { put = left; }
+                self.count.set(i, self.count.get(i) + put);
+                left = left - put;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < self.item.length() && left > 0 {
+            if self.item.get(i) < 0 {
+                var put = lim;
+                if put > left { put = left; }
+                self.item.set(i, item);
+                self.count.set(i, put);
+                left = left - put;
+            }
+            i = i + 1;
+        }
+        return left;
+    }
+
+    // Takes `count` of `item` out, all or nothing: false (and nothing taken) when there are not enough. Takes from the last slots first.
+    fn remove(&mut self, item: Int, count: Int) -> Bool {
+        if count <= 0 { return true; }
+        if !self.has(item, count) { return false; }
+        var left = count;
+        var i = self.item.length() - 1;
+        while i >= 0 && left > 0 {
+            if self.item.get(i) == item {
+                var take = self.count.get(i);
+                if take > left { take = left; }
+                self.count.set(i, self.count.get(i) - take);
+                left = left - take;
+                if self.count.get(i) == 0 { self.item.set(i, -1); }
+            }
+            i = i - 1;
+        }
+        return true;
+    }
+
+    // Takes up to `count` out of one slot; returns how many came out.
+    fn take_slot(&mut self, slot: Int, count: Int) -> Int {
+        if slot < 0 || slot >= self.item.length() || self.item.get(slot) < 0 || count <= 0 { return 0; }
+        var take = self.count.get(slot);
+        if take > count { take = count; }
+        self.count.set(slot, self.count.get(slot) - take);
+        if self.count.get(slot) == 0 { self.item.set(slot, -1); }
+        return take;
+    }
+
+    // Moves up to `count` of what is in `slot` into `other` (as many as fit there). Returns how many moved.
+    fn move_to(&mut self, other: &mut Container, slot: Int, count: Int) -> Int {
+        if slot < 0 || slot >= self.item.length() || self.item.get(slot) < 0 { return 0; }
+        let item = self.item.get(slot);
+        var want = count;
+        if want > self.count.get(slot) { want = self.count.get(slot); }
+        let room = other.room_for(item);
+        if want > room { want = room; }
+        if want <= 0 { return 0; }
+        let taken = self.take_slot(slot, want);
+        other.add(item, taken);
+        return taken;
+    }
+
+    fn clear(&mut self) {
+        var i = 0;
+        while i < self.item.length() {
+            self.item.set(i, -1);
+            self.count.set(i, 0);
+            i = i + 1;
+        }
+    }
+}
+
+// What a craft takes and gives, and how long it takes (the game uses `seconds` with a timer; `craft` is instant).
+pub struct CraftRecipe {
+    in_item: Vec<Int>,
+    in_count: Vec<Int>,
+    out_item: Vec<Int>,
+    out_count: Vec<Int>,
+    seconds: Float,
+}
+
+impl CraftRecipe {
+    static fn new(seconds: Float) -> CraftRecipe {
+        return CraftRecipe { in_item: Vec<Int> { data: [], len: 0 }, in_count: Vec<Int> { data: [], len: 0 }, out_item: Vec<Int> { data: [], len: 0 },
+            out_count: Vec<Int> { data: [], len: 0 }, seconds: seconds };
+    }
+
+    fn needs(&mut self, item: Int, count: Int) {
+        self.in_item.push(item);
+        self.in_count.push(count);
+    }
+
+    fn makes(&mut self, item: Int, count: Int) {
+        self.out_item.push(item);
+        self.out_count.push(count);
+    }
+}
+
+// Does the container hold every input of the recipe, and room for every output once the inputs are gone?
+pub fn can_craft(c: &Container, r: &CraftRecipe) -> Bool {
+    var i = 0;
+    while i < r.in_item.length() {
+        if !c.has(r.in_item.get(i), r.in_count.get(i)) { return false; }
+        i = i + 1;
+    }
+    var test = c.copy();
+    i = 0;
+    while i < r.in_item.length() {
+        test.remove(r.in_item.get(i), r.in_count.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < r.out_item.length() {
+        if test.add(r.out_item.get(i), r.out_count.get(i)) > 0 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Takes the inputs and puts the outputs in, when `can_craft` says it works. True when it was done, false (nothing changed) when it was not.
+pub fn craft(c: &mut Container, r: &CraftRecipe) -> Bool {
+    if !can_craft(c, r) { return false; }
+    var i = 0;
+    while i < r.in_item.length() {
+        c.remove(r.in_item.get(i), r.in_count.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < r.out_item.length() {
+        c.add(r.out_item.get(i), r.out_count.get(i));
+        i = i + 1;
+    }
+    return true;
+}
+
+// A machine working through a recipe over time. `step` starts a craft when idle (taking the inputs at once, as a furnace takes its ore), and after `seconds` puts the outputs in.
+// If the outputs have no room the machine waits, finished but blocked, until there is. It starts the next craft by itself, so a stocked machine keeps going.
+pub struct Crafter {
+    busy: Bool,
+    progress: Float,
+}
+
+impl Crafter {
+    static fn new() -> Crafter {
+        return Crafter { busy: false, progress: 0.0f };
+    }
+
+    fn is_busy(&self) -> Bool {
+        return self.busy;
+    }
+
+    // 0.0 to 1.0 through the current craft (0.0 when idle).
+    fn fraction(&self, r: &CraftRecipe) -> Float {
+        if !self.busy { return 0.0f; }
+        if r.seconds <= 0.0f { return 1.0f; }
+        var f = self.progress / r.seconds;
+        if f > 1.0f { f = 1.0f; }
+        return f;
+    }
+
+    // Moves the machine on by `dt` seconds. Returns how many crafts finished in this step (more than one when `dt` is long or the recipe instant).
+    fn step(&mut self, c: &mut Container, r: &CraftRecipe, dt: Float) -> Int {
+        var done = 0;
+        var budget = dt;
+        var guard = 0;
+        while guard < 1000 {
+            guard = guard + 1;
+            if !self.busy {
+                if !can_craft(c, r) { return done; }
+                var i = 0;
+                while i < r.in_item.length() {
+                    c.remove(r.in_item.get(i), r.in_count.get(i));
+                    i = i + 1;
+                }
+                self.busy = true;
+                self.progress = 0.0f;
+            }
+            let need = r.seconds - self.progress;
+            if need > budget {
+                self.progress = self.progress + budget;
+                return done;
+            }
+            // the craft is ready: it needs room for everything it makes
+            var test = c.copy();
+            var fits = true;
+            var k = 0;
+            while k < r.out_item.length() {
+                if test.add(r.out_item.get(k), r.out_count.get(k)) > 0 { fits = false; }
+                k = k + 1;
+            }
+            if !fits {
+                self.progress = r.seconds;
+                return done;
+            }
+            k = 0;
+            while k < r.out_item.length() {
+                c.add(r.out_item.get(k), r.out_count.get(k));
+                k = k + 1;
+            }
+            budget = budget - (r.seconds - self.progress);
+            self.busy = false;
+            self.progress = 0.0f;
+            done = done + 1;
+        }
+        return done;
+    }
+}
+
+// ---- saving ----
+
+// { "limit": 64, "slots": [ { "item": 1, "count": 36 }, ... ] } (empty slots are written as `{ }`; per-item limits are the game's to set again).
+pub fn container_to_json(c: &Container) -> Json {
+    var slots = json_array();
+    var i = 0;
+    while i < c.item.length() {
+        var s = json_object();
+        if c.item.get(i) >= 0 {
+            json_set(&s, "item", json_num(c.item.get(i) as Double));
+            json_set(&s, "count", json_num(c.count.get(i) as Double));
+        }
+        json_push(&slots, s);
+        i = i + 1;
+    }
+    var out = json_object();
+    json_set(&out, "limit", json_num(c.limit as Double));
+    json_set(&out, "slots", slots);
+    return out;
+}
+
+pub fn container_from_json(j: &Json) -> Container {
+    let slots = json_get_or_null(j, "slots");
+    let n = json_len(&slots);
+    var c = Container::new(n, json_as_double(&json_get_or_null(j, "limit"), 64.0) as Int);
+    var i = 0;
+    while i < n {
+        match json_at(&slots, i) {
+            Some { value: s } => {
+                let item = json_as_double(&json_get_or_null(&s, "item"), -1.0) as Int;
+                let count = json_as_double(&json_get_or_null(&s, "count"), 0.0) as Int;
+                c.set_slot(i, item, count);
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return c;
+}

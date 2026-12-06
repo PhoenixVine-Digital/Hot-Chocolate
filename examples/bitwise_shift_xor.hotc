@@ -1,5 +1,5 @@
 // Real bitwise `^` (XOR), `<<` (left shift), `>>` (arithmetic right shift, sign-extending), and
-// `>>>` (unsigned/logical right shift, zero-fills) -- see IDEAS.md's own entry for why these
+// `>>>` (unsigned/logical right shift, zero-fills) -- the now-removed IDEAS.md's entry for why these
 // landed alongside the existing `&`/`|`. `>>`/`>>>` are deliberately NOT their own lexer token
 // (see Lexer.hotc's own `LTLT` header): a lone `>` still has to close one level of a nested
 // generic type annotation (`Vec<Vec<Int>>`), so Parser.hotc's own `shift()` assembles them from

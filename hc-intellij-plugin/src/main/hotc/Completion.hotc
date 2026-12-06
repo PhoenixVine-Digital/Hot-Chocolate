@@ -19,12 +19,38 @@ fn cp_keywords() -> [String] {
         "for", "in", "match", "return", "break", "continue", "true", "false", "null", "self", "arena",
         "static", "module", "pub", "try", "catch", "throw", "sealed", "dev", "mut",
         "use", "component", "system", "resource", "unit", "parallel", "sequence", "typestate",
-        "state", "event", "handle", "finally"];
+        "state", "event", "handle", "finally",
+        "as", "by", "class", "const", "defer", "dyn", "extend", "extends", "is", "macro", "open", "override", "priv", "using"];
+}
+
+// the stdlib topics `use <topic>;` can name (one per `stdlib/<topic>.hotc`)
+fn cp_stdlib_topics() -> [String] {
+    return ["actions", "animgraph", "assets", "audio", "behavior", "bigint", "builder", "camera", "cli", "collections", "collision", "config", "content", "crash", "csv", "devtools", "dialogue", "ease", "ecs", "editors", "encoding", "engine", "events", "format", "fraction", "frametime", "fs", "gameloop", "gpu", "graphics", "hash", "hotstate", "input", "inventory", "io", "json", "locale", "log", "math", "mathx", "midi", "model", "music", "nav", "net", "noise", "option", "particles", "phoenix", "phoenix_virtual", "physics", "postfx", "procgen", "queues", "random", "regex", "registry", "replay", "result", "rigid", "rigid2d", "rpc", "save", "scene", "sequence", "sets", "settings", "sprite", "stage", "stats", "strings", "synth", "terrain", "testing", "text", "tilemap", "time", "timer", "tuple", "tween", "ui", "vec", "vecops", "voxel", "window"];
+}
+
+// the `@name` markers the compiler gives a meaning to
+fn cp_annotation_names() -> [String] {
+    return ["after", "client", "deterministic", "derive", "dev", "ensures", "fixed_update", "gpu", "hot_reload", "item", "main_thread", "must_use", "packet", "profile", "render", "replicated", "requires", "rpc", "run_if", "sendable", "serializable", "server", "startup", "tunable", "update", "warning"];
+}
+
+fn cp_add_all(out: &TiArrayList, names: [String], type_text: String) {
+    var i = 0;
+    while i < names.length {
+        cp_add(out, names[i], type_text, "plain");
+        i = i + 1;
+    }
 }
 
 fn cp_primitives() -> [String] { return ["Int", "Long", "Float", "Double", "Bool", "String", "Char"]; }
 
+// the style of a name declared in file number `f` of the scope: the current file (0) ranks above the sibling and stdlib files
+fn cp_own(f: Int, style: String) -> String {
+    if f == 0 { return style; }
+    return style + "_lib";
+}
+
 fn cp_add(out: &TiArrayList, name: String, type_text: String, style: String) {
+    if name.startsWith("__") { return; }    // the compiler's own generated names (`__AgMath`, ...), never something to type
     ti_add_str(out, name);
     ti_add_str(out, type_text);
     ti_add_str(out, style);
@@ -61,7 +87,7 @@ fn cp_type_names(file: &TiFile, out: &TiArrayList) {
             let decl = decls.get(d);
             let kind = cp_decl_kind(&decl);
             let name = ti_name(&decl);
-            if cp_is_type_kind(kind) && name != "" { cp_add(out, name, kind, "plain"); }
+            if cp_is_type_kind(kind) && name != "" { cp_add(out, name, kind, cp_own(f, "plain")); }
             d = d + 1;
         }
         f = f + 1;
@@ -101,7 +127,7 @@ fn cp_add_fields(struct_name: String, file: &TiFile, out: &TiArrayList) {
                 var m = 0;
                 while m < members.length() {
                     let name = ti_name(&members.get(m));
-                    if ti_is(&members.get(m), Et::FIELD_DECL) && name != "" { cp_add(out, name, struct_name, "plain"); }
+                    if ti_is(&members.get(m), Et::FIELD_DECL) && name != "" { cp_add(out, name, struct_name, cp_own(f, "plain")); }
                     m = m + 1;
                 }
                 return;
@@ -126,7 +152,7 @@ fn cp_add_methods(struct_name: String, file: &TiFile, out: &TiArrayList) {
                 var m = 0;
                 while m < members.length() {
                     let name = ti_name(&members.get(m));
-                    if ti_is(&members.get(m), Et::FN_DECL) && name != "" { cp_add(out, name, struct_name, "call"); }
+                    if ti_is(&members.get(m), Et::FN_DECL) && name != "" { cp_add(out, name, struct_name, cp_own(f, "call")); }
                     m = m + 1;
                 }
             }
@@ -210,14 +236,14 @@ fn cp_general(position: &TiElem, file: &TiFile, out: &TiArrayList) {
             let decl = decls.get(d);
             let kind = cp_decl_kind(&decl);
             let name = ti_name(&decl);
-            if kind == "function" && name != "" { cp_add(out, name, kind, "call"); }
-            if (kind == "static" || cp_is_type_kind(kind)) && name != "" { cp_add(out, name, kind, "plain"); }
+            if kind == "function" && name != "" { cp_add(out, name, kind, cp_own(f, "call")); }
+            if (kind == "static" || cp_is_type_kind(kind)) && name != "" { cp_add(out, name, kind, cp_own(f, "plain")); }
             if ti_is(&decl, Et::ENUM_DECL) {
                 let variants = ti_kids(&decl);
                 var v = 0;
                 while v < variants.length() {
                     let vname = ti_name(&variants.get(v));
-                    if ti_is(&variants.get(v), Et::ENUM_VARIANT) && vname != "" { cp_add(out, vname, "variant", "plain"); }
+                    if ti_is(&variants.get(v), Et::ENUM_VARIANT) && vname != "" { cp_add(out, vname, "variant", cp_own(f, "plain")); }
                     v = v + 1;
                 }
             }
@@ -234,6 +260,15 @@ pub fn cp_complete(position: TiElem, file: TiFile) -> TiArrayList {
     let parents = ti_parent(&position);
     if parents.length() == 0 { return out; }
     let parent = parents.get(0);
+    if ti_is(&parent, Et::ANNOTATION) {
+        cp_add_all(&out, cp_annotation_names(), "annotation");
+        return out;
+    }
+    if ti_is(&parent, Et::USE_DECL) {
+        let first = ti_kids(&parent);
+        if first.length() > 0 && first.get(0).getText() == "use" { cp_add_all(&out, cp_stdlib_topics(), "stdlib topic"); }
+        return out;
+    }
     if ti_is(&parent, Et::TYPE_REF) {
         cp_type_names(&file, &out);
         return out;

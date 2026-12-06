@@ -1,0 +1,121 @@
+// A small test runner -- `use testing;`. See stdlib/README.md. No dependencies.
+//
+//     fn main() {
+//         var t = Tests::new("vec");
+//         var v = vec_of(3);
+//         v.push(4);
+//         t.check("push grows the list", v.length() == 2);
+//         t.eq_int("first", v.get(0), 3);
+//         t.eq_str("greeting", "hi " + "there", "hi there");
+//         t.near("pi-ish", 3.14159f, 3.14f, 0.01f);
+//         t.section("sorting");                       // a heading that groups what follows (shown in failures)
+//         t.finish();                                 // prints "vec: 4 passed, 0 failed" and ends the program with exit code 1 if anything failed
+//     }
+//
+// Each failed check prints one line saying what was wrong (and what was expected and found), then the run goes on. Nothing is printed for a pass unless `t.verbose()` is on, so
+// a good run is one quiet line. `finish` returns whether all passed; `finish_and_exit` is the same but ends the program with exit code 1 on a failure, for a build or a script.
+
+extern class __TestSystem = "java.lang.System" {
+    static fn exit(status: Int) -> Unit;
+}
+
+pub struct Tests {
+    name: String,
+    passed: Int,
+    failed: Int,
+    heading: String,
+    loud: Bool,
+}
+
+impl Tests {
+    static fn new(name: String) -> Tests {
+        return Tests { name: name, passed: 0, failed: 0, heading: "", loud: false };
+    }
+
+    // Prints a line for every passing check too.
+    fn verbose(&mut self) {
+        self.loud = true;
+    }
+
+    // A heading that failures are shown under (until the next `section`).
+    fn section(&mut self, heading: String) {
+        self.heading = heading;
+        if self.loud { print("-- " + heading); }
+    }
+
+    fn label(&self, what: String) -> String {
+        if self.heading == "" { return what; }
+        return self.heading + ": " + what;
+    }
+
+    fn record(&mut self, ok: Bool, what: String, detail: String) -> Bool {
+        if ok {
+            self.passed = self.passed + 1;
+            if self.loud { print("  ok   " + self.label(what)); }
+        } else {
+            self.failed = self.failed + 1;
+            if detail == "" { print("  FAIL " + self.label(what)); } else { print("  FAIL " + self.label(what) + " (" + detail + ")"); }
+        }
+        return ok;
+    }
+
+    // A yes or no check.
+    fn check(&mut self, what: String, ok: Bool) -> Bool {
+        return self.record(ok, what, "");
+    }
+
+    fn eq_int(&mut self, what: String, found: Int, expected: Int) -> Bool {
+        return self.record(found == expected, what, "expected {expected}, found {found}");
+    }
+
+    fn eq_long(&mut self, what: String, found: Long, expected: Long) -> Bool {
+        return self.record(found == expected, what, "expected {expected}, found {found}");
+    }
+
+    fn eq_bool(&mut self, what: String, found: Bool, expected: Bool) -> Bool {
+        var f = "false";
+        var e = "false";
+        if found { f = "true"; }
+        if expected { e = "true"; }
+        return self.record(found == expected, what, "expected " + e + ", found " + f);
+    }
+
+    fn eq_str(&mut self, what: String, found: String, expected: String) -> Bool {
+        return self.record(found == expected, what, "expected '{expected}', found '{found}'");
+    }
+
+    // Two decimal numbers within `tolerance` of each other.
+    fn near(&mut self, what: String, found: Float, expected: Float, tolerance: Float) -> Bool {
+        var d = found - expected;
+        if d < 0.0f { d = -d; }
+        return self.record(d <= tolerance, what, "expected {expected} give or take {tolerance}, found {found}");
+    }
+
+    // A check that is known to fail: recorded as a failure with `reason`, so a missing feature stays visible.
+    fn fail(&mut self, what: String, reason: String) -> Bool {
+        return self.record(false, what, reason);
+    }
+
+    fn passed(&self) -> Int {
+        return self.passed;
+    }
+
+    fn failed(&self) -> Int {
+        return self.failed;
+    }
+
+    fn all_passed(&self) -> Bool {
+        return self.failed == 0;
+    }
+
+    // Prints the summary line ("name: 12 passed, 0 failed"); true when nothing failed.
+    fn finish(&self) -> Bool {
+        print("{self.name}: {self.passed} passed, {self.failed} failed");
+        return self.failed == 0;
+    }
+
+    // `finish`, then ends the program with exit code 1 when something failed (so a script or build notices).
+    fn finish_and_exit(&self) {
+        if !self.finish() { __TestSystem::exit(1); }
+    }
+}

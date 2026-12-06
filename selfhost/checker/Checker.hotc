@@ -84,6 +84,20 @@ module hc.selfhost.checker;
 // statement-level precision, which is what an IDE needs to underline the offending line.
 pub static check_only_mode: Bool = false;
 
+// The file being compiled when it is a single file (set by the driver), so a checker error can say `main.hotc:3: ...`; "" for a directory or a program from a string.
+pub static CHECK_FILE: String = "";
+
+pub fn set_check_file(path: String) {
+    CHECK_FILE = path;
+}
+
+// ",name,name," -- the functions and methods that come from a stdlib topic (and are not also declared by the program), so an error inside one is not given a line of the user's file
+pub static LIB_FNS: String = ",";
+
+pub fn set_lib_fns(names: String) {
+    LIB_FNS = names;
+}
+
 pub fn set_check_only_mode(v: Bool) {
     check_only_mode = v;
 }
@@ -369,6 +383,8 @@ pub struct TyChecker {
     // move happened in (`""`, `"let"`, or `"arg|callee|index"`), so "use of moved value" can point at the move and
     // the editor can offer the matching fix.
     move_sites: Registry<String>,
+    // `Struct#method` of every method declared `own self` (see `FnDecl.self_consumes`): a call on a bare local variable moves that variable.
+    consuming_methods: Registry<Bool>,
     move_ctx: String,
     // Generic interface TEMPLATES (`interface Fn1<A, R> { ... }`), by name -- never registered as usable interfaces themselves;
     // `ensure_instantiated` turns `Fn1$Int$Int` into a real interface on first use, and records the concrete declaration in
@@ -420,6 +436,8 @@ pub struct TyChecker {
     // header) before the main fn-compilation loop runs, mirroring `synthesize_system_dispatch_fn_
     // ecs`'s own "materialize a real fn, reuse the ordinary compile pipeline" strategy.
     queried_component_types: Vec<String>,
+    // the `World` operations the program uses that need synthesized helpers ("despawn", "alive", ...): `Codegen.hotc` builds only what is asked for
+    world_ops: Vec<String>,
 }
 
 pub fn checker_new() -> TyChecker {
@@ -439,8 +457,8 @@ pub fn checker_new() -> TyChecker {
     var fn_param_names = registry_new("__init__", empty_str_vec2());
     var enum_variants = registry_new("__init__", empty_str_vec2());
     var static_methods = registry_new("__init__", FnSig { param_types: empty_ty_vec(), ret_type: TyUnknown });
-    var generic_fn_templates = registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() });
-    var generic_method_templates = registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() });
+    var generic_fn_templates = registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() });
+    var generic_method_templates = registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() });
     var mono = vec_of("__init__");
     var mono_needed = Vec { data: mono.data, len: 0 };
     var fmono = vec_of("__init__");
@@ -481,7 +499,7 @@ pub fn checker_new() -> TyChecker {
     var add_component_types = empty_str_vec2();
     var remove_component_types = empty_str_vec2();
     var queried_component_types = empty_str_vec2();
-    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), move_ctx: "", last_generic_mono: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types };
+    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), move_ctx: "", last_generic_mono: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2() };
 }
 
 pub fn empty_bool_vec_chk() -> Vec<Bool> {
@@ -1399,7 +1417,29 @@ impl TyChecker {
 
     fn error(&mut self, msg: String) {
         if check_only_mode {
-            self.errors.push("@@{self.cur_fn}@@{self.cur_line}@@{self.cur_span_start}:{self.cur_span_end}@@{msg}");
+            // an error outside any statement (a signature) goes on the line the fn is declared on
+            var el = self.cur_line;
+            if el == 0 && self.cur_fn != "" { el = fn_decl_line(self.cur_fn); }
+            self.errors.push("@@{self.cur_fn}@@{el}@@{self.cur_span_start}:{self.cur_span_end}@@{msg}");
+        } else if self.cur_fn != "" && LIB_FNS.contains("," + self.cur_fn + ",") {
+            self.errors.push("in library code (fn " + self.cur_fn + ", used by your program): " + msg);
+        } else if self.cur_line == 0 && self.cur_fn != "" && fn_decl_line(self.cur_fn) > 0 {
+            // outside any statement (a signature): the line the fn is declared on
+            let dl = fn_decl_line(self.cur_fn);
+            if CHECK_FILE != "" {
+                self.errors.push(CHECK_FILE + ":{dl}: " + msg);
+            } else {
+                self.errors.push("line {dl} (fn " + self.cur_fn + "): " + msg);
+            }
+        } else if self.cur_line > 0 {
+            // the line of the statement being checked, and the file when there is just the one
+            if CHECK_FILE != "" {
+                self.errors.push(CHECK_FILE + ":{self.cur_line}: " + msg);
+            } else if self.cur_fn != "" {
+                self.errors.push("line {self.cur_line} (fn " + self.cur_fn + "): " + msg);
+            } else {
+                self.errors.push("line {self.cur_line}: " + msg);
+            }
         } else {
             self.errors.push(msg);
         }
@@ -1440,6 +1480,9 @@ impl TyChecker {
             Binary { op, left, right } => { return self.check_binary(op, left, right); }
             Unary { op, expr } => { return self.check_unary(op, expr); }
             Call { callee, args } => {
+                if callee == "__set_of" || callee == "__map_of" {
+                    return self.check_collection_comprehension(callee, args);
+                }
                 self.last_generic_mono = "";
                 let call_ty = self.check_call(callee, args);
                 if self.last_generic_mono != "" {
@@ -1530,8 +1573,7 @@ impl TyChecker {
             // see `Ast.hc`'s own `Comprehension` header for why a comprehension genuinely can't be
             // checked/compiled without one.
             Comprehension { result_expr, var_name, iter_expr, cond } => {
-                self.error("list comprehensions need a declared result type this pass -- use 'let x: Vec<T> = [...]' instead of a bare expression");
-                return TyUnknown;
+                return self.check_comprehension(result_expr, var_name, iter_expr, cond, "");
             }
         }
     }
@@ -1581,6 +1623,11 @@ impl TyChecker {
         if let Some { value: _x } = self.externs.get(tbase) { return ""; }
         if targs == "" && margs == "" {
             if let Some { value: _s } = self.static_methods.get(type_name + "#" + method) { return ""; }
+        }
+        // a static of an impl written for one instantiation (`impl Texture<Loading>`) is the plain function `Texture__load$Loading`
+        if targs != "" {
+            let spec = tbase + "__" + mbase + targs;
+            if let Some { value: _ss } = self.fn_sigs.get(spec) { return spec + margs; }
         }
         let hoisted = tbase + "__" + mbase;
         if let Some { value: _hs } = self.fn_sigs.get(hoisted) { return hoisted + targs + margs; }
@@ -1831,7 +1878,63 @@ impl TyChecker {
     // this at all without one) exists at all: there's no way to check/compile `result_expr` without
     // already knowing what it's expected to produce. Mirrors `check_for`'s own shape for the
     // iteration half (`push_scope`/`pop_scope` around `var_name`'s own per-iteration binding).
+    // `{x for x in xs}` / `{k: v for ...}` (see `Parser.brace_comprehension`): check the inner comprehension, which infers a
+    // `Vec<R>`, then check a call of the collection helper chosen by `R` on a temporary holding that vector.
+    fn check_collection_comprehension(&mut self, callee: String, args: Vec<Expr>) -> Ty {
+        let inner = args.get(0);
+        var it = TyUnknown;
+        match inner {
+            Comprehension { result_expr, var_name, iter_expr, cond } => {
+                it = self.check_comprehension(result_expr, var_name, iter_expr, cond, "");
+            }
+            _ => {}
+        }
+        let vn = ty_name(it);
+        if vn == "?" { return TyUnknown; }
+        let elem = mono_arg(vn);
+        var helper = "";
+        if callee == "__set_of" {
+            if elem == "String" { helper = "hash_set_from_vec"; }
+            else if elem == "Int" { helper = "int_hash_set_from_vec"; }
+            else {
+                self.error("a set comprehension needs String or Int elements, got " + elem);
+                return TyUnknown;
+            }
+        } else {
+            if !is_mono_name(elem) || mono_base(elem) != "Tuple2" {
+                self.error("map comprehension needs a key: value result, got " + elem);
+                return TyUnknown;
+            }
+            let key_ty = mono_arg1_of2(elem);
+            if key_ty == "String" { helper = "hash_map_from_pairs"; }
+            else if key_ty == "Int" { helper = "int_hash_map_from_pairs"; }
+            else { helper = "hash_map2_from_pairs"; }
+            // the helpers are generic in the value (and key) type, which cannot be read off a `Vec<Tuple2<..>>` argument one level down: name the instantiation
+            if helper == "hash_map2_from_pairs" { helper = helper + "$" + key_ty + "$" + mono_arg2_of2(elem); }
+            else { helper = helper + "$" + mono_arg2_of2(elem); }
+        }
+        self.push_scope();
+        self.vars.register("__comp_tmp", ty_from_name(vn));
+        self.unmark_moved("__comp_tmp");
+        let call = Call { callee: helper, args: vec_of(Ident { name: "__comp_tmp" }) };
+        let rt = self.check_expr(&call);
+        self.pop_scope();
+        return rt;
+    }
+
     fn check_comprehension(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, expected_type: String) -> Ty {
+        // `expected_type == ""`: nothing declared, the result type is inferred from the result expression
+        let infer = expected_type == "";
+        var valid_expected = infer;
+        if is_mono_name(expected_type) {
+            if mono_base(expected_type) == "Vec" { valid_expected = true; }
+        }
+        if !valid_expected {
+            self.error("comprehension result type must be declared as Vec<T>, got " + expected_type);
+            return TyUnknown;
+        }
+        var expected_elem = "";
+        if !infer { expected_elem = mono_arg(expected_type); }
         self.push_scope();
         let it = self.check_expr(&iter_expr);
         let in_ = ty_name(it);
@@ -1856,22 +1959,49 @@ impl TyChecker {
             }
             None => {}
         }
-        let rt = self.check_expr(&result_expr);
-        let rn = ty_name(rt);
+        // The result is an ordinary expression, a nested comprehension (`[[y for y in row] for row in grid]`: the
+        // element type is itself a `Vec<..>`, so the inner one is checked against it) or the `__flatten` marker the
+        // parser puts around a further `for` clause (the inner loop fills THIS vector, so it is checked against the
+        // same declared type, and contributes no element type of its own). See `Parser.comprehension_clauses`.
+        var rn = "?";
+        match result_expr {
+            Comprehension { result_expr: ir, var_name: iv, iter_expr: ii, cond: ic } => {
+                let nt = self.check_comprehension(ir, iv, ii, ic, expected_elem);
+                rn = ty_name(nt);
+            }
+            Call { callee, args } => {
+                if callee == "__flatten" {
+                    let inner = args.get(0);
+                    match inner {
+                        Comprehension { result_expr: fr, var_name: fv, iter_expr: fi, cond: fc } => {
+                            let ft = self.check_comprehension(fr, fv, fi, fc, expected_type);
+                            let fname = ty_name(ft);
+                            if infer && fname != "?" { rn = mono_arg(fname); }
+                        }
+                        _ => {}
+                    }
+                    if !infer { rn = expected_elem; }
+                } else {
+                    let ce = Call { callee: callee, args: args };
+                    let rt2 = self.check_expr(&ce);
+                    rn = ty_name(rt2);
+                }
+            }
+            _ => {
+                let rt = self.check_expr(&result_expr);
+                rn = ty_name(rt);
+            }
+        }
         self.pop_scope();
-        var valid_expected = false;
-        if is_mono_name(expected_type) {
-            if mono_base(expected_type) == "Vec" { valid_expected = true; }
-        }
-        if !valid_expected {
-            self.error("comprehension result type must be declared as Vec<T>, got " + expected_type);
-            return TyUnknown;
-        }
-        let expected_elem = mono_arg(expected_type);
-        if rn != "?" && expected_elem != "?" && rn != expected_elem {
+        if rn != "?" && expected_elem != "?" && !infer && rn != expected_elem {
             self.error("comprehension result expects " + expected_elem + ", got " + rn);
         }
-        self.ensure_instantiated(expected_type);
+        var vec_name = expected_type;
+        if infer {
+            if rn == "?" { return TyUnknown; }
+            vec_name = "Vec$" + rn;
+        }
+        self.ensure_instantiated(vec_name);
         // `gen_comprehension`'s own synthesized bytecode calls `.push(...)` on the result `Vec`
         // directly -- HAND-EMITTED, not derived from a real, checked `MethodCall` AST node the
         // way an ordinary `x.push(y);` in real source would be -- so the ordinary path that
@@ -1883,8 +2013,8 @@ impl TyChecker {
         // got its own `push` method emitted at all, a real `NoSuchMethodError` at RUNTIME even
         // though checking/codegen both reported success. Explicit here, mirroring `ensure_
         // instantiated` right above it for the struct itself.
-        self.ensure_method_instantiated(expected_type, "push");
-        return TyStruct { name: expected_type };
+        self.ensure_method_instantiated(vec_name, "push");
+        return TyStruct { name: vec_name };
     }
 
     fn check_index(&mut self, arr: &Expr, index: &Expr) -> Ty {
@@ -2619,7 +2749,7 @@ impl TyChecker {
                 // perfectly safe under this language's actual reference semantics (nothing here
                 // is EVER really "consumed" at runtime), and real construction code leans on that
                 // constantly. See README's own "Compile-time safety roadmap" section.
-                // `health: Int<0..=100>` as a STRUCT FIELD -- see `IDEAS.md`'s own "Numeric range
+                // `health: Int<0..=100>` as a STRUCT FIELD -- the now-removed `IDEAS.md`'s "Numeric range
                 // bounds" entry and `Parser.hotc`'s own `type_name_ref` header. A ranged-Int
                 // field's OWN declared type string (`expected`, e.g. `"Int<0..=100>"`) never
                 // equals a plain value's checked type (`fn_`, always `"Int"`), so this needs its
@@ -2918,6 +3048,12 @@ impl TyChecker {
                     // already forces a `Changed<T>` reader to serialize against a concurrent `&mut`
                     // writer of the same component (folded into `sys_reads` above), so this is an
                     // ordering nuance, not a thread-safety hazard.
+                } else if p.type_name == "Entity" {
+                    // `e: Entity` -- the id of the entity this call is for (a struct with one field, `id`; see `stdlib/ecs.hotc`). Taken by value: it is a copy of a number, no
+                    // component data is touched, so it adds nothing to what the system reads or writes (and a system with only an `Entity` runs once per entity).
+                    if p.is_ref {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' takes 'Entity' by value ('" + p.name + ": Entity'), not by reference");
+                    }
                 } else if resource_known_ecs(&self.resources, p.type_name) {
                     // A `resource`-typed param -- a single, world-wide value (see `Ast.hc`'s own
                     // `Program.resources` header), never archetype-matched, but still borrowed by
@@ -3649,7 +3785,7 @@ impl TyChecker {
             if has_tp2fn {
                 substituted_body = subst_stmt_list(substituted_body, tp2fn, arg2fn);
             }
-            var mono_decl = FnDecl { name: name, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
+            var mono_decl = FnDecl { name: name, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
             // Real bug found building this: `ensure_fn_instantiated` can fire from the MIDDLE of
             // checking a totally different function's body (a call site inside it just triggered
             // the first-ever use of this instantiation) -- but `check_fn` unconditionally resets
@@ -3837,8 +3973,15 @@ impl TyChecker {
         // populated from a real `impl StructName { ... }` block).
         let opm = operator_method_name(op);
         if opm != "" {
-            let mkey = ln + "#" + opm;
-            let m_found = self.methods.get(mkey);
+            // a method named for the right-hand type (`div$Seconds`, from `unit MetersPerSecond = Meters / Seconds;`) is tried before the plain one
+            var mkey = ln + "#" + opm;
+            var m_found = self.methods.get(mkey);
+            let mixed_key = ln + "#" + opm + "$" + rn;
+            let mixed_found = self.methods.get(mixed_key);
+            if let Some { value: mixed_sig } = mixed_found {
+                mkey = mixed_key;
+                m_found = self.methods.get(mixed_key);
+            }
             if let Some { value: sig } = m_found {
                 if sig.param_types.length() != 1 {
                     self.error("operator method '" + opm + "' on '" + ln + "' must take exactly 1 parameter");
@@ -3955,7 +4098,11 @@ impl TyChecker {
             if widened2 != "" {
                 return TyBool;
             }
-            self.error("'" + op + "' needs matching Int, Long, Float, or Double operands, got " + ln + " and " + rn);
+            // Two `String`s compare in dictionary order (by UTF-16 code unit, Java's `compareTo`): `"apple" < "pear"`.
+            if ln == "String" && rn == "String" {
+                return TyBool;
+            }
+            self.error("'" + op + "' needs matching Int, Long, Float, Double or String operands, got " + ln + " and " + rn);
             return TyBool;
         } else {
             // "==" / "!=" -- always produce Bool; real structural-vs-reference-equality
@@ -4809,7 +4956,11 @@ impl TyChecker {
         if exists { return; }
         let base = mono_base(owner);
         let arg = mono_arg(owner);
-        let gm_found = self.generic_method_templates.get(base + "#" + method);
+        // an impl written for this one instantiation (`impl Texture<Loading>`, registered under `Texture$Loading#poll`) wins over the plain generic one
+        var gm_found = self.generic_method_templates.get(owner + "#" + method);
+        var has_spec_tmpl = false;
+        if let Some { value: _spec } = gm_found { has_spec_tmpl = true; }
+        if !has_spec_tmpl { gm_found = self.generic_method_templates.get(base + "#" + method); }
         if let Some { value: gm } = gm_found {
             var found_tp = "";
             var has_tp2m = false;
@@ -4863,11 +5014,12 @@ impl TyChecker {
             }
             self.methods.register(key, FnSig { param_types: new_param_tys, ret_type: ty_from_name(new_ret) });
             self.method_mono_needed.push(key);
+            if gm.self_consumes { self.consuming_methods.register(key, true); }
             var substituted_body = subst_stmt_list(gm.body, found_tp, real_argm);
             if has_tp2m {
                 substituted_body = subst_stmt_list(substituted_body, tp2m, arg2m);
             }
-            var mono_decl = FnDecl { name: method, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: gm.self_is_mut, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
+            var mono_decl = FnDecl { name: method, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: gm.self_is_mut, self_consumes: gm.self_consumes, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
             let saved_vars = self.vars;
             let saved_scopes = self.var_scopes;
             let saved_moved = self.moved;
@@ -4903,7 +5055,7 @@ impl TyChecker {
         // `fn take_damage(amount: Int<0..=100>)` -- a ranged-Int param's own declared type string
         // never exact-matches a plain argument's checked `"Int"`, so it needs the same "treat as
         // compatible" rule `check_struct_lit`'s own matching branch already established for
-        // struct fields (see `IDEAS.md`'s own "Numeric range bounds" entry). Real bounds
+        // struct fields (the now-removed `IDEAS.md`'s "Numeric range bounds" entry). Real bounds
         // enforcement (a literal argument checked at compile time, anything else at runtime)
         // happens in `check_call`/`Codegen.hotc`'s own mirrored call-argument codegen, NOT here --
         // this fn only ever answers "is this a real type error", so it can't see the actual
@@ -5002,6 +5154,7 @@ impl TyChecker {
         if let Some { value: _x } = self.externs.get(base) { return ""; }
         if let Some { value: _m } = self.methods.get(rn + "#" + method) { return ""; }
         if let Some { value: _gm } = self.generic_method_templates.get(base + "#" + method) { return ""; }
+        if let Some { value: _gms } = self.generic_method_templates.get(rn + "#" + method) { return ""; }
         // a method with its own type parameters was turned into the function `Struct__method` (see `Parser.hoist_generic_method`)
         let hoisted = base + "__" + method;
         if let Some { value: _hs } = self.fn_sigs.get(hoisted) { return hoisted; }
@@ -5075,6 +5228,10 @@ impl TyChecker {
         if rn == "World" && method == "get" {
             return self.check_world_get(args);
         }
+        // `world.count()` / `world.count(Component)` -- how many entities there are (or that have the component); `world.ids()` / `world.ids(Component)` -- their ids, as a `Vec<Int>`
+        if rn == "World" && (method == "count" || method == "ids") {
+            return self.check_world_count_or_ids(method, args);
+        }
         var arg_tys = self.check_args_lambda_aware(args);
         if rn == "?" {
             return TyUnknown;
@@ -5088,7 +5245,9 @@ impl TyChecker {
             self.error("possibly-null value of type '" + rn + "' used without a null check");
             rn = strip_nullable(rn);
         }
-        return self.check_method_call_by_type(rn, method, args, arg_tys);
+        let call_result = self.check_method_call_by_type(rn, method, args, arg_tys);
+        if let Some { value: _consumes } = self.consuming_methods.get(rn + "#" + method) { self.move_check_consumed(recv, rn); }
+        return call_result;
     }
 
     // The real validation body of `world.add(...)`/`world.remove(...)` -- see `check_method_
@@ -5151,6 +5310,36 @@ impl TyChecker {
             }
         }
         return ty_from_name("Unit");
+    }
+
+    // `world.count()`, `world.count(Component)`, `world.ids()`, `world.ids(Component)`: the optional argument is a bare component type name (like `world.remove`'s). The helper that answers
+    // is built by `Codegen.hotc` for exactly the forms the program uses: `world_ops` gets "count", "count:Health", "ids", "ids:Health".
+    fn check_world_count_or_ids(&mut self, method: String, args: Vec<Expr>) -> Ty {
+        var op = method;
+        if args.length() > 1 {
+            self.error("'world." + method + "(...)' takes at most 1 argument: a component type name");
+        } else if args.length() == 1 {
+            match args.get(0) {
+                Ident { name } => {
+                    let wc_found = self.components.get(name);
+                    var wc_known = false;
+                    if let Some { value: _wck } = wc_found { wc_known = true; }
+                    if !wc_known {
+                        self.error("'world." + method + "(...)' names '" + name + "', which isn't a known 'component'");
+                    }
+                    op = method + ":" + name;
+                }
+                _ => {
+                    self.error("'world." + method + "(...)' argument must be a bare component type name (e.g. 'Health'), not a value");
+                }
+            }
+        }
+        if !str_vec_contains_ecs(&self.world_ops, op) {
+            self.world_ops.push(op);
+        }
+        if method == "count" { return ty_from_name("Int"); }
+        self.ensure_instantiated("Vec$Int");
+        return ty_from_name("Vec$Int");
     }
 
     // `world.get(id)` -- see ECS_IDEAS.md's own "Still open" #6 answer / `check_method_call`'s own
@@ -5324,6 +5513,23 @@ impl TyChecker {
             }
             return ty_from_name("Unit");
         }
+        // `world.despawn(id)` -- removes an entity (queued like `add`/`remove`: it happens at the start of the next `run_all()`). `world.alive(id)` -- whether an entity exists.
+        // Both take an Int entity id (what `spawn` returned, or an `Entity` system parameter's `.id`).
+        if rn == "World" && (method == "despawn" || method == "alive") {
+            if args.length() != 1 {
+                self.error("'world." + method + "(...)' takes exactly 1 argument: an entity id");
+            } else {
+                let de_tn = ty_name(arg_tys.get(0));
+                if de_tn != "Int" && de_tn != "?" {
+                    self.error("'world." + method + "(...)' argument 1 must be an Int entity id, got " + de_tn);
+                }
+            }
+            if !str_vec_contains_ecs(&self.world_ops, method) {
+                self.world_ops.push(method);
+            }
+            if method == "alive" { return ty_from_name("Bool"); }
+            return ty_from_name("Unit");
+        }
         // `world.clear()` -- removes every entity (a thin forward to the synthesized `__world_clear`, see `Codegen.hotc`'s own
         // `build_world_clear_body_ecs`). Resources keep their values; spawn the next scene afterwards.
         if rn == "World" && method == "clear" {
@@ -5476,13 +5682,16 @@ impl TyChecker {
             // paths this checker does not model (default methods, delegation), so that stays trusted.
             if self.is_plain_user_struct(rn) && !self.method_name_known(method) {
                 self.error("no method '" + method + "' on '" + rn + "'");
+            } else if self.phantom_method_missing(rn, method) {
+                self.error("no method '" + method + "' on '" + rn + "' (its impl blocks are written per instantiation, and none of them for this one has it)");
             }
             // `String`'s built-in methods (compiled in `Codegen.hotc`'s own String method table): their result types are known, so
             // `s.length()` is an `Int` rather than an untyped value
             if rn == "String" {
-                if method == "length" || method == "indexOf" || method == "codePointAt" || method == "compareTo" || method == "compareToIgnoreCase" || method == "lastIndexOf" { return TyInt; }
-                if method == "toUpperCase" || method == "toLowerCase" || method == "trim" || method == "substring" || method == "replace" || method == "repeat" { return TyStr; }
-                if method == "contains" || method == "isEmpty" || method == "startsWith" || method == "endsWith" || method == "equalsIgnoreCase" { return TyBool; }
+                if method == "length" || method == "indexOf" || method == "codePointAt" || method == "compareTo" || method == "compareToIgnoreCase" || method == "lastIndexOf" || method == "hashCode" { return TyInt; }
+                if method == "toUpperCase" || method == "toLowerCase" || method == "trim" || method == "substring" || method == "replace" || method == "repeat"
+                    || method == "replaceAll" || method == "replaceFirst" || method == "strip" || method == "stripLeading" || method == "stripTrailing" || method == "concat" { return TyStr; }
+                if method == "contains" || method == "isEmpty" || method == "startsWith" || method == "endsWith" || method == "equalsIgnoreCase" || method == "matches" || method == "isBlank" { return TyBool; }
                 if method == "split" { return ty_from_name("[String]"); }
             }
             return self.check_extension_fallback(method, rn, arg_tys);
@@ -5499,6 +5708,25 @@ impl TyChecker {
         let en = self.enum_variants.get(name);
         if let Some { value: vs } = en { return false; }
         return true;
+    }
+
+    // `impl Texture<Loading> { .. }` / `impl Texture<Ready> { .. }` (see `normalize_impl_targets`): a method that the generic struct has only in impls
+    // for OTHER instantiations is not callable on this one. True when `owner` is such an instantiation (`Texture$Loading`) of a struct that has at least one
+    // per-instantiation impl, and neither its own nor the plain generic impls supply `method`.
+    fn phantom_method_missing(&self, owner: String, method: String) -> Bool {
+        if !is_mono_name(owner) { return false; }
+        let base = mono_base(owner);
+        if let Some { value: _o } = self.generic_method_templates.get(owner + "#" + method) { return false; }
+        if let Some { value: _b } = self.generic_method_templates.get(base + "#" + method) { return false; }
+        if let Some { value: _m } = self.methods.get(owner + "#" + method) { return false; }
+        let prefix = base + "$";
+        var i = 0;
+        while i < self.generic_method_templates.entries.length() {
+            let key = self.generic_method_templates.entries.get(i).key;
+            if key.length() > prefix.length() && key.substring(0, prefix.length()) == prefix { return true; }
+            i = i + 1;
+        }
+        return false;
     }
 
     // Does ANY struct method, interface method or `extend` fn in the program carry this name?
@@ -5726,9 +5954,6 @@ impl TyChecker {
                 var gn = "?";
                 match init {
                     Comprehension { result_expr, var_name, iter_expr, cond } => {
-                        if !has_dt {
-                            self.error("comprehension needs a declared result type, e.g. 'let " + name + ": Vec<T> = [...]'");
-                        }
                         let ct = self.check_comprehension(result_expr, var_name, iter_expr, cond, dt_str);
                         gn = ty_name(ct);
                         self.vars.register(name, ty_from_name(gn));
@@ -5781,6 +6006,7 @@ impl TyChecker {
                             self.move_ctx = "let";
                             self.move_check_consumed(&init, gn);
                             self.move_ctx = "";
+                            self.check_let_declared_kind(name, dt_str, has_dt, gn);
                             var final_ty3b = ty_from_name(gn);
                             if has_dt && is_dyn_type_name_chk(dt_str) {
                                 if gn != "?" && self.is_arg_type_mismatch(dt_str, gn) {
@@ -5873,6 +6099,7 @@ impl TyChecker {
                         // new AST field through -- both passes read the exact same already-
                         // existing `declared_type` string and `init` node, so there's nothing new
                         // for `Codegen.hotc` to trust from THIS pass beyond "it didn't error").
+                        self.check_let_declared_kind(name, dt_str, has_dt, gn);
                         if has_dt && is_ranged_int_type_chk(dt_str) {
                             if gn != "?" && gn != "Int" {
                                 self.error("cannot assign " + gn + " to '" + name + "' of declared type " + dt_str);
@@ -5948,6 +6175,12 @@ impl TyChecker {
             }
             Return { value, line } => {
                 if let Some { value: v } = value {
+                  match v {
+                    // `return [x * x for x in xs];` -- the function's declared `Vec<T>` return type is the comprehension's result type
+                    Comprehension { result_expr, var_name, iter_expr, cond } => {
+                        self.check_comprehension(result_expr, var_name, iter_expr, cond, self.cur_ret_ty);
+                    }
+                    _ => {
                     let rt = self.check_expr(&v);
                     // `ty_name` consumed exactly once here (a `Ty` isn't `Copy` -- see this
                     // file's own established convention) into a plain `String`, safe to reuse
@@ -5979,6 +6212,8 @@ impl TyChecker {
                             _ => {}
                         }
                     }
+                  }
+                  }
                 }
             }
             If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
@@ -6890,6 +7125,7 @@ impl TyChecker {
         self.methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Int")) });
         self.method_param_is_ref.register(key, param_is_ref_of(f.params));
         self.method_param_is_mut_ref.register(key, param_is_mut_ref_of(f.params));
+        if f.self_consumes { self.consuming_methods.register(key, true); }
     }
 
     // Same as `register_method`, but into `static_methods` -- no `self` to worry about, plain
@@ -6922,7 +7158,7 @@ impl TyChecker {
         var i = 0;
         while i < f.params.length() {
             let p = f.params.get(i);
-            // A ranged-Int param (`Int<0..=100>`, see `IDEAS.md`'s own "Numeric range bounds"
+            // A ranged-Int param (`Int<0..=100>`, the now-removed `IDEAS.md`'s "Numeric range bounds"
             // entry) is registered as plain `"Int"` for the fn/method's OWN body -- same
             // "behaves as an ordinary Int everywhere else once the check passes" promise `find_
             // field_type` already keeps for struct fields (real bug found running a real
@@ -6938,6 +7174,29 @@ impl TyChecker {
         self.check_block(f.body);
     }
 
+    // A fn that declares a result but has no `return` (and no `throw`) anywhere in its body used to compile and quietly give back 0 / null. Only that plainest case is an
+    // error: a fn that returns on some paths and not others is not looked for, and one that ends in a `while` is left alone (it may never finish).
+    // Called for the fns and methods as the program's source declares them (not for the copies made per generic instantiation or the ones the compiler writes, which give
+    // `Unit` fns a result type of `Int`).
+    fn check_returns_something(&mut self, name: String, ret_opt: Option<String>, body: &Vec<Stmt>) {
+        var ret = "";
+        if let Some { value: rv } = ret_opt { ret = rv; }
+        if ret == "Unit" || ret == "" { return; }
+        self.cur_fn = name;
+        if body.length() == 0 {
+            self.cur_line = 0;
+            self.error("fn '" + name + "' says it returns " + ret + " but its body is empty");
+            return;
+        }
+        if stmts_exit_chk(body) { return; }
+        match body.get(body.length() - 1) {
+            While { cond, body, line } => { return; }
+            _ => {}
+        }
+        self.cur_line = 0;
+        self.error("fn '" + name + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
+    }
+
     fn check_fn(&mut self, f: FnDecl) {
         self.cur_fn = f.name;
         self.cur_line = 0;
@@ -6949,7 +7208,7 @@ impl TyChecker {
         var i = 0;
         while i < f.params.length() {
             let p = f.params.get(i);
-            // A ranged-Int param (`Int<0..=100>`, see `IDEAS.md`'s own "Numeric range bounds"
+            // A ranged-Int param (`Int<0..=100>`, the now-removed `IDEAS.md`'s "Numeric range bounds"
             // entry) is registered as plain `"Int"` for the fn/method's OWN body -- same
             // "behaves as an ordinary Int everywhere else once the check passes" promise `find_
             // field_type` already keeps for struct fields (real bug found running a real
@@ -6976,6 +7235,17 @@ impl TyChecker {
     // alike -- only `Codegen.hotc`'s own `dot_to_slash_cg` normalizes them, at bytecode-emission
     // time, not here), so this converts dot-to-slash itself before building the key, to compare
     // correctly against `real_method_key`'s own always-slash-form (`Class.getName()` normalized).
+    // `let x: Int = "hi";` -- the declared type of a `let` against the type of its value, for the plainest mismatches only: a String, a Bool and a number are three kinds
+    // that never convert to each other (a number to a different number type is left to the usual rules, since widening is allowed).
+    fn check_let_declared_kind(&mut self, name: String, dt_str: String, has_dt: Bool, gn: String) {
+        if !has_dt { return; }
+        let dk = plain_kind_chk(dt_str);
+        let vk = plain_kind_chk(gn);
+        if dk != "" && vk != "" && dk != vk {
+            self.error("cannot assign " + gn + " to '" + name + "' of declared type " + dt_str);
+        }
+    }
+
     fn declared_type_to_key(&mut self, type_name0: String) -> String {
         // A nullable type reflects/verifies identically to its non-null form -- the real JVM has
         // no separate "nullable" signature shape at all, so stripping this here (rather than
@@ -7094,6 +7364,22 @@ impl TyChecker {
             ki = ki + 1;
         }
         return t;
+    }
+
+    // A parameter or result type of a fn or method, as written, that nothing declares (`fn make() -> Nope`) used to compile and then fail at run time with a
+    // `NoClassDefFoundError`. Only plain names are looked at (an array's element too); the fn's own type parameters are known.
+    fn check_signature_types(&mut self, name: String, params: &Vec<Param>, ret_opt: Option<String>, tp1: String, tp2: String, known: &Vec<String>) {
+        var undeclared = "";
+        if let Some { value: rv } = ret_opt { undeclared = self.undeclared_extern_type(rv, known); }
+        var i = 0;
+        while i < params.length() && (undeclared == "" || undeclared == tp1 || undeclared == tp2) {
+            undeclared = self.undeclared_extern_type(params.get(i).type_name, known);
+            i = i + 1;
+        }
+        if undeclared == "" || undeclared == tp1 || undeclared == tp2 { return; }
+        self.cur_fn = name;
+        self.cur_line = 0;
+        self.error("fn '" + name + "' uses the type '" + undeclared + "', which is not declared anywhere");
     }
 
     fn verify_extern_signature(&mut self, alias_name: String, binary_name: String, method_name: String, param_type_names: Vec<String>, ret_type_name: String, is_static: Bool, is_ctor: Bool, classpath: &Vec<String>, known_types: &Vec<String>) {
@@ -7453,7 +7739,7 @@ pub fn real_method_key(c: JClassRefX) -> String {
     if name == "double" { return "D"; }
     if name == "boolean" { return "Z"; }
     // **Real, disclosed bug found building `hotreload/HcHotReloadAgent.hotc`**: `Byte`/`Char`
-    // shipped as real primitives 2026-09-16 (see `IDEAS.md`'s own entry), but this fn -- the one
+    // shipped as real primitives 2026-09-16 (the now-removed `IDEAS.md`'s entry), but this fn -- the one
     // place real-classpath reflection turns a JVM `Class` back into this compiler's own descriptor
     // key -- never learned their real primitive Class names (`byte`/`char`, exactly what
     // `Class.getName()` reports for them, same as `int`/`long`/... above). Every declared
@@ -7540,3 +7826,48 @@ pub fn resolve_real_methods(binary_name: String, member_name: String, is_ctor: B
     return out;
 }
 
+// "string", "bool" or "number" for a plain type name, "" for anything else (a struct, an array, a generic, a nullable ...)
+pub fn plain_kind_chk(t: String) -> String {
+    if t == "String" { return "string"; }
+    if t == "Bool" { return "bool"; }
+    if t == "Int" || t == "Long" || t == "Float" || t == "Double" || t == "Short" || t == "Byte" { return "number"; }
+    return "";
+}
+
+// true if some statement in `ss`, at any depth, is a `return` or a `throw`
+pub fn stmts_exit_chk(ss: &Vec<Stmt>) -> Bool {
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Return { value, line } => { return true; }
+            Throw { value, line } => { return true; }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                if stmts_exit_chk(&then_body) { return true; }
+                match else_body {
+                    Some { value: eb } => { if stmts_exit_chk(&eb) { return true; } }
+                    None => {}
+                }
+            }
+            While { cond, body, line } => { if stmts_exit_chk(&body) { return true; } }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => { if stmts_exit_chk(&body) { return true; } }
+            Match { subject, arms, line } => {
+                var k = 0;
+                while k < arms.length() {
+                    if stmts_exit_chk(&arms.get(k).body) { return true; }
+                    k = k + 1;
+                }
+            }
+            Try { try_block, catches, finally_block, line } => {
+                if stmts_exit_chk(&try_block) || stmts_exit_chk(&finally_block) { return true; }
+                var k = 0;
+                while k < catches.length() {
+                    if stmts_exit_chk(&catches.get(k).catch_block) { return true; }
+                    k = k + 1;
+                }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    return false;
+}

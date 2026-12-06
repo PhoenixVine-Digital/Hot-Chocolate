@@ -156,6 +156,43 @@ val packageExe = tasks.register("packageExe") {
         File(folder, "lib").listFiles { f -> f.name.endsWith(".jar") }!!.forEach { it.copyTo(File(input, it.name)) }
         File(folder, "assets").copyRecursively(File(input, "assets"))
         File(folder, "version.txt").copyTo(File(input, "version.txt"))
+        // `extra["bundleHotChocolate"] = true` (the Marshmallow editor): the installed program carries HotChocolate too, in `hc` (the layout of the HotChocolate installer: `lib` with the
+        // compiler's jars, `repo` with the `hc` Gradle plugin, `gradle/package.gradle.kts`, `version.txt`), so the projects it makes build with nothing else installed
+        if (project.extra.properties["bundleHotChocolate"] == true) {
+            val hcDir = (project.extra.properties["hotChocolateDir"] as String?)?.let { File(it) } ?: layout.projectDirectory.dir("../HotChocolate").asFile
+            val hcLib = File(hcDir, "build/install/hotchocolate/lib")
+            val hcRepo = File(hcDir, "build/installer-repo")
+            val pluginDirs = File(hcRepo, "hc/hc-gradle-plugin").listFiles { f -> f.isDirectory }
+            if (!File(hcLib, "hotchocolate.jar").exists()) throw GradleException("bundling HotChocolate: ${hcLib} has no hotchocolate.jar (run ./gradlew installDist in $hcDir)")
+            if (pluginDirs == null || pluginDirs.isEmpty()) throw GradleException("bundling HotChocolate: the Gradle plugin repository $hcRepo is missing (run ./gradlew packageMsi once in $hcDir, which publishes it)")
+            val hcOut = File(input, "hc")
+            File(hcOut, "lib").mkdirs()
+            hcLib.listFiles { f -> f.name.endsWith(".jar") }!!.forEach { it.copyTo(File(hcOut, "lib/${it.name}")) }
+            hcRepo.copyRecursively(File(hcOut, "repo"), true)
+            File(hcOut, "gradle").mkdirs()
+            File(hcDir, "gradle/package.gradle.kts").copyTo(File(hcOut, "gradle/package.gradle.kts"))
+            File(hcOut, "version.txt").writeText("version=bundled\nplugin=${pluginDirs.map { it.name }.sorted().last()}\n")
+            // the `hotc` command (the installer puts this folder on the user's PATH): it runs the bundled compiler with the program's own Java, whatever else is installed
+            File(hcOut, "hotc.cmd").writeText(
+                listOf(
+                    "@echo off",
+                    "rem HotChocolate on the command line: hotc run <file or folder>. It uses the Java that came with $gameTitle.",
+                    "setlocal",
+                    "if \"%~1\"==\"\" goto usage",
+                    "set \"HC_HOME=%~dp0\"",
+                    "set \"HC_JAVA=%HC_HOME%..\\..\\runtime\\bin\\java.exe\"",
+                    "if not exist \"%HC_JAVA%\" set \"HC_JAVA=java\"",
+                    "\"%HC_JAVA%\" -cp \"%HC_HOME%lib\\*\" SelfhostCLI %*",
+                    "exit /b %ERRORLEVEL%",
+                    ":usage",
+                    "echo hotc run ^<file or folder^>    compile and run it",
+                    "echo hotc ^<file or folder^>        compile it (writes the .class files here)",
+                    "echo.",
+                    "echo   hotc run hello.hotc",
+                    "exit /b 0", ""
+                ).joinToString("\r\n")
+            )
+        }
         val dest = exeRoot.get().asFile
         if (dest.exists()) dest.deleteRecursively()
         dest.mkdirs()
@@ -212,9 +249,37 @@ val packageMsi = tasks.register("packageMsi") {
             jpackage.absolutePath, "--type", "msi", "--app-image", image.absolutePath, "--name", gameTitle, "--app-version", msiVersion,
             "--dest", dest.absolutePath, "--win-per-user-install", "--win-menu", "--win-menu-group", gameTitle, "--win-shortcut", "--win-upgrade-uuid", uuid
         )
-        val proc = ProcessBuilder(args).redirectErrorStream(true).start()
-        val text = proc.inputStream.bufferedReader().readText()
-        if (proc.waitFor() != 0) throw GradleException("jpackage could not make the installer (it needs the WiX Toolset 3: winget install WiXToolset.WiXToolset): $text")
+        fun makeMsi(more: List<String>) {
+            val proc = ProcessBuilder(args + more).redirectErrorStream(true).start()
+            val text = proc.inputStream.bufferedReader().readText()
+            if (proc.waitFor() != 0) throw GradleException("jpackage could not make the installer (it needs the WiX Toolset 3: winget install WiXToolset.WiXToolset): $text")
+        }
+        if (File(image, "app/hc/hotc.cmd").exists()) {
+            // the program carries HotChocolate: the installer adds its `app\hc` folder (with the `hotc` command) to the user's PATH. jpackage has no such option: make its installer
+            // definition once, add a component that appends the folder to PATH, and make the installer again with that definition
+            val temp1 = File(temporaryDir, "temp1")
+            val temp2 = File(temporaryDir, "temp2")
+            if (temp1.exists()) temp1.deleteRecursively()
+            if (temp2.exists()) temp2.deleteRecursively()
+            makeMsi(listOf("--temp", temp1.absolutePath))
+            File(dest, "$gameTitle-$msiVersion.msi").delete()
+            val wxs = File(temp1, "config/main.wxs").readText()
+            val component = """    <DirectoryRef Id="TARGETDIR">
+      <Component Id="HotcCommandLine" Guid="b4e2d7a1-6c35-4f08-9a1e-5d3c8b7f2e64">
+        <RegistryValue Root="HKCU" Key="Software\PhoenixVineDigital\${gameTitle}" Name="hotc" Type="integer" Value="1" KeyPath="yes"/>
+        <Environment Id="HotcPathEntry" Name="PATH" Value="[INSTALLDIR]app\hc" Action="set" Part="last" Permanent="no" System="no"/>
+      </Component>
+    </DirectoryRef>
+
+"""
+            val feature = "    <Feature Id=\"DefaultFeature\""
+            val files = "      <ComponentGroupRef Id=\"Files\"/>"
+            if (!wxs.contains(feature) || !wxs.contains(files)) throw GradleException("this jpackage makes an installer definition the PATH entry does not fit: check package.gradle.kts")
+            val resources = File(temporaryDir, "res")
+            resources.mkdirs()
+            File(resources, "main.wxs").writeText(wxs.replace(feature, component + feature).replace(files, files + "\n      <ComponentRef Id=\"HotcCommandLine\"/>"))
+            makeMsi(listOf("--resource-dir", resources.absolutePath, "--temp", temp2.absolutePath))
+        } else makeMsi(listOf())
         counter.writeText("$build")
         logger.lifecycle("installer: ${File(dest, "$gameTitle-$msiVersion.msi")}")
     }

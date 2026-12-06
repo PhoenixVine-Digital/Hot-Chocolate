@@ -29,12 +29,12 @@ extern class JExceptionAssets = "java.lang.Exception" {
 }
 
 // A text file as a worker read it.
-@sendable struct AssetText {
+@sendable pub struct AssetText {
     text: String,
     ok: Bool,
 }
 
-@sendable struct AssetJob {
+@sendable pub struct AssetJob {
     kind: Int,
     path: String,
     rate: Int,

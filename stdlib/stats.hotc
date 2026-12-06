@@ -1,0 +1,297 @@
+// Statistics -- `use stats;`. See stdlib/README.md. Depends on `vec`.
+//
+//     var times = vec_of(12.5f);
+//     times.push(9.0f);
+//     times.push(14.0f);
+//     print(stats_mean(&times));                  // 11.833...
+//     print(stats_median(&times));                // 12.5
+//     print(stats_stddev(&times));                // spread around the mean
+//     print(stats_percentile(&times, 90.0f));     // 90% of the numbers are at or below this (between neighbours it is worked out in proportion)
+//
+//     var run = Running::new();                   // numbers that arrive one at a time and are not kept
+//     run.add(3.0f);
+//     run.add(5.0f);
+//     print(run.mean());                          // 4.0
+//
+// All of these work on a `Vec<Float>`. A list with nothing in it gives 0.0 (and a `Running` with nothing added too), so there is no need to check first.
+// `stats_variance` and `stats_stddev` treat the numbers as the whole group; the `_sample` forms divide by one less, for when they are a sample of a bigger group.
+
+extern class __StatsMath = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+}
+
+pub fn stats_sum(v: &Vec<Float>) -> Float {
+    var total = 0.0f;
+    var i = 0;
+    while i < v.length() {
+        total = total + v.get(i);
+        i = i + 1;
+    }
+    return total;
+}
+
+pub fn stats_mean(v: &Vec<Float>) -> Float {
+    if v.length() == 0 { return 0.0f; }
+    return stats_sum(v) / (v.length() as Float);
+}
+
+pub fn stats_min(v: &Vec<Float>) -> Float {
+    if v.length() == 0 { return 0.0f; }
+    var best = v.get(0);
+    var i = 1;
+    while i < v.length() {
+        if v.get(i) < best { best = v.get(i); }
+        i = i + 1;
+    }
+    return best;
+}
+
+pub fn stats_max(v: &Vec<Float>) -> Float {
+    if v.length() == 0 { return 0.0f; }
+    var best = v.get(0);
+    var i = 1;
+    while i < v.length() {
+        if v.get(i) > best { best = v.get(i); }
+        i = i + 1;
+    }
+    return best;
+}
+
+// Sum of squared distances from the mean.
+fn stats_spread(v: &Vec<Float>) -> Float {
+    let m = stats_mean(v);
+    var total = 0.0f;
+    var i = 0;
+    while i < v.length() {
+        let d = v.get(i) - m;
+        total = total + d * d;
+        i = i + 1;
+    }
+    return total;
+}
+
+pub fn stats_variance(v: &Vec<Float>) -> Float {
+    if v.length() == 0 { return 0.0f; }
+    return stats_spread(v) / (v.length() as Float);
+}
+
+pub fn stats_variance_sample(v: &Vec<Float>) -> Float {
+    if v.length() < 2 { return 0.0f; }
+    return stats_spread(v) / ((v.length() - 1) as Float);
+}
+
+pub fn stats_stddev(v: &Vec<Float>) -> Float {
+    return __StatsMath::sqrt(stats_variance(v) as Double) as Float;
+}
+
+pub fn stats_stddev_sample(v: &Vec<Float>) -> Float {
+    return __StatsMath::sqrt(stats_variance_sample(v) as Double) as Float;
+}
+
+// A new list with the same numbers, smallest first (the one you give is not changed).
+pub fn stats_sorted(v: &Vec<Float>) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    var i = 0;
+    while i < v.length() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    // heap sort in place on `out`
+    let n = out.length();
+    var start = n / 2 - 1;
+    while start >= 0 {
+        stats_sift(&mut out, start, n);
+        start = start - 1;
+    }
+    var end = n - 1;
+    while end > 0 {
+        let top = out.get(0);
+        out.set(0, out.get(end));
+        out.set(end, top);
+        stats_sift(&mut out, 0, end);
+        end = end - 1;
+    }
+    return out;
+}
+
+fn stats_sift(v: &mut Vec<Float>, from: Int, size: Int) {
+    var root = from;
+    while true {
+        var child = root * 2 + 1;
+        if child >= size { return; }
+        if child + 1 < size && v.get(child + 1) > v.get(child) { child = child + 1; }
+        if v.get(child) <= v.get(root) { return; }
+        let t = v.get(root);
+        v.set(root, v.get(child));
+        v.set(child, t);
+        root = child;
+    }
+}
+
+// The number a fraction `p` percent of the way up the sorted list (0 is the smallest, 100 the biggest, 50 the median); between two neighbours it is worked out in proportion.
+pub fn stats_percentile(v: &Vec<Float>, p: Float) -> Float {
+    if v.length() == 0 { return 0.0f; }
+    let s = stats_sorted(v);
+    var q = p;
+    if q < 0.0f { q = 0.0f; }
+    if q > 100.0f { q = 100.0f; }
+    let pos = q / 100.0f * ((s.length() - 1) as Float);
+    let lo = pos as Int;
+    var hi = lo + 1;
+    if hi >= s.length() { hi = s.length() - 1; }
+    let frac = pos - (lo as Float);
+    return s.get(lo) + (s.get(hi) - s.get(lo)) * frac;
+}
+
+pub fn stats_median(v: &Vec<Float>) -> Float {
+    return stats_percentile(v, 50.0f);
+}
+
+// How alike two lists move together, from -1 (opposite) through 0 (not related) to 1 (in step). Uses as many pairs as the shorter list has; 0.0 when one list never varies.
+pub fn stats_correlation(a: &Vec<Float>, b: &Vec<Float>) -> Float {
+    var n = a.length();
+    if b.length() < n { n = b.length(); }
+    if n < 2 { return 0.0f; }
+    var ma = 0.0f;
+    var mb = 0.0f;
+    var i = 0;
+    while i < n {
+        ma = ma + a.get(i);
+        mb = mb + b.get(i);
+        i = i + 1;
+    }
+    ma = ma / (n as Float);
+    mb = mb / (n as Float);
+    var cov = 0.0f;
+    var va = 0.0f;
+    var vb = 0.0f;
+    i = 0;
+    while i < n {
+        let da = a.get(i) - ma;
+        let db = b.get(i) - mb;
+        cov = cov + da * db;
+        va = va + da * da;
+        vb = vb + db * db;
+        i = i + 1;
+    }
+    let denom = __StatsMath::sqrt((va * vb) as Double) as Float;
+    if denom == 0.0f { return 0.0f; }
+    return cov / denom;
+}
+
+// The straight line that fits pairs of numbers best: `y = slope * x + intercept`.
+pub struct LineFit {
+    slope: Float,
+    intercept: Float,
+}
+
+impl LineFit {
+    // The y this line gives for an x.
+    fn at(&self, x: Float) -> Float {
+        return self.slope * x + self.intercept;
+    }
+}
+
+pub fn stats_line_fit(xs: &Vec<Float>, ys: &Vec<Float>) -> LineFit {
+    var n = xs.length();
+    if ys.length() < n { n = ys.length(); }
+    if n == 0 { return LineFit { slope: 0.0f, intercept: 0.0f }; }
+    var mx = 0.0f;
+    var my = 0.0f;
+    var i = 0;
+    while i < n {
+        mx = mx + xs.get(i);
+        my = my + ys.get(i);
+        i = i + 1;
+    }
+    mx = mx / (n as Float);
+    my = my / (n as Float);
+    var num = 0.0f;
+    var den = 0.0f;
+    i = 0;
+    while i < n {
+        num = num + (xs.get(i) - mx) * (ys.get(i) - my);
+        den = den + (xs.get(i) - mx) * (xs.get(i) - mx);
+        i = i + 1;
+    }
+    if den == 0.0f { return LineFit { slope: 0.0f, intercept: my }; }
+    let slope = num / den;
+    return LineFit { slope: slope, intercept: my - slope * mx };
+}
+
+// Counts how many numbers fall in each of `buckets` equal slices from `lo` up to `hi`. Numbers outside are not counted; `hi` itself goes in the last slice.
+pub fn stats_histogram(v: &Vec<Float>, lo: Float, hi: Float, buckets: Int) -> Vec<Int> {
+    var counts = Vec<Int> { data: [], len: 0 };
+    var b = 0;
+    while b < buckets {
+        counts.push(0);
+        b = b + 1;
+    }
+    if buckets <= 0 || hi <= lo { return counts; }
+    let width = (hi - lo) / (buckets as Float);
+    var i = 0;
+    while i < v.length() {
+        let x = v.get(i);
+        if x >= lo && x <= hi {
+            var slot = ((x - lo) / width) as Int;
+            if slot >= buckets { slot = buckets - 1; }
+            counts.set(slot, counts.get(slot) + 1);
+        }
+        i = i + 1;
+    }
+    return counts;
+}
+
+// Numbers that arrive one at a time (frame times, scores) without keeping them: the count, mean, spread, smallest and biggest so far.
+pub struct Running {
+    n: Int,
+    avg: Float,
+    sq: Float,
+    low: Float,
+    high: Float,
+}
+
+impl Running {
+    static fn new() -> Running {
+        return Running { n: 0, avg: 0.0f, sq: 0.0f, low: 0.0f, high: 0.0f };
+    }
+
+    fn add(&mut self, x: Float) {
+        self.n = self.n + 1;
+        if self.n == 1 {
+            self.low = x;
+            self.high = x;
+        } else {
+            if x < self.low { self.low = x; }
+            if x > self.high { self.high = x; }
+        }
+        let d = x - self.avg;
+        self.avg = self.avg + d / (self.n as Float);
+        self.sq = self.sq + d * (x - self.avg);
+    }
+
+    fn count(&self) -> Int {
+        return self.n;
+    }
+
+    fn mean(&self) -> Float {
+        return self.avg;
+    }
+
+    fn min(&self) -> Float {
+        return self.low;
+    }
+
+    fn max(&self) -> Float {
+        return self.high;
+    }
+
+    fn variance(&self) -> Float {
+        if self.n == 0 { return 0.0f; }
+        return self.sq / (self.n as Float);
+    }
+
+    fn stddev(&self) -> Float {
+        return __StatsMath::sqrt(self.variance() as Double) as Float;
+    }
+}

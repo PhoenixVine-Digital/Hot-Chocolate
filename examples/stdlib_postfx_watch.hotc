@@ -1,0 +1,86 @@
+// `PostFx::watch` (the composite pass read from files that rebuild when saved) checked with `use testing;`. Opens a hidden OpenGL window, so it needs a graphics
+// driver and the LWJGL libraries on the class path. A good run prints one line: "postfx watch: N passed, 0 failed".
+use graphics;
+use postfx;
+use window;
+use fs;
+use time;
+use testing;
+
+fn write(path: String, text: String) {
+    match fs_write_file(path, text) {
+        Ok { value: done } => { }
+        Err { error: why } => { print("could not write " + path + ": " + why); }
+    }
+}
+
+fn read(path: String) -> String {
+    match fs_read_file(path) {
+        Ok { value: text } => { return text; }
+        Err { error: why } => { return ""; }
+    }
+}
+
+fn frame(target: &RenderTarget, fx: &mut PostFx) {
+    target.begin(0.2f, 0.4f, 0.6f);
+    target.end(64, 64);
+    fx.draw(target);
+}
+
+fn main() {
+    var t = Tests::new("postfx watch");
+    GLFW::glfwInit();
+    GLFW::glfwWindowHint(131076, 0);
+    GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MAJOR, 3);
+    GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MINOR, 3);
+    GLFW::glfwWindowHint(GLFW::GLFW_OPENGL_PROFILE, GLFW::GLFW_OPENGL_CORE_PROFILE);
+    let handle = GLFW::glfwCreateWindow(64, 64, "hidden" as JCharSequenceWin, 0 as Long, 0 as Long);
+    GLFW::glfwMakeContextCurrent(handle);
+    GL::createCapabilities();
+
+    let dir = "postfx_watch_test";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    let target = RenderTarget::new(64, 64);
+    var fx = PostFx::new();
+    let built_in = fx.shader.program;
+    t.check("the built-in composite shader works", built_in != 0);
+    frame(&target, &mut fx);
+
+    t.section("watching");
+    fx.watch(dir);
+    t.check("the built-in shader was written out as files", fs_exists(dir + "/postfx.vert") && fs_exists(dir + "/postfx.frag"));
+    t.check("and they build", fx.watching && fx.watched.ok && fx.shader.program == fx.watched.program() && fx.shader.program != 0);
+    frame(&target, &mut fx);
+    t.check("a frame draws with it", fx.watched.error == "");
+    fx.watched.set_every(1);
+
+    t.section("saving a change");
+    let before = fx.shader.program;
+    time_sleep_ms(60L);
+    write(dir + "/postfx.frag", read(dir + "/postfx.frag") + "\n// tuned\n");
+    frame(&target, &mut fx);
+    frame(&target, &mut fx);
+    t.check("the next frames use a new program", fx.watched.reloads == 1 && fx.shader.program != before && fx.shader.program == fx.watched.program());
+    t.check("which is the one that draws (its textures are wired: it links)", GL20::glGetProgrami(fx.shader.program, GL20::GL_LINK_STATUS) == 1);
+
+    t.section("a mistake");
+    let good = fx.shader.program;
+    time_sleep_ms(60L);
+    write(dir + "/postfx.frag", "this is not glsl");
+    frame(&target, &mut fx);
+    frame(&target, &mut fx);
+    t.check("it says what is wrong", fx.watched.error != "");
+    t.check("and the last good shader keeps drawing", fx.shader.program == good);
+
+    t.section("files already there are kept");
+    write(dir + "/postfx.frag", "kept");
+    var again = PostFx::new();
+    again.watch(dir);
+    t.check("watch does not overwrite them", read(dir + "/postfx.frag") == "kept");
+    t.check("a broken pair leaves the built-in shader in use", !again.watching && again.shader.program != 0);
+
+    fs_delete_all(dir);
+    GLFW::glfwDestroyWindow(handle);
+    t.finish_and_exit();
+}

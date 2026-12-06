@@ -1,0 +1,13 @@
+// Two modules may each declare a type with the same name. `lib` and `ui` both have a `Config`; this file (no module) has none of its own, so it says
+// which it means with `import`. Inside lib's files `Config` is lib's, and inside ui's files it is ui's.
+import lib.Config as LibConfig;
+import ui.Config as UiConfig;
+
+fn main() {
+    let a = LibConfig { retries: 3 };
+    let b = UiConfig { title: "hello" };
+    print(lib_describe(&a));
+    print(ui_describe(&b));
+    print(a.retries);
+    print(b.title);
+}

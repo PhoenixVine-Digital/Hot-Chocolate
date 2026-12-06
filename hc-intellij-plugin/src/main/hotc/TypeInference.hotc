@@ -250,7 +250,9 @@ fn ti_collect_top_sigs(file: &TiFile) -> Vec<TiTopSig> {
             di = di + 1;
             if !ti_is(&decl, Et::FN_DECL) { continue; }
             if ti_has_preceding_directive(&decl, "item") { continue; }
-            let r = ti_fn_sig_of(&decl, &no_extra);
+            var r = ti_fn_sig_of(&decl, &no_extra);
+            // an `@rpc` fn with a result is called for a request number, not the result itself
+            if r.found && r.sig.ret_type != "Unit" && ti_has_preceding_directive(&decl, "rpc") { r.sig.ret_type = "Int"; }
             if r.found { all.push(TiTopSig { name: r.name, sig: r.sig }); }
         }
         fi = fi + 1;

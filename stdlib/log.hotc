@@ -1,0 +1,127 @@
+// Logging -- `use log;`. See stdlib/README.md. Depends on `time`, `fs`, `vec`, `option`, `result` and `strings`.
+//
+//     var log = Logger::new("game");
+//     log.set_level(LOG_INFO());                  // hide debug lines (LOG_DEBUG shows everything, LOG_ERROR only errors)
+//     log.to_file("game.log");                    // also append every line to a file (the console always gets it too unless `quiet()`)
+//     log.info("loaded level 3");                 // 2026-12-03 14:02:11 INFO  [game] loaded level 3
+//     log.warn("low on memory");
+//     log.error("could not open save");
+//     log.debug("not shown at INFO");
+//
+// `last_line()` and `count(level)` let a test see what was logged without reading the console. A line is one string, so put numbers in with `{x}`.
+
+pub fn LOG_DEBUG() -> Int {
+    return 0;
+}
+
+pub fn LOG_INFO() -> Int {
+    return 1;
+}
+
+pub fn LOG_WARN() -> Int {
+    return 2;
+}
+
+pub fn LOG_ERROR() -> Int {
+    return 3;
+}
+
+pub fn log_level_name(level: Int) -> String {
+    if level <= 0 { return "DEBUG"; }
+    if level == 1 { return "INFO "; }
+    if level == 2 { return "WARN "; }
+    return "ERROR";
+}
+
+pub struct Logger {
+    name: String,
+    level: Int,
+    stamp: Bool,
+    loud: Bool,
+    file: String,
+    last: String,
+    counts: Vec<Int>,
+    file_problem: String,
+}
+
+impl Logger {
+    static fn new(name: String) -> Logger {
+        var counts = Vec<Int> { data: [], len: 0 };
+        counts.push(0);
+        counts.push(0);
+        counts.push(0);
+        counts.push(0);
+        return Logger { name: name, level: 0, stamp: true, loud: true, file: "", last: "", counts: counts, file_problem: "" };
+    }
+
+    // Lines below this level are dropped (LOG_DEBUG 0, LOG_INFO 1, LOG_WARN 2, LOG_ERROR 3).
+    fn set_level(&mut self, level: Int) {
+        self.level = level;
+    }
+
+    // Also appends every line to this file.
+    fn to_file(&mut self, path: String) {
+        self.file = path;
+    }
+
+    // Turns the date and time at the start of each line off (or back on).
+    fn set_timestamps(&mut self, on: Bool) {
+        self.stamp = on;
+    }
+
+    // Stops writing to the console (the file, if any, still gets lines).
+    fn quiet(&mut self) {
+        self.loud = false;
+    }
+
+    // Why the last write to the file failed ("" when it did not).
+    fn file_problem(&self) -> String {
+        return self.file_problem;
+    }
+
+    fn write(&mut self, level: Int, message: String) {
+        if level < self.level { return; }
+        var line = "";
+        if self.stamp { line = time_format_utc(time_now_ms(), "yyyy-MM-dd HH:mm:ss") + " "; }
+        line = line + log_level_name(level) + " [" + self.name + "] " + message;
+        var idx = level;
+        if idx < 0 { idx = 0; }
+        if idx > 3 { idx = 3; }
+        self.counts.set(idx, self.counts.get(idx) + 1);
+        self.last = line;
+        if self.loud { print(line); }
+        if self.file != "" {
+            match fs_append_file(self.file, line + "\n") {
+                Ok { value: done } => { self.file_problem = ""; }
+                Err { error: why } => { self.file_problem = why; }
+            }
+        }
+    }
+
+    fn debug(&mut self, message: String) {
+        self.write(0, message);
+    }
+
+    fn info(&mut self, message: String) {
+        self.write(1, message);
+    }
+
+    fn warn(&mut self, message: String) {
+        self.write(2, message);
+    }
+
+    fn error(&mut self, message: String) {
+        self.write(3, message);
+    }
+
+    // The last line that was written (after the level filter).
+    fn last_line(&self) -> String {
+        return self.last;
+    }
+
+    // How many lines of this level were written.
+    fn count(&self, level: Int) -> Int {
+        if level < 0 || level > 3 { return 0; }
+        return self.counts.get(level);
+    }
+}

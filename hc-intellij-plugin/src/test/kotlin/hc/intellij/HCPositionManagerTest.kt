@@ -27,4 +27,13 @@ class HCPositionManagerTest : BasePlatformTestCase() {
 
         assertTrue(found.isEmpty())
     }
+
+    fun `test same named files are told apart by the launched file`() {
+        val a = "/p/examples/alpha/main.hotc"
+        val b = "/p/examples/beta/main.hotc"
+        assertEquals(b, HCDebugTarget.pick(listOf(a, b), "/p/examples/beta/main.hotc"))
+        assertEquals(a, HCDebugTarget.pick(listOf(a, b), "/p/examples/alpha/helper.hotc"))
+        assertEquals(a, HCDebugTarget.pick(listOf(a, b), null))
+        assertNull(HCDebugTarget.pick(emptyList(), "/x/y.hotc"))
+    }
 }

@@ -1,0 +1,69 @@
+// Language conveniences added 2026-12: String ordering with `<` `<=` `>` `>=`, the regex-flavoured and trimming String methods, `Type<Args>::method()` static calls,
+// escaped quotes in strings, and Long literals. A good run prints one line: "compiler fixes: N passed, 0 failed".
+// (A whole number past 2147483647 with no `L`, like `3000000000`, is a compile error that says to write `3000000000L`.)
+use queues;
+use testing;
+use vec;
+
+fn main() {
+    var t = Tests::new("compiler fixes");
+
+    t.section("String ordering");
+    t.check("less", "apple" < "pear" && !("pear" < "apple"));
+    t.check("greater", "pear" > "apple" && !("apple" > "pear"));
+    t.check("equal counts for <= and >=", "pear" <= "pear" && "pear" >= "pear");
+    t.check("prefix sorts first", "app" < "apple" && "apple" > "app");
+    t.check("capitals before small letters", "Zebra" < "apple");
+    let words = vec_of("pear");
+    words.push("fig");
+    words.push("apple");
+    var swapped = true;
+    while swapped {
+        swapped = false;
+        var i = 0;
+        while i + 1 < words.length() {
+            if words.get(i) > words.get(i + 1) {
+                let tmp = words.get(i);
+                words.set(i, words.get(i + 1));
+                words.set(i + 1, tmp);
+                swapped = true;
+            }
+            i = i + 1;
+        }
+    }
+    t.check("a sort written with >", words.get(0) == "apple" && words.get(1) == "fig" && words.get(2) == "pear");
+
+    t.section("String methods");
+    t.check("matches", "a1".matches("[a-z][0-9]") && !"a1b".matches("[a-z][0-9]"));
+    t.eq_str("replaceAll", "a1b22".replaceAll("[0-9]+", "#"), "a#b#");
+    t.eq_str("replaceFirst", "a1b22".replaceFirst("[0-9]+", "#"), "a#b22");
+    t.eq_str("strip", "  hi  ".strip(), "hi");
+    t.eq_str("stripLeading", "  hi  ".stripLeading(), "hi  ");
+    t.eq_str("stripTrailing", "  hi  ".stripTrailing(), "  hi");
+    t.check("isBlank", "   ".isBlank() && !" x ".isBlank());
+    t.eq_str("concat", "ab".concat("cd"), "abcd");
+    t.eq_int("hashCode", "a".hashCode(), 97);
+
+    t.section("Generic static calls");
+    var d = Deque<Int>::new();
+    d.push_back(4);
+    d.push_back(5);
+    t.eq_int("Deque<Int>::new()", d.pop_front(), 4);
+    var h = Heap<String>::new();
+    h.push("late", 9.0f);
+    h.push("soon", 1.0f);
+    t.eq_str("Heap<String>::new()", h.pop(), "soon");
+    var v = Deque::<Int>::new();
+    v.push_back(1);
+    t.eq_int("Deque::<Int>::new() still works", v.length(), 1);
+    var i = 3;
+    var n = 10;
+    t.check("a plain comparison next to it still parses", i < n && n > i);
+
+    t.section("Literals and escapes");
+    t.eq_long("a Long past the Int range", 3000000000L, (3000000 as Long) * (1000 as Long));
+    t.eq_str("escaped quote", "say \"hi\"", "say " + "\"" + "hi" + "\"");
+    let x = 5;
+    t.eq_str("escaped quote beside an interpolation", "a \"{x}\" b", "a \"5\" b");
+    t.finish_and_exit();
+}

@@ -1,0 +1,23 @@
+// Statics of a per-instantiation impl: `Tex::<Loading>::open` and `Tex::<Ready>::open` are different functions with the same name; `Tex::<Loading>::blank()` does not exist.
+struct Loading { }
+struct Ready { }
+struct Tex<S> { path: String }
+impl Tex<Loading> {
+    static fn open(path: String) -> Tex<Loading> {
+        return Tex<Loading> { path: path };
+    }
+    fn poll(own self) -> Tex<Ready> { return Tex<Ready> { path: self.path }; }
+}
+impl Tex<Ready> {
+    static fn open(path: String) -> Tex<Ready> {
+        return Tex<Ready> { path: path + "!" };
+    }
+    static fn blank() -> Tex<Ready> { return Tex<Ready> { path: "blank" }; }
+}
+fn main() {
+    let a = Tex::<Loading>::open("a");
+    let b = Tex::<Ready>::open("b");
+    let c = Tex::<Ready>::blank();
+    print(a.path + b.path + c.path);
+    // let d = Tex::<Loading>::blank();
+}

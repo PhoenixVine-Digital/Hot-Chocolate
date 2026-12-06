@@ -1,0 +1,25 @@
+// `@deterministic` through an interface, all implementations clean: fine.
+interface Source {
+    fn next(&self) -> Long;
+}
+
+struct Fixed { v: Long }
+struct Counter { n: Long }
+
+impl Source for Fixed {
+    fn next(&self) -> Long { return self.v; }
+}
+
+impl Source for Counter {
+    fn next(&self) -> Long { return self.n + 1L; }
+}
+
+@deterministic
+fn step(s: &dyn Source) -> Long {
+    return s.next();
+}
+
+fn main() {
+    let f = Fixed { v: 41L };
+    print(step(&f as &dyn Source));
+}

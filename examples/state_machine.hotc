@@ -1,4 +1,4 @@
-// State machine syntax -- see IDEAS.md's own "State machine syntax" entry. `state Name { ... }`
+// State machine syntax -- the now-removed IDEAS.md's "State machine syntax" entry. `state Name { ... }`
 // synthesizes a states enum, an events enum, and a `Name_transition(current, event) -> Name`
 // fn -- all ordinary, already-proven AST shapes under the hood. Note there's no leading `on`
 // keyword on each transition line (unlike this feature's own original IDEAS.md sketch): `on`

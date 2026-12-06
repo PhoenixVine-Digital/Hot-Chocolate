@@ -327,21 +327,16 @@ O(n) linear-scan/"last write wins" semantics changes underneath it.
 
 ## Explicitly deferred (not silently dropped — tracked here)
 
-- A fully generic `HashMap<K: Hashable, V>` for arbitrary struct keys —
-  blocked on primitives being unable to implement interfaces today (a real
-  checker limitation, not fundamental), and not needed by any concrete use
-  case this project actually has yet.
-- `HashSet<T>` — likely a thin wrapper reusing the exact same bucket
-  machinery with no stored value (`HashSet<String>`/`IntHashSet`, mirroring
-  the two-variant split above), but not core to the actual near-term need
-  (an asset cache, entity-id lookups) that motivated this doc.
-- Iteration helpers (`keys()`/`values()`/`entries()` returning a `Vec<T>` of
-  each) — real, likely wanted eventually, but `get`/`put`/`remove`/
-  `contains_key` cover every concrete use case in mind today.
+Built since this list was first written (see the status notes at the top): struct keys
+(`HashMap2<K, V>` with `@derive(Eq, Hash)`), `HashSet`/`IntHashSet`, and the iteration helpers
+(`keys()`/`values()`/`entries()`). What is still open:
+
 - Bucket-resizing performance tuning beyond the straightforward "double at
   0.75 load factor" default — revisit only if a real profiled workload
   (same `@profile`/`--explain-schedule` discipline `ECS_IDEAS.md` already
   used to settle its own "is this actually slow" question) shows it matters.
+- A hash-keyed map over primitives through one generic `HashMap<K: Hashable, V>`
+  (primitives still cannot implement interfaces); `HashMap`/`IntHashMap`/`HashMap2` cover it.
 
 ## Open questions
 

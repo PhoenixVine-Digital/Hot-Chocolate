@@ -68,7 +68,7 @@ extern class GL11Txt = "org.lwjgl.opengl.GL11" {
 // ASCII 32 (space) through 126 (~) plus a solid block (in a row of its own, below the letters): 16 columns by 7 rows of equal cells.
 // The picture of the letters: the characters drawn into an image with the font. Needs no graphics context (only Java's own drawing), so it can be made on
 // another thread while the window is being opened; `TextRenderer::from_atlas` then makes the texture from it.
-@sendable struct TextAtlas {
+@sendable pub struct TextAtlas {
     image: JImageTxt,
     cell_w: Int,
     cell_h: Int,

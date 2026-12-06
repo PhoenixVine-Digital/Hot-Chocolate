@@ -72,4 +72,98 @@
       <option name="HOTCHOCOLATE" value="true"/>
     </context>
   </template>
+  <template name="impl" value="impl $NAME$ {&#10;    fn $M$(&amp;self) {&#10;        $END$&#10;    }&#10;}" description="impl block" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <variable name="M" expression="" defaultValue="&quot;method&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="enum" value="enum $NAME$ {&#10;    $END$&#10;}" description="Enum declaration" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="interface" value="interface $NAME$ {&#10;    fn $M$(&amp;self);$END$&#10;}" description="Interface declaration" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <variable name="M" expression="" defaultValue="&quot;method&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="event" value="event $NAME$($PARAMS$);" description="Event declaration" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <variable name="PARAMS" expression="" defaultValue="&quot;&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="handle" value="handle $NAME$($ARGS$) {&#10;    $END$&#10;}" description="Event handler" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <variable name="ARGS" expression="" defaultValue="&quot;&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="rpc" value="@rpc&#10;fn $NAME$($PARAMS$) {&#10;    $END$&#10;}" description="@rpc function (runs on the other side)" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true"/>
+    <variable name="PARAMS" expression="" defaultValue="&quot;&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="hotreload" value="@hot_reload&#10;struct $NAME$ {&#10;    $END$&#10;}" description="@hot_reload struct" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="derive" value="@derive(Eq, Hash)&#10;struct $NAME$ {&#10;    $END$&#10;}" description="Struct with @derive" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="use" value="use $TOPIC$;" description="use a stdlib topic" toReformat="true" toShortenFQNames="false">
+    <variable name="TOPIC" expression="" defaultValue="&quot;vec&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="iflet" value="if let $PAT$ = $VALUE$ {&#10;    $END$&#10;}" description="if let" toReformat="true" toShortenFQNames="false">
+    <variable name="PAT" expression="" defaultValue="&quot;Some { value: x }&quot;" alwaysStopAt="true"/>
+    <variable name="VALUE" expression="" defaultValue="&quot;opt&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="forr" value="for $I$ in 0..$N$ {&#10;    $END$&#10;}" description="for over a range" toReformat="true" toShortenFQNames="false">
+    <variable name="I" expression="" defaultValue="&quot;i&quot;" alwaysStopAt="true"/>
+    <variable name="N" expression="" defaultValue="&quot;n&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="static" value="static $NAME$: $TYPE$ = $VALUE$;" description="static" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;NAME&quot;" alwaysStopAt="true"/>
+    <variable name="TYPE" expression="" defaultValue="&quot;Int&quot;" alwaysStopAt="true"/>
+    <variable name="VALUE" expression="" defaultValue="&quot;0&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="trycatch" value="try {&#10;    $END$&#10;} catch (e: $EXC$) {&#10;    $HANDLER$&#10;}" description="try / catch" toReformat="true" toShortenFQNames="false">
+    <variable name="EXC" expression="" defaultValue="&quot;Exception&quot;" alwaysStopAt="true"/>
+    <variable name="HANDLER" expression="" defaultValue="&quot;print(e);&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
+  <template name="defer" value="defer $EXPR$;" description="defer a cleanup call to the end of the function" toReformat="true" toShortenFQNames="false">
+    <variable name="EXPR" expression="" defaultValue="&quot;cleanup()&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="HOTCHOCOLATE" value="true"/>
+    </context>
+  </template>
 </templateSet>

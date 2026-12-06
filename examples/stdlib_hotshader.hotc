@@ -1,0 +1,97 @@
+// `WatchedShader` (shader files that rebuild when saved) checked with `use testing;`. Opens a hidden OpenGL window for a moment, so it needs a graphics
+// driver and the LWJGL libraries on the class path. A good run prints one line: "hot shader: N passed, 0 failed".
+use graphics;
+use window;
+use fs;
+use time;
+use testing;
+
+fn write(path: String, text: String) {
+    match fs_write_file(path, text) {
+        Ok { value: done } => { }
+        Err { error: why } => { print("could not write " + path + ": " + why); }
+    }
+}
+
+fn vertex_text() -> String {
+    return "#version 330 core\nlayout(location = 0) in vec3 aPos;\nvoid main() \{ gl_Position = vec4(aPos, 1.0); }\n";
+}
+
+fn fragment_text(red: String) -> String {
+    return "#version 330 core\nout vec4 color;\nvoid main() \{ color = vec4(" + red + ", 0.0, 0.0, 1.0); }\n";
+}
+
+fn main() {
+    var t = Tests::new("hot shader");
+    // a context with no window shown: GLFW_VISIBLE (0x00020004) off
+    GLFW::glfwInit();
+    GLFW::glfwWindowHint(131076, 0);
+    GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MAJOR, 3);
+    GLFW::glfwWindowHint(GLFW::GLFW_CONTEXT_VERSION_MINOR, 3);
+    GLFW::glfwWindowHint(GLFW::GLFW_OPENGL_PROFILE, GLFW::GLFW_OPENGL_CORE_PROFILE);
+    let handle = GLFW::glfwCreateWindow(64, 64, "hidden" as JCharSequenceWin, 0 as Long, 0 as Long);
+    GLFW::glfwMakeContextCurrent(handle);
+    GL::createCapabilities();
+
+    let dir = "hot_shader_test";
+    fs_create_dirs(dir);
+    let vpath = dir + "/t.vert";
+    let fpath = dir + "/t.frag";
+    write(vpath, vertex_text());
+    write(fpath, fragment_text("1.0"));
+
+    t.section("loading");
+    var w = WatchedShader::load(vpath, fpath);
+    t.check("a good pair of files builds", w.ok && w.error == "" && w.program() != 0);
+    t.check("nothing reloaded yet", w.reloads == 0);
+    w.set_every(1);
+    t.check("an unchanged file is left alone", !w.poll() && !w.poll());
+    let first = w.program();
+
+    t.section("reloading");
+    time_sleep_ms(60L);
+    write(fpath, fragment_text("0.5"));
+    t.check("a change is waited on until it stops changing", !w.poll());
+    t.check("then built", w.poll());
+    t.check("giving a new working program", w.ok && w.error == "" && w.reloads == 1 && w.program() != 0);
+    t.check("which links", GL20::glGetProgrami(w.program(), GL20::GL_LINK_STATUS) == 1);
+    t.check("and is quiet again after", !w.poll() && !w.poll());
+
+    t.section("a mistake");
+    let good = w.program();
+    time_sleep_ms(60L);
+    write(fpath, fragment_text("oops"));
+    w.poll();
+    t.check("a build that fails is not a reload", !w.poll());
+    t.check("it says what is wrong", w.error != "");
+    t.check("and the last good program stays", w.program() == good && w.ok);
+    t.check("a broken file is not tried again and again", !w.poll() && !w.poll());
+    time_sleep_ms(60L);
+    write(fpath, fragment_text("0.25"));
+    w.poll();
+    t.check("fixing it reloads", w.poll() && w.error == "" && w.reloads == 2);
+
+    t.section("starting broken");
+    write(dir + "/b.vert", vertex_text());
+    write(dir + "/b.frag", fragment_text("nope"));
+    var late = WatchedShader::load(dir + "/b.vert", dir + "/b.frag");
+    late.set_every(1);
+    t.check("a bad first build has no program and says why", !late.ok && late.program() == 0 && late.error != "");
+    time_sleep_ms(60L);
+    write(dir + "/b.frag", fragment_text("0.7"));
+    late.poll();
+    t.check("the first good save brings it up", late.poll() && late.ok && late.program() != 0);
+    var missing = WatchedShader::load(dir + "/none.vert", dir + "/none.frag");
+    t.check("files that are not there are reported", !missing.ok && missing.error != "");
+
+    t.section("checked compile");
+    let bad = shader_try_compile(vertex_text(), fragment_text("nope"));
+    t.check("shader_try_compile says no without printing a broken program", !bad.ok && bad.shader.program == 0 && bad.log != "");
+    let fine = shader_try_compile(vertex_text(), fragment_text("0.1"));
+    t.check("and yes for a good one", fine.ok && fine.shader.program != 0 && fine.log == "");
+    shader_free(&fine.shader);
+
+    fs_delete_all(dir);
+    GLFW::glfwDestroyWindow(handle);
+    t.finish_and_exit();
+}

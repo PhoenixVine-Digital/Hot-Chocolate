@@ -37,7 +37,7 @@ pub static FILTER_LOW: Int = 0;
 pub static FILTER_HIGH: Int = 1;
 pub static FILTER_BAND: Int = 2;
 
-@sendable struct Patch {
+@sendable pub struct Patch {
     name: String,
     // oscillator 1 and 2: the wave shape, how loud (0 to 1), and for the second one how many octaves up (negative: down) and how many cents (hundredths of a
     // semitone) out of tune with the first

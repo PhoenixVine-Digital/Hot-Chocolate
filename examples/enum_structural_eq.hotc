@@ -2,7 +2,7 @@
 // to return `true` regardless of whether `value` actually matched (only the shared `tag` was ever
 // compared). Now compares the ACTUAL variant's own fields once tags match, recursively by each
 // field's own type's equality rule (Int/Bool compare directly, String via .equals(), a NESTED
-// enum recurses right back into this same fix). See IDEAS.md's own entry for the full story.
+// enum recurses right back into this same fix). the now-removed IDEAS.md's entry for the full story.
 
 enum Shape {
     Circle { radius: Int },

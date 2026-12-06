@@ -158,7 +158,7 @@ pub enum Expr {
     // matters for when it does).
     IsCheck { expr: Expr, target_type: String },
     // `|params| expr` / `|| expr` / `|params| { stmts }` -- a lambda literal. Deliberately narrow,
-    // matching the real compiler's own original scope exactly (see IDEAS.md's "Lambdas / closures"
+    // matching the real compiler's own original scope exactly (the now-removed IDEAS.md's "Lambdas / closures"
     // entry, which this reimplements in `selfhost/` for the first time): legal ONLY directly as a
     // call argument (top-level `Call`, extern-class `MethodCall`, or extern `StaticCall`) whose
     // corresponding declared param type is a single-abstract-method `extern interface` -- never
@@ -310,7 +310,7 @@ pub enum Stmt {
     // `catch_block`, AND on an exception that escapes past every `catch` clause -- a real
     // bytecode-level `finally`, not sugar).
     Try { try_block: Vec<Stmt>, catches: Vec<CatchClause>, finally_block: Vec<Stmt>, line: Int },
-    // `defer EXPR;` -- see `IDEAS.md`'s own "`defer`/`using` for resource cleanup" entry.
+    // `defer EXPR;` -- the now-removed `IDEAS.md`'s "`defer`/`using` for resource cleanup" entry.
     // Real, disclosed v1 scope, CHECKED not just documented (`Driver.hotc`'s own `check_defer_
     // placement`): legal ONLY as a direct top-level statement of a `fn`/method body, never
     // nested inside `if`/`while`/`for`/`match`/`try`/another block. This is what makes the
@@ -367,7 +367,7 @@ pub struct MatchArm {
     body: Vec<Stmt>,
     is_literal: Bool,
     literal: Expr,
-    // `Goblin(hp)` -- positional pattern sugar for `Goblin { hp: hp }`, see `IDEAS.md`'s own
+    // `Goblin(hp)` -- positional pattern sugar for `Goblin { hp: hp }`, the now-removed `IDEAS.md`'s
     // "Pattern matching sugar: positional enum patterns" entry. `field_names` is EMPTY for a
     // positional arm (the parser has no way to know the variant's own real field NAMES yet, only
     // the checker does) -- `bind_names` alone carries the binding names, in DECLARATION-ORDER
@@ -433,6 +433,9 @@ pub struct FnDecl {
     // parsed and discarded `&`/`mut` unconditionally). The one thing Phase 3 borrow checking needs
     // to know whether `self.field = ...` is allowed inside a given method body.
     self_is_mut: Bool,
+    // True for an impl-block method declared `own self`: calling it on a local variable CONSUMES the variable (a later use is "use of
+    // moved value"), which is what a typestate transition (`fn poll(own self) -> Ready`) needs. Bare `self`/`&self` only borrow.
+    self_consumes: Bool,
     // `fn hash_map2_new<K: Hashable, V>(...) { ... }` -- a SECOND independently-bounded type
     // param, mirroring `StructDecl.type_param2`/`EnumDecl.type_param2` (see the former's own
     // header for why this exists at all: a hash map keyed by an arbitrary struct needs its
@@ -974,7 +977,7 @@ pub struct Program {
     // `Expr.Call` to a `@must_use` fn, with no `let`/`return`/anything else consuming its result,
     // is a real compile error naming the fn.
     must_use_fn_names: Vec<String>,
-    // `@dev fn debug_only() { ... }` -- see `IDEAS.md`'s own "conditionally-compiled debug-only
+    // `@dev fn debug_only() { ... }` -- the now-removed `IDEAS.md`'s "conditionally-compiled debug-only
     // code" entry. Same bare-directive side-channel shape `must_use_fn_names` above already uses.
     // `Driver.hotc`'s own `strip_dev_code` is the only reader: in a release build, every fn named
     // here is dropped from `Program.fns` entirely before the checker/codegen ever see it.
@@ -988,7 +991,7 @@ pub struct Program {
     // full taint analysis: only catches a DIRECT call to one of these, not one hidden behind an
     // un-annotated helper fn.
     deterministic_fn_names: Vec<String>,
-    // `@gpu fn update_particles(pos: Vec<Float>, dt: Float) { ... }` -- see `IDEAS.md`'s own
+    // `@gpu fn update_particles(pos: Vec<Float>, dt: Float) { ... }` -- the now-removed `IDEAS.md`'s
     // "`@gpu` -- GPU compute functions" entry. Same bare-directive side-channel shape
     // `deterministic_fn_names` above already uses. Two readers: `Driver.hotc`'s own
     // `check_gpu_fns` (a standalone diagnostic pass enforcing the real, disclosed v1 subset --
@@ -1039,7 +1042,7 @@ pub struct Program {
     // never accidentally treated as a world-wide singleton).
     resources: Vec<ComponentDecl>,
     // `priv struct Foo { ... }` / `priv enum` / `priv interface` -- the DECLARED name of every
-    // top-level type marked `priv` (see IDEAS.md's own "A minimal import/visibility system"
+    // top-level type marked `priv` (see IDEAS.md's "Import/visibility"
     // entry). Same bare-directive side-channel shape `dev_fn_names`/`must_use_fn_names` above
     // already use, for the identical reason (`StructDecl`/`EnumDecl`/`InterfaceDecl` each already
     // have plenty of constructor call sites across synthesis passes that have no business knowing
@@ -1066,7 +1069,7 @@ pub struct Program {
     pub_interface_names: Vec<String>,
     pub_fn_names: Vec<String>,
     pub_static_names: Vec<String>,
-    // `const fn name(params) -> Ret { body }` -- see IDEAS.md's own "Bounded compile-time
+    // `const fn name(params) -> Ret { body }` -- the now-removed IDEAS.md's "Bounded compile-time
     // evaluation (`const fn`)" entry. A `const fn` never reaches `Codegen.hotc` as a real,
     // compiled method at all -- it exists ONLY to be evaluated by `Driver.hotc`'s own tree-
     // walking interpreter (`eval_const_expr`/`eval_const_stmts`), which is why these live in
@@ -1134,7 +1137,7 @@ pub enum AnnValue {
     // A real Java CLASS LITERAL (`SomeClass.class`), spelled `class("binary.Name")` here since
     // this subset has no general `.class` expression syntax to reuse -- compiles to
     // `AnnotationVisitor.visit(name, Type.getObjectType(internalName))`, exactly what a
-    // `Class<?>`-typed annotation argument is stored as at the classfile level (see `IDEAS.md`'s
+    // `Class<?>`-typed annotation argument is stored as at the classfile level (the now-removed `IDEAS.md`'s
     // own "Mixins" entry, whose pragmatic version -- targeting the real, already-existing
     // SpongePowered Mixin framework's own `@Mixin(value = Target.class)` -- is the actual
     // motivating need: `@Mixin`'s own `value` param is `Class<?>[]`).

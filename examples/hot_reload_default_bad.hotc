@@ -1,0 +1,3 @@
+// A field default is only used by hot reload: without `@hot_reload` on the struct it is a compile error.
+struct Enemy { health: Int = 100 }
+fn main() { print("unreachable"); }
