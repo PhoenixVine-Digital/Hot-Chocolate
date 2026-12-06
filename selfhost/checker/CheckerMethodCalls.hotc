@@ -1,0 +1,687 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+
+    fn is_arg_type_mismatch(&mut self, expected: String, got: String) -> Bool {
+        if expected == got { return false; }
+
+        if is_ranged_int_type_chk(expected) && got == "Int" { return false; }
+
+        if is_nullable_type_name(expected) && strip_nullable(expected) == got {
+            return false;
+        }
+        if is_dyn_type_name_chk(expected) {
+            let iface = dyn_interface_name_chk(expected);
+            let impl_found = self.struct_interfaces.get(got);
+            if let Some { value: implemented_list } = impl_found {
+                var ii = 0;
+                while ii < implemented_list.length() {
+                    let implemented = implemented_list.get(ii);
+                    if implemented == iface { return false; }
+
+                    let supers_found = self.interface_supertraits.get(implemented);
+                    if let Some { value: supers } = supers_found {
+                        var i = 0;
+                        while i < supers.length() {
+                            if supers.get(i) == iface { return false; }
+                            i = i + 1;
+                        }
+                    }
+                    ii = ii + 1;
+                }
+            }
+        }
+        return true;
+    }
+
+    fn check_extension_fallback(&mut self, method: String, recv_ty_name: String, arg_tys: Vec<Ty>) -> Ty {
+        let found = self.fn_sigs.get(method);
+        if let Some { value: sig } = found {
+            let expected_count = sig.param_types.length();
+            let got_count = arg_tys.length() + 1;
+            if expected_count != got_count {
+                return TyUnknown;
+            }
+            let expected0 = ty_name(sig.param_types.get(0));
+            if expected0 != "?" && recv_ty_name != "?" && self.is_arg_type_mismatch(expected0, recv_ty_name) {
+                return TyUnknown;
+            }
+            var i = 0;
+            while i < arg_tys.length() {
+                let expected = ty_name(sig.param_types.get(i + 1));
+                let got = arg_tys.get(i);
+                let gn = ty_name(got);
+                if expected != "?" && gn != "?" && self.is_arg_type_mismatch(expected, gn) {
+                    self.error("argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + expected + ", got " + gn);
+                }
+                i = i + 1;
+            }
+            return sig.ret_type;
+        }
+        return TyUnknown;
+    }
+
+    fn ufcs_target(&self, rn: String, method: String) -> String {
+        if rn == "?" || (rn.length() > 4 && rn.substring(0, 4) == "dyn ") { return ""; }
+        var base = rn;
+        let dollar = rn.indexOf("$");
+        if dollar > 0 { base = rn.substring(0, dollar); }
+        var is_data = false;
+        if let Some { value: _s } = self.structs.get(rn) { is_data = true; }
+        if let Some { value: _v } = self.enum_variants.get(rn) { is_data = true; }
+        if let Some { value: _t } = self.generic_templates.get(base) { is_data = true; }
+        if let Some { value: _et } = self.generic_enum_templates.get(base) { is_data = true; }
+        if !is_data { return ""; }
+        if let Some { value: _x } = self.externs.get(base) { return ""; }
+        if let Some { value: _m } = self.methods.get(rn + "#" + method) { return ""; }
+        if let Some { value: _gm } = self.generic_method_templates.get(base + "#" + method) { return ""; }
+        if let Some { value: _gms } = self.generic_method_templates.get(rn + "#" + method) { return ""; }
+        
+        let hoisted = base + "__" + method;
+        if let Some { value: _hs } = self.fn_sigs.get(hoisted) { return hoisted; }
+        if let Some { value: _hg } = self.generic_fn_templates.get(hoisted) { return hoisted; }
+        let name = base.toLowerCase() + "_" + method;
+        if let Some { value: _sig } = self.fn_sigs.get(name) { return name; }
+        if let Some { value: _g } = self.generic_fn_templates.get(name) { return name; }
+        return "";
+    }
+
+    fn check_method_call(&mut self, e: &Expr, recv: &Expr, method: String, args: Vec<Expr>) -> Ty {
+        let rt = self.check_expr(recv);
+        var rn = ty_name(rt);
+        
+        var method = method;
+        var explicit_args = "";
+        let method_dollar = method.indexOf("$");
+        if method_dollar > 0 {
+            explicit_args = method.substring(method_dollar, method.length());
+            method = method.substring(0, method_dollar);
+        }
+        var ufcs_fn = self.ufcs_target(rn, method);
+        if explicit_args != "" {
+            if ufcs_fn == "" {
+                self.error("no generic method '" + method + "' on '" + rn + "' to give type arguments to");
+                return TyUnknown;
+            }
+            
+            if ufcs_fn.indexOf("__") > 0 && is_mono_name(rn) {
+                ufcs_fn = ufcs_fn + "$" + mono_arg(rn) + explicit_args;
+            } else {
+                ufcs_fn = ufcs_fn + explicit_args;
+            }
+        }
+        if ufcs_fn != "" {
+            var call_args = vec_of(recv);
+            var ufcs_i = 0;
+            while ufcs_i < args.length() {
+                call_args.push(args.get(ufcs_i));
+                ufcs_i = ufcs_i + 1;
+            }
+            let call = Call { callee: ufcs_fn, args: call_args };
+            self.last_generic_mono = "";
+            let call_ty = self.check_call(ufcs_fn, call_args);
+            if self.last_generic_mono != "" {
+                generic_call_record(&call, self.last_generic_mono);
+                self.last_generic_mono = "";
+            }
+            ufcs_record(e, call);
+            return call_ty;
+        }
+
+        if rn == "World" && (method == "add" || method == "remove") {
+            return self.check_world_add_or_remove(method, args);
+        }
+
+        if rn == "World" && method == "get" {
+            return self.check_world_get(args);
+        }
+        
+        if rn == "World" && (method == "count" || method == "ids") {
+            return self.check_world_count_or_ids(method, args);
+        }
+        var arg_tys = self.check_args_lambda_aware(args);
+        if rn == "?" {
+            return TyUnknown;
+        }
+
+        if is_nullable_type_name(rn) {
+            self.error("possibly-null value of type '" + rn + "' used without a null check");
+            rn = strip_nullable(rn);
+        }
+        let call_result = self.check_method_call_by_type(rn, method, args, arg_tys);
+        if let Some { value: _consumes } = self.consuming_methods.get(rn + "#" + method) { self.move_check_consumed(recv, rn); }
+        return call_result;
+    }
+
+    fn check_world_add_or_remove(&mut self, method: String, args: Vec<Expr>) -> Ty {
+        if args.length() != 2 {
+            var arg2_desc = "struct literal";
+            if method == "remove" { arg2_desc = "type name"; }
+            self.error("'world." + method + "(...)' takes exactly 2 arguments: an entity id and a component " + arg2_desc);
+            return ty_from_name("Unit");
+        }
+        let entity_arg = args.get(0);
+        let entity_ty = self.check_expr(&entity_arg);
+        let entity_tn = ty_name(entity_ty);
+        if entity_tn != "Int" && entity_tn != "?" {
+            self.error("'world." + method + "(...)' argument 1 must be an Int entity id, got " + entity_tn);
+        }
+        let comp_arg = args.get(1);
+        if method == "add" {
+            match comp_arg {
+                StructLit { name, field_names, field_values, generic_base } => {
+                    let comp_found = self.components.get(name);
+                    var comp_known = false;
+                    if let Some { value: _ck } = comp_found { comp_known = true; }
+                    if !comp_known {
+                        self.error("'world.add(...)' argument 2 names '" + name + "', which isn't a known 'component'");
+                    }
+                    if !str_vec_contains_ecs(&self.add_component_types, name) {
+                        self.add_component_types.push(name);
+                    }
+                }
+                _ => {
+                    self.error("'world.add(...)' argument 2 must be a component struct literal (e.g. a 'Transform' literal)");
+                }
+            }
+        } else {
+            match comp_arg {
+                Ident { name } => {
+                    let comp_found2 = self.components.get(name);
+                    var comp_known2 = false;
+                    if let Some { value: _ck2 } = comp_found2 { comp_known2 = true; }
+                    if !comp_known2 {
+                        self.error("'world.remove(...)' argument 2 names '" + name + "', which isn't a known 'component'");
+                    }
+                    if !str_vec_contains_ecs(&self.remove_component_types, name) {
+                        self.remove_component_types.push(name);
+                    }
+                }
+                _ => {
+                    self.error("'world.remove(...)' argument 2 must be a bare component type name (e.g. 'Transform'), not a value");
+                }
+            }
+        }
+        return ty_from_name("Unit");
+    }
+
+    fn check_world_count_or_ids(&mut self, method: String, args: Vec<Expr>) -> Ty {
+        var op = method;
+        if args.length() > 1 {
+            self.error("'world." + method + "(...)' takes at most 1 argument: a component type name");
+        } else if args.length() == 1 {
+            match args.get(0) {
+                Ident { name } => {
+                    let wc_found = self.components.get(name);
+                    var wc_known = false;
+                    if let Some { value: _wck } = wc_found { wc_known = true; }
+                    if !wc_known {
+                        self.error("'world." + method + "(...)' names '" + name + "', which isn't a known 'component'");
+                    }
+                    op = method + ":" + name;
+                }
+                _ => {
+                    self.error("'world." + method + "(...)' argument must be a bare component type name (e.g. 'Health'), not a value");
+                }
+            }
+        }
+        if !str_vec_contains_ecs(&self.world_ops, op) {
+            self.world_ops.push(op);
+        }
+        if method == "count" { return ty_from_name("Int"); }
+        self.ensure_instantiated("Vec$Int");
+        return ty_from_name("Vec$Int");
+    }
+
+    fn check_world_get(&mut self, args: Vec<Expr>) -> Ty {
+        if args.length() != 1 {
+            self.error("'world.get(...)' takes exactly 1 argument: an entity id");
+            return TyUnknown;
+        }
+        let entity_arg = args.get(0);
+        let entity_ty = self.check_expr(&entity_arg);
+        let entity_tn = ty_name(entity_ty);
+        if entity_tn != "Int" && entity_tn != "?" {
+            self.error("'world.get(...)' argument 1 must be an Int entity id, got " + entity_tn);
+        }
+        let inner_found = option_inner_type_chk(self.cur_ret_ty);
+        match inner_found {
+            Some { value: t } => {
+                let comp_found3 = self.components.get(t);
+                var comp_known3 = false;
+                if let Some { value: _ck3 } = comp_found3 { comp_known3 = true; }
+                if !comp_known3 {
+                    self.error("'world.get(...)' is being assigned to a declared 'Option<" + t + ">', but '" + t + "' isn't a known 'component'");
+                    return TyUnknown;
+                }
+                if !str_vec_contains_ecs(&self.queried_component_types, t) {
+                    self.queried_component_types.push(t);
+                }
+
+                self.ensure_instantiated("Option$" + t);
+                return ty_from_name("Option$" + t);
+            }
+            None => {
+                self.error("'world.get(...)' needs a declared 'Option<T>' result type on its 'let', e.g. 'let t: Option<Transform> = world.get(id);'");
+                return TyUnknown;
+            }
+        }
+    }
+
+    fn check_method_call_by_type(&mut self, rn: String, method: String, args: Vec<Expr>, arg_tys0: Vec<Ty>) -> Ty {
+        var arg_tys = arg_tys0;
+
+        if rn == "World" && method == "set_resource" {
+            if args.length() != 1 {
+                self.error("'world.set_resource(...)' takes exactly one argument (a resource struct literal), got " + JString::valueOf(args.length()));
+                return ty_from_name("Unit");
+            }
+            let a0 = args.get(0);
+            match a0 {
+                StructLit { name, field_names, field_values, generic_base } => {
+                    let res_found = self.resources.get(name);
+                    var res_known = false;
+                    if let Some { value: _rk2 } = res_found { res_known = true; }
+                    if !res_known {
+                        self.error("'world.set_resource(...)' argument names '" + name + "', which isn't a known 'resource'");
+                    }
+                }
+                _ => {
+                    self.error("'world.set_resource(...)' argument must be a resource struct literal (e.g. a 'DeltaTime' literal), not this expression shape");
+                }
+            }
+            return ty_from_name("Unit");
+        }
+
+        if rn == "World" && method == "spawn" {
+            var sig = empty_str_vec2();
+            var i = 0;
+            while i < args.length() {
+                let a = args.get(i);
+                match a {
+                    StructLit { name, field_names, field_values, generic_base } => {
+                        let comp_found = self.components.get(name);
+                        var comp_known = false;
+                        if let Some { value: _ck } = comp_found { comp_known = true; }
+                        if !comp_known {
+                            self.error("'world.spawn(...)' argument " + JString::valueOf(i + 1) + " names '" + name + "', which isn't a known 'component'");
+                        }
+                        sig.push(name);
+                    }
+                    _ => {
+                        self.error("'world.spawn(...)' arguments must be component struct literals (e.g. a 'Transform' literal) -- argument " + JString::valueOf(i + 1) + " isn't one");
+                    }
+                }
+                i = i + 1;
+            }
+            if !vec_str_vec_contains_ecs(self.archetype_signatures, sig) {
+                self.archetype_signatures.push(sig);
+            }
+
+            self.ensure_method_instantiated("Vec$Int", "push");
+
+            self.ensure_method_instantiated("Vec$Int", "length");
+            var ei2 = 0;
+            while ei2 < sig.length() {
+                self.ensure_method_instantiated("Vec$" + sig.get(ei2), "push");
+                ei2 = ei2 + 1;
+            }
+
+            return ty_from_name("Int");
+        }
+
+        if rn == "World" && method == "run_all" {
+            if args.length() != 0 {
+                self.error("'world.run_all()' takes no arguments");
+            }
+            return ty_from_name("Unit");
+        }
+
+        if rn == "World" && method == "shutdown" {
+            if args.length() != 0 {
+                self.error("'world.shutdown()' takes no arguments");
+            }
+            return ty_from_name("Unit");
+        }
+
+        if rn == "World" && (method == "despawn" || method == "alive") {
+            if args.length() != 1 {
+                self.error("'world." + method + "(...)' takes exactly 1 argument: an entity id");
+            } else {
+                let de_tn = ty_name(arg_tys.get(0));
+                if de_tn != "Int" && de_tn != "?" {
+                    self.error("'world." + method + "(...)' argument 1 must be an Int entity id, got " + de_tn);
+                }
+            }
+            if !str_vec_contains_ecs(&self.world_ops, method) {
+                self.world_ops.push(method);
+            }
+            if method == "alive" { return ty_from_name("Bool"); }
+            return ty_from_name("Unit");
+        }
+
+        if rn == "World" && method == "clear" {
+            if args.length() != 0 {
+                self.error("'world.clear()' takes no arguments");
+            }
+            return ty_from_name("Unit");
+        }
+
+        if is_dyn_type_name_chk(rn) {
+            let iface_name = dyn_interface_name_chk(rn);
+            self.ensure_instantiated(iface_name);
+            let iface_found = self.interfaces.get(iface_name);
+            if let Some { value: iface_methods } = iface_found {
+                var imi = 0;
+                while imi < iface_methods.length() {
+                    let im = iface_methods.get(imi);
+                    if im.name == method {
+                        return ty_from_name(im.ret_type);
+                    }
+                    imi = imi + 1;
+                }
+                return self.check_extension_fallback(method, rn, arg_tys);
+            }
+            self.error("unknown interface '" + iface_name + "'");
+            return TyUnknown;
+        }
+        self.ensure_instantiated(rn);
+        self.ensure_method_instantiated(rn, method);
+        let key = rn + "#" + method;
+
+        var arg_type_names2 = empty_str_vec2();
+        var ati2 = 0;
+        while ati2 < arg_tys.length() {
+            arg_type_names2.push(ty_name(arg_tys.get(ati2)));
+            ati2 = ati2 + 1;
+        }
+        let sig_key2 = rn + "#" + method + "#" + JString::valueOf(args.length()) + "#" + join_type_names_chk(arg_type_names2);
+        let extern_key = rn + "#" + method + "#" + JString::valueOf(args.length());
+        var extern_found = self.extern_methods.get(sig_key2);
+        var ef_known = false;
+        if let Some { value: efv } = extern_found { ef_known = true; }
+        if !ef_known {
+            extern_found = self.extern_methods.get(extern_key);
+        }
+        if let Some { value: m } = extern_found {
+            let expected_count = m.param_types.length();
+            let got_count = arg_tys.length();
+            if expected_count != got_count {
+                self.error("'" + method + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+            } else {
+                self.backfill_lambda_args(&args, &m.param_types, &mut arg_tys);
+                var i = 0;
+                while i < got_count {
+                    let expected = m.param_types.get(i);
+                    let got = arg_tys.get(i);
+                    let gn = ty_name(got);
+                    if expected != "?" && gn != "?" && self.is_arg_type_mismatch(expected, gn) {
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + expected + ", got " + gn);
+                    }
+                    i = i + 1;
+                }
+            }
+            if m.ret_type == "Self" { return ty_from_name(rn); }
+            return ty_from_name(m.ret_type);
+        }
+        let found = self.methods.get(key);
+        if let Some { value: sig } = found {
+            let expected_count = sig.param_types.length();
+            let got_count = arg_tys.length();
+            if expected_count != got_count {
+                self.error("'" + method + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+            } else {
+
+                self.backfill_lambda_args_ty(&args, &sig.param_types, &mut arg_tys);
+
+                let is_ref_found2 = self.method_param_is_ref.get(key);
+                var is_ref_list2 = empty_bool_vec_chk();
+                if let Some { value: irl2 } = is_ref_found2 { is_ref_list2 = irl2; }
+                let is_mutref_found2 = self.method_param_is_mut_ref.get(key);
+                var is_mutref_list2 = empty_bool_vec_chk();
+                if let Some { value: imrl2 } = is_mutref_found2 { is_mutref_list2 = imrl2; }
+                var borrow_names2 = empty_str_vec2();
+                var borrow_is_mut2 = empty_bool_vec_chk();
+                var borrow_present2 = empty_bool_vec_chk();
+                var i = 0;
+                while i < got_count {
+                    let expected = sig.param_types.get(i);
+                    let got = arg_tys.get(i);
+                    let en = ty_name(expected);
+                    let gn = ty_name(got);
+                    if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + en + ", got " + gn);
+                    }
+                    var arg_is_ref2 = true;
+                    if i < is_ref_list2.length() { arg_is_ref2 = is_ref_list2.get(i); }
+                    if !arg_is_ref2 {
+                        let ai3 = args.get(i);
+                        self.move_check_consumed(&ai3, gn);
+                    }
+                    var arg_is_mut_ref2 = false;
+                    if i < is_mutref_list2.length() { arg_is_mut_ref2 = is_mutref_list2.get(i); }
+                    let ai4 = args.get(i);
+                    match ai4 {
+                        Ident { name } => {
+                            borrow_names2.push(name);
+                            borrow_is_mut2.push(arg_is_mut_ref2);
+                            borrow_present2.push(true);
+                        }
+                        _ => {
+                            borrow_names2.push("");
+                            borrow_is_mut2.push(false);
+                            borrow_present2.push(false);
+                        }
+                    }
+                    i = i + 1;
+                }
+                self.check_borrow_rules(borrow_names2, borrow_is_mut2, borrow_present2, "call to '" + method + "'");
+            }
+            return sig.ret_type;
+        } else {
+
+            if self.is_plain_user_struct(rn) && !self.method_name_known(method) {
+                self.error("no method '" + method + "' on '" + rn + "'");
+            } else if self.phantom_method_missing(rn, method) {
+                self.error("no method '" + method + "' on '" + rn + "' (its impl blocks are written per instantiation, and none of them for this one has it)");
+            }
+
+            if rn == "String" {
+                if method == "length" || method == "indexOf" || method == "codePointAt" || method == "compareTo" || method == "compareToIgnoreCase" || method == "lastIndexOf" || method == "hashCode" { return TyInt; }
+                if method == "toUpperCase" || method == "toLowerCase" || method == "trim" || method == "substring" || method == "replace" || method == "repeat"
+                    || method == "replaceAll" || method == "replaceFirst" || method == "strip" || method == "stripLeading" || method == "stripTrailing" || method == "concat" { return TyStr; }
+                if method == "contains" || method == "isEmpty" || method == "startsWith" || method == "endsWith" || method == "equalsIgnoreCase" || method == "matches" || method == "isBlank" { return TyBool; }
+                if method == "split" { return ty_from_name("[String]"); }
+            }
+            return self.check_extension_fallback(method, rn, arg_tys);
+        }
+    }
+
+    fn is_plain_user_struct(&self, name: String) -> Bool {
+        let in_structs = self.structs.get(name);
+        var is_struct = false;
+        if let Some { value: info } = in_structs { is_struct = true; }
+        if !is_struct { return false; }
+        let ext = self.struct_extends.get(name);
+        if let Some { value: sup } = ext { return false; }
+        let en = self.enum_variants.get(name);
+        if let Some { value: vs } = en { return false; }
+        return true;
+    }
+
+    fn phantom_method_missing(&self, owner: String, method: String) -> Bool {
+        if !is_mono_name(owner) { return false; }
+        let base = mono_base(owner);
+        if let Some { value: _o } = self.generic_method_templates.get(owner + "#" + method) { return false; }
+        if let Some { value: _b } = self.generic_method_templates.get(base + "#" + method) { return false; }
+        if let Some { value: _m } = self.methods.get(owner + "#" + method) { return false; }
+        let prefix = base + "$";
+        var i = 0;
+        while i < self.generic_method_templates.entries.length() {
+            let key = self.generic_method_templates.entries.get(i).key;
+            if key.length() > prefix.length() && key.substring(0, prefix.length()) == prefix { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn method_name_known(&self, method: String) -> Bool {
+        let suffix = "#" + method;
+        var i = 0;
+        while i < self.methods.entries.length() {
+            let key = self.methods.entries.get(i).key;
+            if key.length() > suffix.length() && key.substring(key.length() - suffix.length(), key.length()) == suffix { return true; }
+            i = i + 1;
+        }
+        var j = 0;
+        while j < self.interfaces.entries.length() {
+            let ms = self.interfaces.entries.get(j).value;
+            var k = 0;
+            while k < ms.length() {
+                if ms.get(k).name == method { return true; }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        let ext = self.fn_sigs.get(method);
+        if let Some { value: sig } = ext { return true; }
+        return false;
+    }
+
+    fn check_interface_impls(&mut self, impls: &Vec<ImplDecl>, interfaces: &Vec<InterfaceDecl>) {
+        var i = 0;
+        while i < impls.length() {
+            let im = impls.get(i);
+            var iface_name = "";
+            if let Some { value: n } = im.interface_name { iface_name = n; }
+            var delegated = false;
+            if let Some { value: d } = im.delegate_field { delegated = true; }
+            if iface_name != "" && !delegated {
+                var j = 0;
+                while j < interfaces.length() {
+                    let idecl = interfaces.get(j);
+                    if idecl.name == iface_name {
+                        var m = 0;
+                        while m < idecl.methods.length() {
+                            let required = idecl.methods.get(m);
+                            var has_default = false;
+                            if let Some { value: body } = required.body { has_default = true; }
+                            if !has_default && !impl_struct_has_method(impls, im.struct_name, required.name) {
+                                self.cur_fn = "impl:" + iface_name + ":" + im.struct_name;
+                                self.cur_line = 0;
+                                self.cur_span_start = -1;
+                                self.cur_span_end = -1;
+                                self.error("missing implementation of '" + required.name + "' required by interface '" + iface_name + "'");
+                            }
+                            m = m + 1;
+                        }
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        
+        self.cur_fn = "";
+        self.cur_span_start = -1;
+        self.cur_span_end = -1;
+    }
+
+    fn check_safe_call(&mut self, recv: &Expr, method: String, args: Vec<Expr>) -> Ty {
+        let rt = self.check_expr(recv);
+        let rn = ty_name(rt);
+        let arg_tys = self.check_args_lambda_aware(args);
+        if rn == "?" { return TyUnknown; }
+        var base = rn;
+        if is_nullable_type_name(rn) {
+            base = strip_nullable(rn);
+        } else {
+            self.error("'?.' used on a non-nullable value of type '" + rn + "' (use '.' instead)");
+        }
+        let result = self.check_method_call_by_type(base, method, args, arg_tys);
+        return self.wrap_safe_result(result, method);
+    }
+
+    fn check_safe_field_access(&mut self, recv: &Expr, field: String) -> Ty {
+        let rt = self.check_expr(recv);
+        let rn = ty_name(rt);
+        if rn == "?" { return TyUnknown; }
+        var base = rn;
+        if is_nullable_type_name(rn) {
+            base = strip_nullable(rn);
+        } else {
+            self.error("'?.' used on a non-nullable value of type '" + rn + "' (use '.' instead)");
+        }
+        let result = self.check_field_access_by_type(base, field);
+        return self.wrap_safe_result(result, field);
+    }
+
+    fn wrap_safe_result(&mut self, result: Ty, member_name: String) -> Ty {
+        let rname = ty_name(result);
+        if rname == "?" { return TyUnknown; }
+        if rname == "Int" || rname == "Bool" || rname == "Long" || rname == "Float" || rname == "Double" || rname == "Unit" || is_array_type_name(rname) {
+            self.error("'?.' result of '" + member_name + "' must be a struct/extern-class type, got " + rname + " (nullable primitives aren't supported)");
+            return TyUnknown;
+        }
+        if is_nullable_type_name(rname) {
+            return ty_from_name(rname);
+        }
+        return ty_from_name(rname + "?");
+    }
+
+    fn check_elvis(&mut self, left: &Expr, right: &Expr) -> Ty {
+        let lt = self.check_expr(left);
+        let ln = ty_name(lt);
+        let rt = self.check_expr(right);
+        let rn = ty_name(rt);
+        if ln == "?" {
+            return ty_from_name(rn);
+        }
+        if !is_nullable_type_name(ln) {
+            self.error("'?:' left side must be a nullable (Type?) value, got " + ln);
+            return ty_from_name(rn);
+        }
+        let base = strip_nullable(ln);
+        if rn != "?" && base != rn && self.is_arg_type_mismatch(base, rn) {
+            self.error("'?:' right side expects " + base + ", got " + rn);
+        }
+        return ty_from_name(base);
+    }
+
+    fn check_assign(&mut self, name: String, value: &Expr) -> Ty {
+        let vt = self.check_expr(value);
+        let vn = ty_name(vt);
+        
+        self.move_ctx = "let";
+        self.move_check_consumed(value, vn);
+        self.move_ctx = "";
+        let existing = self.lookup_var_raw(name);
+        if let Some { value: et } = existing {
+            let en = ty_name(et);
+            if en != "?" && vn != "?" && en != vn && self.is_arg_type_mismatch(en, vn) {
+                self.error("cannot assign " + vn + " to '" + name + "' of type " + en);
+            }
+            
+            self.nn_remove(name);
+            if is_nullable_type_name(en) && vn == strip_nullable(en) {
+                self.nn_apply(&vec_of(name));
+            }
+        } else {
+
+            let static_existing = self.statics.get(name);
+            if let Some { value: set } = static_existing {
+                let sen = ty_name(set);
+                if sen != "?" && vn != "?" && sen != vn {
+                    self.error("cannot assign " + vn + " to '" + name + "' of type " + sen);
+                }
+            } else {
+                self.error("unknown variable '" + name + "'");
+            }
+        }
+
+        self.unmark_moved(name);
+
+        return ty_from_name(vn);
+    }
+
+}

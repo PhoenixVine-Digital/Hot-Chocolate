@@ -1,0 +1,906 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+
+    fn check_ident(&mut self, name: String) -> Ty {
+        let found = self.lookup_var(name);
+        if let Some { value: t } = found {
+
+            if self.is_moved(name) {
+                var hint = "";
+                if check_only_mode {
+                    let site = self.move_sites.get(name);
+                    if let Some { value: where_moved } = site { hint = "~~moved:" + where_moved; }
+                }
+                self.error("use of moved value '" + name + "'" + hint);
+            }
+            return t;
+        }
+        let static_found = self.statics.get(name);
+        if let Some { value: st } = static_found {
+            return st;
+        }
+
+        let variant_found = self.variant_owner.get(name);
+        let generic_variant_found = self.generic_variant_owner.get(name);
+        var is_known_variant = false;
+        if let Some { value: owner } = variant_found { is_known_variant = true; }
+        if let Some { value: gowner } = generic_variant_found { is_known_variant = true; }
+        if is_known_variant {
+            return self.check_struct_lit(name, empty_str_vec2(), empty_expr_vec3(), none_string3(), some_string3(self.cur_ret_ty));
+        }
+        self.error("unknown variable '" + name + "'");
+        return TyUnknown;
+    }
+
+    fn check_binary(&mut self, op: String, left: &Expr, right: &Expr) -> Ty {
+        let lt = self.check_expr(left);
+        
+        let short_circuits = op == "&&" || op == "||";
+        let nn_pre_names = self.nn_snapshot_names();
+        let nn_pre_types = self.nn_snapshot_types();
+        if short_circuits {
+            let proven = null_facts(left, op == "&&");
+            self.nn_apply(&proven);
+        }
+        let rt = self.check_expr(right);
+        if short_circuits { self.nn_keep_only(&nn_pre_names, &nn_pre_types); }
+        var ln = ty_name(lt);
+        var rn = ty_name(rt);
+
+        let opm = operator_method_name(op);
+        if opm != "" {
+            
+            var mkey = ln + "#" + opm;
+            var m_found = self.methods.get(mkey);
+            let mixed_key = ln + "#" + opm + "$" + rn;
+            let mixed_found = self.methods.get(mixed_key);
+            if let Some { value: mixed_sig } = mixed_found {
+                mkey = mixed_key;
+                m_found = self.methods.get(mixed_key);
+            }
+            if let Some { value: sig } = m_found {
+                if sig.param_types.length() != 1 {
+                    self.error("operator method '" + opm + "' on '" + ln + "' must take exactly 1 parameter");
+                    return TyUnknown;
+                }
+                let expected = sig.param_types.get(0);
+                let en = ty_name(expected);
+                if en != "?" && rn != "?" && self.is_arg_type_mismatch(en, rn) {
+                    self.error("'" + op + "' on '" + ln + "' expects " + en + ", got " + rn);
+                }
+                if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+                    return TyBool;
+                }
+                return sig.ret_type;
+            }
+        }
+
+        if op == "+" {
+            if is_nullable_type_name(ln) && strip_nullable(ln) == "String" {
+                self.error("'+' operand is a possibly-null String (" + ln + ") used without a null check");
+                ln = strip_nullable(ln);
+            }
+            if is_nullable_type_name(rn) && strip_nullable(rn) == "String" {
+                self.error("'+' operand is a possibly-null String (" + rn + ") used without a null check");
+                rn = strip_nullable(rn);
+            }
+        }
+        if op == "+" && ln == "String" && rn == "String" {
+            return TyStr;
+        } else if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
+            if ln == "?" || rn == "?" {
+                return TyUnknown;
+            }
+
+            let widened = numeric_widen_result(ln, rn);
+            if widened != "" {
+                return ty_from_name(widened);
+            }
+            self.error("'" + op + "' needs matching Int, Long, Float, or Double operands, got " + ln + " and " + rn);
+            return TyUnknown;
+        } else if op == "&&" || op == "||" {
+            if ln == "Bool" && rn == "Bool" {
+                return TyBool;
+            } else if ln == "?" || rn == "?" {
+                return TyUnknown;
+            } else {
+                self.error("'" + op + "' needs Bool operands, got " + ln + " and " + rn);
+                return TyUnknown;
+            }
+        } else if op == "&" || op == "|" || op == "^" {
+
+            if ln == "Int" && rn == "Int" {
+                return TyInt;
+            } else if ln == "Long" && rn == "Long" {
+                return TyLong;
+            } else if ln == "Bool" && rn == "Bool" {
+                return TyBool;
+            } else if ln == "?" || rn == "?" {
+                return TyUnknown;
+            } else {
+                self.error("'" + op + "' needs matching Int, Long, or Bool operands, got " + ln + " and " + rn);
+                return TyUnknown;
+            }
+        } else if op == "<<" || op == ">>" || op == ">>>" {
+
+            if rn != "Int" && rn != "?" {
+                self.error("'" + op + "' needs an Int shift amount, got " + rn);
+                return TyUnknown;
+            }
+            if ln == "Int" {
+                return TyInt;
+            } else if ln == "Long" {
+                return TyLong;
+            } else if ln == "?" {
+                return TyUnknown;
+            } else {
+                self.error("'" + op + "' needs an Int or Long left operand, got " + ln);
+                return TyUnknown;
+            }
+        } else if op == "<" || op == "<=" || op == ">" || op == ">=" {
+            if ln == "?" || rn == "?" {
+                return TyBool;
+            }
+
+            let widened2 = numeric_widen_result(ln, rn);
+            if widened2 != "" {
+                return TyBool;
+            }
+            
+            if ln == "String" && rn == "String" {
+                return TyBool;
+            }
+            self.error("'" + op + "' needs matching Int, Long, Float, Double or String operands, got " + ln + " and " + rn);
+            return TyBool;
+        } else {
+
+            return TyBool;
+        }
+    }
+
+    fn check_unary(&mut self, op: String, inner: &Expr) -> Ty {
+        let it = self.check_expr(inner);
+        let iname = ty_name(it);
+        if op == "!" {
+            if iname == "Bool" || iname == "?" {
+                return TyBool;
+            } else {
+                self.error("'!' needs a Bool operand, got " + iname);
+                return TyBool;
+            }
+        } else {
+
+            if iname == "?" {
+                return TyUnknown;
+            } else if iname == "Int" || iname == "Long" || iname == "Float" || iname == "Double" || iname == "Char" || iname == "Byte" {
+
+                return ty_from_name(iname);
+            } else {
+
+                let neg_found = self.methods.get(iname + "#neg");
+                if let Some { value: sig } = neg_found {
+                    if sig.param_types.length() != 0 {
+                        self.error("operator method 'neg' on '" + iname + "' must take no parameters");
+                        return TyUnknown;
+                    }
+                    return sig.ret_type;
+                }
+                self.error("unary '-' needs an Int, Long, Float, or Double operand, got " + iname);
+                return TyInt;
+            }
+        }
+    }
+
+    fn check_lambda(&mut self, params: Vec<String>, body: Vec<Stmt>, target_type: String) -> Ty {
+        if !is_dyn_type_name_chk(target_type) {
+            self.error("lambda literal's target type '" + target_type + "' isn't an interface (expected a single-method 'extern interface')");
+            return TyUnknown;
+        }
+        let iface_name = dyn_interface_name_chk(target_type);
+        self.ensure_instantiated(iface_name);
+        let iface_found = self.interfaces.get(iface_name);
+        if let Some { value: iface_methods } = iface_found {
+            if iface_methods.length() != 1 {
+                self.error("lambda literal's target interface '" + iface_name + "' must have exactly one method, has " + JString::valueOf(iface_methods.length()));
+                return TyUnknown;
+            }
+            let m = iface_methods.get(0);
+            if params.length() != m.params.length() {
+                self.error("lambda literal has " + JString::valueOf(params.length()) + " param(s), '" + iface_name + "." + m.name + "' needs " + JString::valueOf(m.params.length()));
+                return TyUnknown;
+            }
+
+            self.push_scope();
+            var pi = 0;
+            while pi < params.length() {
+                self.vars.register(params.get(pi), ty_from_name(m.params.get(pi).type_name));
+                pi = pi + 1;
+            }
+
+            let saved_ret_ty = self.cur_ret_ty;
+            self.cur_ret_ty = m.ret_type;
+            var single_ret_handled = false;
+            if body.length() == 1 {
+                match body.get(0) {
+                    Return { value, line } => {
+                        if let Some { value: rv } = value {
+                            let body_ty = self.check_expr(&rv);
+                            let body_tn = ty_name(body_ty);
+                            if m.ret_type != "Unit" && body_tn != "?" && self.is_arg_type_mismatch(m.ret_type, body_tn) {
+                                self.error("lambda body for '" + iface_name + "." + m.name + "' expects " + m.ret_type + ", got " + body_tn);
+                            }
+                            single_ret_handled = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !single_ret_handled {
+                self.check_block(body);
+            }
+            self.cur_ret_ty = saved_ret_ty;
+            self.pop_scope();
+            return ty_from_name(target_type);
+        }
+        self.error("unknown interface '" + iface_name + "' (lambda literal's target)");
+        return TyUnknown;
+    }
+
+    fn check_method_ref(&mut self, type_name: String, method: String, target_type: String) -> Ty {
+        if !is_dyn_type_name_chk(target_type) {
+
+            var is_extern_class = false;
+            if let Some { value: _ec } = self.externs.get(type_name) { is_extern_class = true; }
+            if is_extern_class {
+                self.error("'" + type_name + "::" + method + "' is not a static field declared on extern class '" + type_name + "' (and '" + target_type + "' is not an interface a method reference could stand for)");
+            } else {
+                self.error("method reference's target type '" + target_type + "' isn't an interface (expected a single-method 'extern interface')");
+            }
+            return TyUnknown;
+        }
+        let iface_name = dyn_interface_name_chk(target_type);
+        self.ensure_instantiated(iface_name);
+        let iface_found = self.interfaces.get(iface_name);
+        if let Some { value: iface_methods } = iface_found {
+            if iface_methods.length() != 1 {
+                self.error("method reference's target interface '" + iface_name + "' must have exactly one method, has " + JString::valueOf(iface_methods.length()));
+                return TyUnknown;
+            }
+            let m = iface_methods.get(0);
+            var synth_params = empty_str_vec2();
+            var synth_args = empty_expr_vec3();
+            var pi = 0;
+            while pi < m.params.length() {
+                let pname = "mref_p" + JString::valueOf(pi);
+                synth_params.push(pname);
+                synth_args.push(Ident { name: pname });
+                pi = pi + 1;
+            }
+            let mref_call = StaticCall { type_name: type_name, method: method, args: synth_args };
+            var body = empty_stmt_vec3();
+            body.push(Return { value: Option<Expr>::Some { value: mref_call }, line: 0 });
+            return self.check_lambda(synth_params, body, target_type);
+        }
+        self.error("unknown interface '" + iface_name + "' (method reference's target)");
+        return TyUnknown;
+    }
+
+    fn check_args_lambda_aware(&mut self, args: &Vec<Expr>) -> Vec<Ty> {
+        var out = empty_ty_vec();
+        var i = 0;
+        while i < args.length() {
+            let a = args.get(i);
+            match a {
+                Lambda { params, body } => { out.push(TyUnknown); }
+
+                ExternStaticFieldGet { type_name, field } => {
+                    let mref_field_found = self.extern_fields.get(type_name + "#" + field);
+                    var mref_is_field = false;
+                    if let Some { value: mfv } = mref_field_found { mref_is_field = true; }
+                    if mref_is_field {
+                        out.push(self.check_expr(a));
+                    } else {
+                        out.push(TyUnknown);
+                    }
+                }
+                _ => { out.push(self.check_expr(a)); }
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn backfill_lambda_args(&mut self, args: &Vec<Expr>, param_types: &Vec<String>, arg_tys: &mut Vec<Ty>) {
+        var i = 0;
+        while i < args.length() && i < param_types.length() {
+            let a = args.get(i);
+            match a {
+                Lambda { params, body } => {
+                    let lt = self.check_lambda(params, body, param_types.get(i));
+                    arg_tys.set(i, lt);
+                }
+
+                ExternStaticFieldGet { type_name, field } => {
+                    let mref_field_found2 = self.extern_fields.get(type_name + "#" + field);
+                    var mref_is_field2 = false;
+                    if let Some { value: mfv2 } = mref_field_found2 { mref_is_field2 = true; }
+                    if !mref_is_field2 {
+                        let mrt = self.check_method_ref(type_name, field, param_types.get(i));
+                        arg_tys.set(i, mrt);
+                    }
+                }
+                _ => {}
+            }
+            i = i + 1;
+        }
+    }
+
+    fn backfill_lambda_args_ty(&mut self, args: &Vec<Expr>, param_types: &Vec<Ty>, arg_tys: &mut Vec<Ty>) {
+        var i = 0;
+        while i < args.length() && i < param_types.length() {
+            let a = args.get(i);
+            match a {
+                Lambda { params, body } => {
+                    let lt = self.check_lambda(params, body, ty_name(param_types.get(i)));
+                    arg_tys.set(i, lt);
+                }
+                ExternStaticFieldGet { type_name, field } => {
+                    let mref_field_found3 = self.extern_fields.get(type_name + "#" + field);
+                    var mref_is_field3 = false;
+                    if let Some { value: mfv3 } = mref_field_found3 { mref_is_field3 = true; }
+                    if !mref_is_field3 {
+                        let mrt2 = self.check_method_ref(type_name, field, ty_name(param_types.get(i)));
+                        arg_tys.set(i, mrt2);
+                    }
+                }
+                _ => {}
+            }
+            i = i + 1;
+        }
+    }
+
+    fn resolve_named_args_chk(&mut self, callee: String, args: Vec<Expr>) -> Vec<Expr> {
+        var has_named = false;
+        var has_positional = false;
+        var i = 0;
+        while i < args.length() {
+            match args.get(i) {
+                NamedArg { name, value } => { has_named = true; }
+                _ => { has_positional = true; }
+            }
+            i = i + 1;
+        }
+        if !has_named { return args; }
+        if has_positional {
+            self.error("mixing named and positional arguments isn't supported in a call to '" + callee + "'");
+            return args;
+        }
+        let names_found = self.fn_param_names.get(callee);
+        var declared = empty_str_vec2();
+        var known = false;
+        if let Some { value: dn } = names_found { declared = dn; known = true; }
+        if !known {
+            self.error("named arguments used in a call to '" + callee + "', but only plain top-level fn calls support named arguments this pass");
+            return args;
+        }
+        if declared.length() != args.length() {
+            self.error("named-argument call to '" + callee + "' expects " + JString::valueOf(declared.length()) + " arg(s), got " + JString::valueOf(args.length()));
+            return args;
+        }
+        var reordered = empty_expr_vec3();
+        var di = 0;
+        while di < declared.length() {
+            let pname = declared.get(di);
+            var found_val = false;
+            var val = IntLit { value: 0 };
+            var ai = 0;
+            while ai < args.length() {
+                match args.get(ai) {
+                    NamedArg { name, value } => {
+                        if name == pname { found_val = true; val = value; }
+                    }
+                    _ => {}
+                }
+                ai = ai + 1;
+            }
+            if !found_val {
+                self.error("named-argument call to '" + callee + "' is missing argument '" + pname + "'");
+            }
+            reordered.push(val);
+            di = di + 1;
+        }
+        return reordered;
+    }
+
+    fn explicit_generic_fn(&mut self, name: String) -> Int {
+        if let Some { value: _have } = self.fn_sigs.get(name) { return 0; }
+        let fbase = mono_base(name);
+        let tmpl_found = self.generic_fn_templates.get(fbase);
+        if let Some { value: tmpl } = tmpl_found {
+            var wanted = 0;
+            if let Some { value: _a } = tmpl.type_param { wanted = 1; }
+            if let Some { value: pk } = tmpl.type_param2 { wanted = wanted + pack_count(pk); }
+            let given = count_type_args(mono_arg(name));
+            if given != wanted {
+                self.error("'" + fbase + "' takes " + JString::valueOf(wanted) + " type argument(s), got " + JString::valueOf(given));
+                return 2;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    fn check_call(&mut self, callee: String, args: Vec<Expr>) -> Ty {
+        
+        if is_mono_name(callee) {
+            let explicit = self.explicit_generic_fn(callee);
+            if explicit == 2 { return TyUnknown; }
+            if explicit == 1 {
+                self.ensure_fn_instantiated(callee);
+                self.last_generic_mono = callee;
+            }
+        }
+        let args = self.resolve_named_args_chk(callee, args);
+        var arg_tys = self.check_args_lambda_aware(args);
+        let found = self.fn_sigs.get(callee);
+        if let Some { value: sig } = found {
+            let expected_count = sig.param_types.length();
+            let got_count = arg_tys.length();
+            if expected_count != got_count {
+                self.error("'" + callee + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+            } else {
+                self.backfill_lambda_args_ty(&args, &sig.param_types, &mut arg_tys);
+
+                let is_ref_found = self.fn_param_is_ref.get(callee);
+                var is_ref_list = empty_bool_vec_chk();
+                if let Some { value: irl } = is_ref_found { is_ref_list = irl; }
+                let is_mutref_found = self.fn_param_is_mut_ref.get(callee);
+                var is_mutref_list = empty_bool_vec_chk();
+                if let Some { value: imrl } = is_mutref_found { is_mutref_list = imrl; }
+                var borrow_names = empty_str_vec2();
+                var borrow_is_mut = empty_bool_vec_chk();
+                var borrow_present = empty_bool_vec_chk();
+                var i = 0;
+                while i < got_count {
+                    let expected = sig.param_types.get(i);
+                    let got = arg_tys.get(i);
+                    let en = ty_name(expected);
+                    let gn = ty_name(got);
+                    if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + callee + "' expects " + en + ", got " + gn);
+                    } else if is_ranged_int_type_chk(en) && gn == "Int" {
+
+                        match args.get(i) {
+                            IntLit { value } => {
+                                let alo = ranged_int_lo_chk(en);
+                                let ahi = ranged_int_hi_chk(en);
+                                let aincl = ranged_int_inclusive_chk(en);
+                                var aout = value < alo;
+                                if aincl {
+                                    if value > ahi { aout = true; }
+                                } else {
+                                    if value >= ahi { aout = true; }
+                                }
+                                if aout {
+                                    self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + callee + "' = " + JString::valueOf(value) + " is out of the declared range " + en);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    var arg_is_ref = true;
+                    if i < is_ref_list.length() { arg_is_ref = is_ref_list.get(i); }
+                    if !arg_is_ref {
+                        let ai2 = args.get(i);
+                        self.move_ctx = "arg|" + callee + "|" + JString::valueOf(i);
+                        self.move_check_consumed(&ai2, gn);
+                        self.move_ctx = "";
+                    }
+                    var arg_is_mut_ref = false;
+                    if i < is_mutref_list.length() { arg_is_mut_ref = is_mutref_list.get(i); }
+                    let ai3 = args.get(i);
+                    match ai3 {
+                        Ident { name } => {
+                            borrow_names.push(name);
+                            borrow_is_mut.push(arg_is_mut_ref);
+                            borrow_present.push(true);
+                        }
+                        _ => {
+                            borrow_names.push("");
+                            borrow_is_mut.push(false);
+                            borrow_present.push(false);
+                        }
+                    }
+                    i = i + 1;
+                }
+                self.check_borrow_rules(borrow_names, borrow_is_mut, borrow_present, "call to '" + callee + "'");
+            }
+
+            let call_rt_name = ty_name(sig.ret_type);
+            if is_ranged_int_type_chk(call_rt_name) { return TyInt; }
+            return ty_from_name(call_rt_name);
+        } else {
+            let gtmpl_found = self.generic_fn_templates.get(callee);
+            if let Some { value: gtmpl } = gtmpl_found {
+                return self.check_generic_call(callee, gtmpl, arg_tys, &args);
+            }
+
+            if callee != "print" && callee != "read_line" && callee != "asset" {
+                self.error("unknown function '" + callee + "'");
+            }
+            return TyUnknown;
+        }
+    }
+
+    fn infer_one_type_param(&self, params: &Vec<Param>, arg_tys: &Vec<Ty>, target_tp: String) -> String {
+        var inferred = "";
+        var found_infer = false;
+        var i = 0;
+        while i < params.length() {
+            let p = params.get(i);
+            if p.type_name == target_tp && i < arg_tys.length() {
+                inferred = ty_name(arg_tys.get(i));
+                found_infer = true;
+            } else if is_mono_name(p.type_name) && mono_arg(p.type_name) == target_tp && i < arg_tys.length() {
+
+                let argty = arg_tys.get(i);
+                let argn = ty_name(argty);
+                if is_mono_name(argn) {
+                    inferred = mono_arg(argn);
+                    found_infer = true;
+                }
+            } else if is_array_type_name(p.type_name) && array_elem_type_name(p.type_name) == target_tp && i < arg_tys.length() {
+
+                let argty2 = arg_tys.get(i);
+                let argn2 = ty_name(argty2);
+                if is_array_type_name(argn2) {
+                    inferred = array_elem_type_name(argn2);
+                    found_infer = true;
+                }
+            }
+            i = i + 1;
+        }
+        if !found_infer {
+            
+            var mi = 0;
+            while mi < params.length() && mi < arg_tys.length() {
+                let got = match_type_param(params.get(mi).type_name, ty_name(arg_tys.get(mi)), target_tp);
+                if got != "?" { return got; }
+                mi = mi + 1;
+            }
+            return "?";
+        }
+        return inferred;
+    }
+
+    fn infer_pack(&self, params: &Vec<Param>, arg_tys: &Vec<Ty>, pack: String) -> String {
+        if pack.indexOf("|") < 0 { return self.infer_one_type_param(params, arg_tys, pack); }
+        let names = pack_names(pack);
+        var out = "";
+        var k = 0;
+        while k < names.length() {
+            if k > 0 { out = out + "$"; }
+            out = out + self.infer_one_type_param(params, arg_tys, names.get(k));
+            k = k + 1;
+        }
+        return out;
+    }
+
+    fn infer_pack_from_lambdas(&mut self, tmpl: &FnDecl, args: &Vec<Expr>, arg_tys: &Vec<Ty>, tp1: String, v1: String, pack: String, partial: String) -> String {
+        let names = pack_names(pack);
+        var vals = split_n_args(partial, names.length());
+        var progress = true;
+        while progress {
+            progress = false;
+            var k = 0;
+            while k < names.length() {
+                if vals.get(k).indexOf("?") >= 0 {
+                    var joined = "";
+                    var j = 0;
+                    while j < vals.length() {
+                        if j > 0 { joined = joined + "$"; }
+                        joined = joined + vals.get(j);
+                        j = j + 1;
+                    }
+                    let got = self.infer_type_param_from_lambda(tmpl, args, arg_tys, names.get(k), tp1, v1, pack, joined);
+                    if got != "?" && got.indexOf("?") < 0 {
+                        vals.set(k, got);
+                        progress = true;
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        var out = "";
+        var m = 0;
+        while m < vals.length() {
+            if m > 0 { out = out + "$"; }
+            out = out + vals.get(m);
+            m = m + 1;
+        }
+        return out;
+    }
+
+    fn check_generic_call(&mut self, callee: String, gtmpl: FnDecl, arg_tys: Vec<Ty>, args: &Vec<Expr>) -> Ty {
+        var found_tp = "";
+        if let Some { value: tp } = gtmpl.type_param { found_tp = tp; }
+        var has_tp2call = false;
+        var found_tp2call = "";
+        if let Some { value: tp2 } = gtmpl.type_param2 { has_tp2call = true; found_tp2call = tp2; }
+        var inferred1 = self.infer_one_type_param(&gtmpl.params, &arg_tys, found_tp);
+        var inferred2 = "";
+        if has_tp2call {
+            inferred2 = self.infer_pack(&gtmpl.params, &arg_tys, found_tp2call);
+        }
+
+        if inferred1 == "?" {
+            inferred1 = self.infer_type_param_from_lambda(&gtmpl, args, &arg_tys, found_tp, found_tp, inferred1, found_tp2call, inferred2);
+        }
+        if has_tp2call && inferred2 == "?" {
+            inferred2 = self.infer_type_param_from_lambda(&gtmpl, args, &arg_tys, found_tp2call, found_tp, inferred1, found_tp2call, inferred2);
+        }
+        if has_tp2call && pack_count(found_tp2call) > 1 && inferred2.indexOf("?") >= 0 {
+            inferred2 = self.infer_pack_from_lambdas(&gtmpl, args, &arg_tys, found_tp, inferred1, found_tp2call, inferred2);
+        }
+        if inferred2.indexOf("?") >= 0 { inferred2 = "?"; }
+        if inferred1 == "?" {
+            self.error("could not infer generic type argument for call to '" + callee + "'");
+            return TyUnknown;
+        }
+        var mono_name = callee + "$" + inferred1;
+        if has_tp2call {
+            if inferred2 == "?" {
+                self.error("could not infer second generic type argument for call to '" + callee + "'");
+                return TyUnknown;
+            }
+            mono_name = mono_name + "$" + inferred2;
+        }
+        self.ensure_fn_instantiated(mono_name);
+        let sig_found = self.fn_sigs.get(mono_name);
+        if let Some { value: sig } = sig_found {
+            
+            var lambda_tys = arg_tys;
+            self.backfill_lambda_args_ty(args, &sig.param_types, &mut lambda_tys);
+            self.last_generic_mono = mono_name;
+            return sig.ret_type;
+        }
+        return TyUnknown;
+    }
+
+    fn infer_type_param_from_lambda(&mut self, tmpl: &FnDecl, args: &Vec<Expr>, arg_tys: &Vec<Ty>, target: String, tp1: String, v1: String, tp2: String, v2: String) -> String {
+        var i = 0;
+        while i < tmpl.params.length() && i < args.length() {
+            let p = tmpl.params.get(i);
+            if is_dyn_type_name_chk(p.type_name) {
+                let iname = dyn_interface_name_chk(p.type_name);
+                if is_mono_name(iname) {
+                    let itmpl_found = self.generic_interface_templates.get(mono_base(iname));
+                    if let Some { value: itmpl } = itmpl_found {
+                        if itmpl.methods.length() == 1 {
+                            var itp1 = "";
+                            if let Some { value: ia } = itmpl.type_param { itp1 = ia; }
+                            var itp2 = "";
+                            var ihas2 = false;
+                            if let Some { value: ib } = itmpl.type_param2 { itp2 = ib; ihas2 = true; }
+                            var ia1 = mono_arg(iname);
+                            var ia2 = "";
+                            if ihas2 {
+                                ia1 = mono_arg1_of2(iname);
+                                ia2 = mono_arg2_of2(iname);
+                            }
+                            let m = itmpl.methods.get(0);
+                            
+                            var inames = vec_of(itp1);
+                            var iargs = vec_of(ia1);
+                            if ihas2 {
+                                let pnames = pack_names(itp2);
+                                let pargs = split_n_args(ia2, pnames.length());
+                                var pq = 0;
+                                while pq < pnames.length() && pq < pargs.length() {
+                                    inames.push(pnames.get(pq));
+                                    iargs.push(pargs.get(pq));
+                                    pq = pq + 1;
+                                }
+                            }
+                            var is_result = false;
+
+                            var wrapped = false;
+                            var result_idx = -1;
+                            var qi = 0;
+                            while qi < inames.length() {
+                                if inames.get(qi) == m.ret_type && result_idx < 0 {
+                                    if iargs.get(qi) == target {
+                                        is_result = true;
+                                        result_idx = qi;
+                                    } else if is_mono_name(iargs.get(qi)) && mono_arg(iargs.get(qi)) == target {
+                                        is_result = true;
+                                        wrapped = true;
+                                        result_idx = qi;
+                                    }
+                                }
+                                qi = qi + 1;
+                            }
+                            if is_result && i < arg_tys.length() {
+                                
+                                let impl_arg = ty_name(arg_tys.get(i));
+                                let impl_found = self.struct_interfaces.get(impl_arg);
+                                if let Some { value: impl_names } = impl_found {
+                                    var ni = 0;
+                                    while ni < impl_names.length() {
+                                        let in_name = impl_names.get(ni);
+                                        if is_mono_name(in_name) && mono_base(in_name) == mono_base(iname) && !wrapped && result_idx >= 0 {
+                                            
+                                            if !ihas2 { return mono_arg(in_name); }
+                                            if result_idx == 0 { return mono_arg1_of2(in_name); }
+                                            let impl_pack = split_n_args(mono_arg2_of2(in_name), pack_count(itp2));
+                                            if result_idx - 1 < impl_pack.length() { return impl_pack.get(result_idx - 1); }
+                                        }
+                                        ni = ni + 1;
+                                    }
+                                }
+                            }
+                            if is_result {
+                                match args.get(i) {
+                                    Lambda { params, body } => {
+                                        if params.length() == m.params.length() {
+                                            var ptypes = empty_str_vec2();
+                                            var resolvable = true;
+                                            var pi = 0;
+                                            while pi < m.params.length() {
+                                                var pt = substitute_field_type(m.params.get(pi).type_name, itp1, ia1);
+                                                if ihas2 { pt = substitute_field_type(pt, itp2, ia2); }
+                                                if v1 != "?" && tp1 != "" { pt = substitute_field_type(pt, tp1, v1); }
+                                                if v2 != "?" && tp2 != "" { pt = substitute_field_type(pt, tp2, v2); }
+                                                
+                                                if pt == tp1 && v1 == "?" { resolvable = false; }
+                                                if pt == tp2 && tp2 != "" && v2 == "?" { resolvable = false; }
+                                                if pt.indexOf("?") >= 0 { resolvable = false; }
+                                                ptypes.push(pt);
+                                                pi = pi + 1;
+                                            }
+                                            if resolvable {
+                                                let probed = self.probe_lambda_result_type(params, &body, ptypes);
+                                                if wrapped {
+                                                    if probed != "?" && is_mono_name(probed) { return mono_arg(probed); }
+                                                    return "?";
+                                                }
+                                                return probed;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        return "?";
+    }
+
+    fn probe_lambda_result_type(&mut self, params: Vec<String>, body: &Vec<Stmt>, ptypes: Vec<String>) -> String {
+        if body.length() == 0 { return "?"; }
+        let saved_errors = self.errors.length();
+        let moved_snapshot = self.snapshot_moved_state();
+        let saved_ret_ty = self.cur_ret_ty;
+        self.cur_ret_ty = "?";
+        self.push_scope();
+        var pi = 0;
+        while pi < params.length() {
+            self.vars.register(params.get(pi), ty_from_name(ptypes.get(pi)));
+            pi = pi + 1;
+        }
+        var result = "?";
+        var si = 0;
+        var found_return = false;
+        while si < body.length() && !found_return {
+            var is_return = false;
+            match body.get(si) {
+                Return { value, line } => {
+                    is_return = true;
+                    if let Some { value: rv } = value {
+                        result = ty_name(self.check_expr(&rv));
+                    }
+                }
+                _ => {}
+            }
+            if is_return {
+                found_return = true;
+            } else {
+                self.check_stmt(body.get(si));
+            }
+            si = si + 1;
+        }
+        self.pop_scope();
+        self.cur_ret_ty = saved_ret_ty;
+        while self.errors.length() > saved_errors {
+            self.errors.pop();
+        }
+        self.restore_moved_state(moved_snapshot);
+        return result;
+    }
+
+    fn ensure_method_instantiated(&mut self, owner: String, method: String) {
+        if !is_mono_name(owner) { return; }
+        let key = owner + "#" + method;
+        let already = self.methods.get(key);
+        var exists = false;
+        if let Some { value: s } = already { exists = true; }
+        if exists { return; }
+        let base = mono_base(owner);
+        let arg = mono_arg(owner);
+        
+        var gm_found = self.generic_method_templates.get(owner + "#" + method);
+        var has_spec_tmpl = false;
+        if let Some { value: _spec } = gm_found { has_spec_tmpl = true; }
+        if !has_spec_tmpl { gm_found = self.generic_method_templates.get(base + "#" + method); }
+        if let Some { value: gm } = gm_found {
+            var found_tp = "";
+            var has_tp2m = false;
+            var tp2m = "";
+            let tmpl_found = self.generic_templates.get(base);
+            if let Some { value: tmpl } = tmpl_found {
+                found_tp = tmpl.type_param;
+                if let Some { value: tp2mv } = tmpl.type_param2 { has_tp2m = true; tp2m = tp2mv; }
+            } else {
+
+                let etmpl_found = self.generic_enum_templates.get(base);
+                if let Some { value: etmpl } = etmpl_found {
+                    found_tp = etmpl.type_param;
+                    if let Some { value: etp2mv } = etmpl.type_param2 { has_tp2m = true; tp2m = etp2mv; }
+                }
+            }
+
+            var real_argm = arg;
+            var arg2m = "";
+            if has_tp2m {
+                real_argm = mono_arg1_of2(owner);
+                arg2m = mono_arg2_of2(owner);
+            }
+            var new_params = empty_param_vec3();
+            var new_param_tys = empty_ty_vec();
+            var pi = 0;
+            while pi < gm.params.length() {
+                let p = gm.params.get(pi);
+                var pty = substitute_field_type(p.type_name, found_tp, real_argm);
+                if has_tp2m {
+                    pty = substitute_field_type(pty, tp2m, arg2m);
+                }
+                new_params.push(Param { name: p.name, type_name: pty, is_ref: p.is_ref, is_mut_ref: p.is_mut_ref });
+                new_param_tys.push(ty_from_name(pty));
+                pi = pi + 1;
+            }
+            let ret_ty_str = opt_string_or2(gm.ret_type, "Int");
+            var new_ret = substitute_field_type(ret_ty_str, found_tp, real_argm);
+            if has_tp2m {
+                new_ret = substitute_field_type(new_ret, tp2m, arg2m);
+            }
+            self.methods.register(key, FnSig { param_types: new_param_tys, ret_type: ty_from_name(new_ret) });
+            self.method_mono_needed.push(key);
+            if gm.self_consumes { self.consuming_methods.register(key, true); }
+            var substituted_body = subst_stmt_list(gm.body, found_tp, real_argm);
+            if has_tp2m {
+                substituted_body = subst_stmt_list(substituted_body, tp2m, arg2m);
+            }
+            var mono_decl = FnDecl { name: method, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: gm.self_is_mut, self_consumes: gm.self_consumes, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
+            let saved_vars = self.vars;
+            let saved_scopes = self.var_scopes;
+            let saved_moved = self.moved;
+            let saved_moved_scopes = self.moved_scopes;
+            let saved_mut_capable = self.mut_capable;
+            let saved_mut_capable_scopes = self.mut_capable_scopes;
+            let saved_ret_ty = self.cur_ret_ty;
+            self.check_method(owner, mono_decl);
+            self.vars = saved_vars;
+            self.var_scopes = saved_scopes;
+            self.moved = saved_moved;
+            self.moved_scopes = saved_moved_scopes;
+            self.mut_capable = saved_mut_capable;
+            self.mut_capable_scopes = saved_mut_capable_scopes;
+            self.cur_ret_ty = saved_ret_ty;
+        }
+    }
+}

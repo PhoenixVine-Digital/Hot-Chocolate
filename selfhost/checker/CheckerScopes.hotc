@@ -1,0 +1,342 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+
+    fn reset_var_scopes(&mut self) {
+        self.nn_names = empty_str_vec2();
+        self.nn_types = empty_str_vec2();
+        var seed = vec_of(self.vars);
+        self.var_scopes = Vec { data: seed.data, len: 0 };
+        var mseed = vec_of(self.moved);
+        self.moved_scopes = Vec { data: mseed.data, len: 0 };
+        self.moved = registry_new("__init__", false);
+        var mcseed = vec_of(self.mut_capable);
+        self.mut_capable_scopes = Vec { data: mcseed.data, len: 0 };
+        self.mut_capable = registry_new("__init__", false);
+    }
+
+    fn push_scope(&mut self) {
+        self.var_scopes.push(self.vars);
+        self.vars = registry_new("__init__", TyUnknown);
+        self.moved_scopes.push(self.moved);
+        self.moved = registry_new("__init__", false);
+        self.mut_capable_scopes.push(self.mut_capable);
+        self.mut_capable = registry_new("__init__", false);
+    }
+
+    fn pop_scope(&mut self) {
+        self.vars = self.var_scopes.pop();
+        self.moved = self.moved_scopes.pop();
+        self.mut_capable = self.mut_capable_scopes.pop();
+    }
+
+    fn mark_moved(&mut self, name: String) {
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found {
+            self.moved.register(name, true);
+            return;
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            let scope = self.var_scopes.get(i);
+            let found2 = scope.get(name);
+            if let Some { value: _v2 } = found2 {
+                let frame = self.moved_scopes.get(i);
+                frame.register(name, true);
+                return;
+            }
+            i = i - 1;
+        }
+    }
+
+    fn unmark_moved(&mut self, name: String) {
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found {
+            self.moved.register(name, false);
+            return;
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            let scope = self.var_scopes.get(i);
+            let found2 = scope.get(name);
+            if let Some { value: _v2 } = found2 {
+                let frame = self.moved_scopes.get(i);
+                frame.register(name, false);
+                return;
+            }
+            i = i - 1;
+        }
+    }
+
+    fn is_moved(&mut self, name: String) -> Bool {
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found {
+            let mf = self.moved.get(name);
+            if let Some { value: m } = mf { return m; }
+            return false;
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            let scope = self.var_scopes.get(i);
+            let found2 = scope.get(name);
+            if let Some { value: _v2 } = found2 {
+                let frame = self.moved_scopes.get(i);
+                let mf2 = frame.get(name);
+                if let Some { value: m2 } = mf2 { return m2; }
+                return false;
+            }
+            i = i - 1;
+        }
+        return false;
+    }
+
+    fn mark_mut_capable(&mut self, name: String, val: Bool) {
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found {
+            self.mut_capable.register(name, val);
+            return;
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            let scope = self.var_scopes.get(i);
+            let found2 = scope.get(name);
+            if let Some { value: _v2 } = found2 {
+                let frame = self.mut_capable_scopes.get(i);
+                frame.register(name, val);
+                return;
+            }
+            i = i - 1;
+        }
+    }
+
+    fn is_mut_capable(&mut self, name: String) -> Bool {
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found {
+            let mf = self.mut_capable.get(name);
+            if let Some { value: m } = mf { return m; }
+            return false;
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            let scope = self.var_scopes.get(i);
+            let found2 = scope.get(name);
+            if let Some { value: _v2 } = found2 {
+                let frame = self.mut_capable_scopes.get(i);
+                let mf2 = frame.get(name);
+                if let Some { value: m2 } = mf2 { return m2; }
+                return false;
+            }
+            i = i - 1;
+        }
+        return false;
+    }
+
+    fn check_borrow_rules(&mut self, names: Vec<String>, is_mut: Vec<Bool>, present: Vec<Bool>, context: String) {
+        var i = 0;
+        while i < names.length() {
+            if present.get(i) && is_mut.get(i) {
+
+                let borrowed = names.get(i);
+                var is_resource_static = false;
+                if borrowed.length() > 11 && borrowed.substring(0, 11) == "__resource_" { is_resource_static = true; }
+                if !is_resource_static && !self.is_mut_capable(borrowed) {
+                    self.error("cannot borrow '" + names.get(i) + "' as mutable in " + context + " -- it's not a 'var' local, an '&mut'-borrowed param, or '&mut self'");
+                }
+            }
+            i = i + 1;
+        }
+        var j = 0;
+        while j < names.length() {
+            if present.get(j) {
+                var k = j + 1;
+                while k < names.length() {
+                    if present.get(k) && names.get(j) == names.get(k) {
+                        if is_mut.get(j) || is_mut.get(k) {
+                            self.error("cannot borrow '" + names.get(j) + "' as mutable more than once, or alongside another borrow of it, within the same " + context);
+                        }
+                    }
+                    k = k + 1;
+                }
+            }
+            j = j + 1;
+        }
+    }
+
+    fn move_check_consumed(&mut self, e: &Expr, ty_name0: String) {
+        if is_copy_ty_name_chk(ty_name0) { return; }
+        match e {
+            Ident { name } => {
+                if check_only_mode {
+                    let found = span_lookup(e);
+                    if found != null {
+                        let sp = found as Span;
+                        self.move_sites.register(name, "{sp.start}:{sp.end}:{self.move_ctx}");
+                    }
+                }
+                self.mark_moved(name);
+            }
+            _ => {}
+        }
+    }
+
+    fn snapshot_moved_state(&mut self) -> Vec<Registry<Bool>> {
+        var out = vec_of(clone_bool_registry_chk(self.moved));
+        var i = 0;
+        while i < self.moved_scopes.length() {
+            out.push(clone_bool_registry_chk(self.moved_scopes.get(i)));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn restore_moved_state(&mut self, snap: Vec<Registry<Bool>>) {
+        self.moved = snap.get(0);
+        var i = 1;
+        while i < snap.length() {
+            self.moved_scopes.set(i - 1, snap.get(i));
+            i = i + 1;
+        }
+    }
+
+    fn union_moved_into_current(&mut self, other: Vec<Registry<Bool>>) {
+        or_true_entries_chk(self.moved, other.get(0));
+        var i = 0;
+        while i < self.moved_scopes.length() {
+            or_true_entries_chk(self.moved_scopes.get(i), other.get(i + 1));
+            i = i + 1;
+        }
+    }
+
+    fn merge_if_moved(&mut self, then_snap: Vec<Registry<Bool>>, then_diverges: Bool, else_diverges: Bool) {
+        if then_diverges && else_diverges {
+
+            return;
+        }
+        if then_diverges {
+
+            return;
+        }
+        if else_diverges {
+
+            self.restore_moved_state(then_snap);
+            return;
+        }
+
+        self.union_moved_into_current(then_snap);
+    }
+
+    fn lookup_var(&mut self, name: String) -> Option<Ty> {
+        let raw = self.lookup_var_raw(name);
+        if self.nn_names.length() == 0 || !self.nn_has_name(name) { return raw; }
+        if let Some { value: t } = raw {
+            let tn = ty_name(t);
+            if is_nullable_type_name(tn) && self.nn_has(name, tn) {
+                return Option<Ty>::Some { value: ty_from_name(strip_nullable(tn)) };
+            }
+            return Option<Ty>::Some { value: ty_from_name(tn) };
+        }
+        return Option<Ty>::None {};
+    }
+
+    fn nn_has_name(&self, name: String) -> Bool {
+        var i = 0;
+        while i < self.nn_names.length() {
+            if self.nn_names.get(i) == name { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn nn_has(&self, name: String, orig: String) -> Bool {
+        var i = 0;
+        while i < self.nn_names.length() {
+            if self.nn_names.get(i) == name && self.nn_types.get(i) == orig { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn nn_remove(&mut self, name: String) {
+        if !self.nn_has_name(name) { return; }
+        var names = empty_str_vec2();
+        var types = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_names.length() {
+            if self.nn_names.get(i) != name {
+                names.push(self.nn_names.get(i));
+                types.push(self.nn_types.get(i));
+            }
+            i = i + 1;
+        }
+        self.nn_names = names;
+        self.nn_types = types;
+    }
+
+    fn nn_apply(&mut self, names: &Vec<String>) {
+        var i = 0;
+        while i < names.length() {
+            let name = names.get(i);
+            i = i + 1;
+            let declared = self.lookup_var_raw(name);
+            if let Some { value: dt } = declared {
+                let dn = ty_name(dt);
+                if is_nullable_type_name(dn) && !self.nn_has(name, dn) {
+                    self.nn_names.push(name);
+                    self.nn_types.push(dn);
+                }
+            }
+        }
+    }
+
+    fn nn_snapshot_names(&self) -> Vec<String> {
+        var out = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_names.length() { out.push(self.nn_names.get(i)); i = i + 1; }
+        return out;
+    }
+
+    fn nn_snapshot_types(&self) -> Vec<String> {
+        var out = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_types.length() { out.push(self.nn_types.get(i)); i = i + 1; }
+        return out;
+    }
+
+    fn nn_keep_only(&mut self, before_names: &Vec<String>, before_types: &Vec<String>) {
+        var names = empty_str_vec2();
+        var types = empty_str_vec2();
+        var i = 0;
+        while i < self.nn_names.length() {
+            var was_before = false;
+            var j = 0;
+            while j < before_names.length() {
+                if before_names.get(j) == self.nn_names.get(i) && before_types.get(j) == self.nn_types.get(i) { was_before = true; }
+                j = j + 1;
+            }
+            if was_before {
+                names.push(self.nn_names.get(i));
+                types.push(self.nn_types.get(i));
+            }
+            i = i + 1;
+        }
+        self.nn_names = names;
+        self.nn_types = types;
+    }
+
+    fn lookup_var_raw(&mut self, name: String) -> Option<Ty> {
+        let found = self.vars.get(name);
+        if let Some { value: t } = found {
+            return Option<Ty>::Some { value: t };
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            let scope = self.var_scopes.get(i);
+            let f2 = scope.get(name);
+            if let Some { value: t2 } = f2 {
+                return Option<Ty>::Some { value: t2 };
+            }
+            i = i - 1;
+        }
+        return Option<Ty>::None {};
+    }
+}

@@ -1,0 +1,260 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn macro_decl(&mut self) {
+        self.expect(MACRO);
+        let name = self.expect(IDENT).text;
+        if str_vec_contains_ts(&self.macro_names, name) {
+            throw ParseError::new("macro '" + name + "' is declared more than once");
+        }
+        self.expect(LPAREN);
+        var params = empty_str_vec();
+        if !self.check(RPAREN) {
+            params.push(self.expect(IDENT).text);
+            while self.match_kind(COMMA) {
+                params.push(self.expect(IDENT).text);
+            }
+        }
+        self.expect(RPAREN);
+        self.expect(LBRACE);
+        self.macro_names.push(name);
+        self.macro_param_counts.push(params.length());
+        var pi = 0;
+        while pi < params.length() {
+            self.macro_param_names.push(params.get(pi));
+            pi = pi + 1;
+        }
+        if self.check(RBRACE) {
+
+            self.advance();
+            self.macro_is_stmt.push(true);
+            self.macro_bodies.push(IntLit { value: 0 });
+            self.macro_stmt_counts.push(0);
+            self.macro_item_kind.push("");
+            self.macro_item_fns.push(placeholder_fn_decl());
+            self.macro_item_name_param.push("");
+            return;
+        }
+        if self.check(FN) {
+
+            let template = self.fn_decl();
+            self.expect(RBRACE);
+            if !str_vec_contains_ts(&params, template.name) {
+                throw ParseError::new("item macro '" + name + "': its own fn's name ('" + template.name + "') must be one of its declared params, so each call site ('" + name + "!(my_name, ...)') can give the generated fn its own real name");
+            }
+            self.macro_is_stmt.push(false);
+            self.macro_bodies.push(IntLit { value: 0 });
+            self.macro_stmt_counts.push(0);
+            self.macro_item_kind.push("fn");
+            self.macro_item_fns.push(template);
+            self.macro_item_name_param.push(template.name);
+            return;
+        }
+        if self.macro_body_is_stmt_list() {
+            var body_stmts = empty_stmt_vec();
+            while !self.check(RBRACE) {
+                body_stmts.push(self.statement());
+            }
+            self.expect(RBRACE);
+            self.macro_is_stmt.push(true);
+            self.macro_bodies.push(IntLit { value: 0 });
+            self.macro_stmt_counts.push(body_stmts.length());
+            var si = 0;
+            while si < body_stmts.length() {
+                self.macro_stmt_bodies.push(body_stmts.get(si));
+                si = si + 1;
+            }
+            self.macro_item_kind.push("");
+            self.macro_item_fns.push(placeholder_fn_decl());
+            self.macro_item_name_param.push("");
+        } else {
+            let body = self.expression();
+            self.expect(RBRACE);
+            self.macro_is_stmt.push(false);
+            self.macro_bodies.push(body);
+            self.macro_stmt_counts.push(0);
+            self.macro_item_kind.push("");
+            self.macro_item_fns.push(placeholder_fn_decl());
+            self.macro_item_name_param.push("");
+        }
+    }
+
+    fn macro_body_is_stmt_list(&self) -> Bool {
+        var depth = 0;
+        var i = self.pos;
+        while i < self.tokens.length() {
+            let k = self.tokens.get(i).kind;
+            if k == LBRACE || k == LPAREN || k == LBRACKET {
+                depth = depth + 1;
+            } else if k == RPAREN || k == RBRACKET {
+                depth = depth - 1;
+            } else if k == RBRACE {
+                if depth == 0 { return false; }
+                depth = depth - 1;
+            } else if k == SEMI && depth == 0 {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn find_macro_index(&self, name: String) -> Int {
+        var idx = -1;
+        var i = 0;
+        while i < self.macro_names.length() {
+            if self.macro_names.get(i) == name { idx = i; }
+            i = i + 1;
+        }
+        return idx;
+    }
+
+    fn is_stmt_macro_ahead(&self) -> Bool {
+        if !self.check(IDENT) { return false; }
+        if self.pos + 2 >= self.tokens.length() { return false; }
+        if self.tokens.get(self.pos + 1).kind != BANG { return false; }
+        if self.tokens.get(self.pos + 2).kind != LPAREN { return false; }
+        let idx = self.find_macro_index(self.peek().text);
+        if idx == -1 { return false; }
+        return self.macro_is_stmt.get(idx);
+    }
+
+    fn is_item_macro_ahead(&self) -> Bool {
+        if !self.check(IDENT) { return false; }
+        if self.pos + 2 >= self.tokens.length() { return false; }
+        if self.tokens.get(self.pos + 1).kind != BANG { return false; }
+        if self.tokens.get(self.pos + 2).kind != LPAREN { return false; }
+        let idx = self.find_macro_index(self.peek().text);
+        if idx == -1 { return false; }
+        return self.macro_item_kind.get(idx) != "";
+    }
+
+    fn expand_macro(&mut self, name: String, args: Vec<Expr>) -> Expr {
+        let idx = self.find_macro_index(name);
+        if idx == -1 {
+            throw ParseError::new("no macro named '" + name + "' (macros must be declared earlier in the same file)");
+        }
+        if self.macro_is_stmt.get(idx) {
+            throw ParseError::new("macro '" + name + "' is a statement macro (its body is a statement list, not one expression) -- it can only be called at statement position, 'name!(args);', not used as a value");
+        }
+        if self.macro_item_kind.get(idx) != "" {
+            throw ParseError::new("macro '" + name + "' is an item macro (its body declares a top-level fn) -- it can only be called at top level, 'name!(args);', not used as a value or a statement inside a fn body");
+        }
+        var offset = 0;
+        var oi = 0;
+        while oi < idx {
+            offset = offset + self.macro_param_counts.get(oi);
+            oi = oi + 1;
+        }
+        let pcount = self.macro_param_counts.get(idx);
+        if args.length() != pcount {
+            throw ParseError::new("macro '" + name + "' expects " + JString3::valueOf(pcount) + " argument(s), got " + JString3::valueOf(args.length()));
+        }
+        var pnames = empty_str_vec();
+        var pj = 0;
+        while pj < pcount {
+            pnames.push(self.macro_param_names.get(offset + pj));
+            pj = pj + 1;
+        }
+        let body = self.macro_bodies.get(idx);
+        return subst_macro_expr(body, &pnames, &args, &empty_str_vec(), &empty_str_vec());
+    }
+
+    fn expand_stmt_macro(&mut self, name: String, args: Vec<Expr>) -> Vec<Stmt> {
+        let idx = self.find_macro_index(name);
+        if idx == -1 {
+            throw ParseError::new("no macro named '" + name + "' (macros must be declared earlier in the same file)");
+        }
+        var poffset = 0;
+        var oi = 0;
+        while oi < idx {
+            poffset = poffset + self.macro_param_counts.get(oi);
+            oi = oi + 1;
+        }
+        let pcount = self.macro_param_counts.get(idx);
+        if args.length() != pcount {
+            throw ParseError::new("macro '" + name + "' expects " + JString3::valueOf(pcount) + " argument(s), got " + JString3::valueOf(args.length()));
+        }
+        var pnames = empty_str_vec();
+        var pj = 0;
+        while pj < pcount {
+            pnames.push(self.macro_param_names.get(poffset + pj));
+            pj = pj + 1;
+        }
+        var soffset = 0;
+        var si2 = 0;
+        while si2 < idx {
+            soffset = soffset + self.macro_stmt_counts.get(si2);
+            si2 = si2 + 1;
+        }
+        let scount = self.macro_stmt_counts.get(idx);
+        var body_stmts = empty_stmt_vec();
+        var sj = 0;
+        while sj < scount {
+            body_stmts.push(self.macro_stmt_bodies.get(soffset + sj));
+            sj = sj + 1;
+        }
+
+        self.macro_expansion_counter = self.macro_expansion_counter + 1;
+        let suffix = "__mexp" + JString3::valueOf(self.macro_expansion_counter);
+        var rnames = empty_str_vec();
+        var rvals = empty_str_vec();
+        var ti = 0;
+        while ti < body_stmts.length() {
+            match body_stmts.get(ti) {
+                Let { name: lname, mutable, init, declared_type, line } => {
+                    rnames.push(lname);
+                    rvals.push(lname + suffix);
+                }
+                _ => {}
+            }
+            ti = ti + 1;
+        }
+        return subst_macro_stmt_list(body_stmts, &pnames, &args, &rnames, &rvals);
+    }
+
+    fn expand_item_macro(&mut self, name: String, args: Vec<Expr>) -> FnDecl {
+        let idx = self.find_macro_index(name);
+        if idx == -1 {
+            throw ParseError::new("no macro named '" + name + "' (macros must be declared earlier in the same file)");
+        }
+        if self.macro_item_kind.get(idx) != "fn" {
+            throw ParseError::new("macro '" + name + "' isn't an item macro -- it can't be called at top level to generate a declaration");
+        }
+        var poffset = 0;
+        var oi = 0;
+        while oi < idx {
+            poffset = poffset + self.macro_param_counts.get(oi);
+            oi = oi + 1;
+        }
+        let pcount = self.macro_param_counts.get(idx);
+        if args.length() != pcount {
+            throw ParseError::new("macro '" + name + "' expects " + JString3::valueOf(pcount) + " argument(s), got " + JString3::valueOf(args.length()));
+        }
+        var pnames = empty_str_vec();
+        var pj = 0;
+        while pj < pcount {
+            pnames.push(self.macro_param_names.get(poffset + pj));
+            pj = pj + 1;
+        }
+        let name_param = self.macro_item_name_param.get(idx);
+        var npi = -1;
+        var nk = 0;
+        while nk < pnames.length() {
+            if pnames.get(nk) == name_param { npi = nk; }
+            nk = nk + 1;
+        }
+        let name_arg = args.get(npi);
+        var real_name = "";
+        match name_arg {
+            Ident { name: an } => { real_name = an; }
+            _ => {
+                throw ParseError::new("macro '" + name + "'s name parameter ('" + name_param + "') needs a bare identifier argument, e.g. '" + name + "!(my_name, ...)', not an arbitrary expression");
+            }
+        }
+        let template = self.macro_item_fns.get(idx);
+        let subst_body = subst_macro_stmt_list(template.body, &pnames, &args, &empty_str_vec(), &empty_str_vec());
+        return FnDecl { name: real_name, params: template.params, ret_type: template.ret_type, body: subst_body, type_param: template.type_param, type_bounds: template.type_bounds, self_is_mut: template.self_is_mut, self_consumes: template.self_consumes, type_param2: template.type_param2, type_bounds2: template.type_bounds2 };
+    }
+}

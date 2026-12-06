@@ -1,0 +1,611 @@
+module hc.selfhost.driver;
+
+pub static BUILD_SIDE: JStringBuilderNd = JStringBuilderNd::new();
+
+pub fn side_copy(t: &Token) -> Token {
+    return Token { kind: t.kind, text: t.text, line: t.line };
+}
+
+pub fn side_is_decl_kw(k: TokType) -> Bool {
+    return k == FN || k == STRUCT || k == ENUM || k == STATIC || k == INTERFACE || k == IMPL || k == EXTERN || k == UNIT || k == TYPESTATE || k == ARENA;
+}
+
+pub fn side_has_markers(toks: &Vec<Token>) -> Bool {
+    var i = 0;
+    while i + 1 < toks.length() {
+        if toks.get(i).kind == AT && toks.get(i + 1).kind == IDENT && (toks.get(i + 1).text == "server" || toks.get(i + 1).text == "client") { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn side_match(toks: &Vec<Token>, open_at: Int) -> Int {
+    var nest = 0;
+    var i = open_at;
+    while i < toks.length() {
+        let k = toks.get(i).kind;
+        if k == LPAREN || k == LBRACE || k == LBRACKET { nest = nest + 1; }
+        else if k == RPAREN || k == RBRACE || k == RBRACKET {
+            nest = nest - 1;
+            if nest == 0 { return i; }
+        }
+        i = i + 1;
+    }
+    return toks.length() - 1;
+}
+
+pub fn side_find_top(toks: &Vec<Token>, from: Int, kind: TokType) -> Int {
+    var i = from;
+    while i < toks.length() {
+        let k = toks.get(i).kind;
+        if k == kind { return i; }
+        if k == LPAREN || k == LBRACE || k == LBRACKET { i = side_match(toks, i); }
+        else if k == RBRACE || k == RPAREN || k == RBRACKET { return -1; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub fn side_nested_end(toks: &Vec<Token>, at: Int) -> Int {
+    let k = toks.get(at).kind;
+    if k == LBRACE { return side_match(toks, at); }
+    if k == IF {
+        var lb = side_find_top(toks, at, LBRACE);
+        if lb < 0 { return at; }
+        var e = side_match(toks, lb);
+        while e + 1 < toks.length() && toks.get(e + 1).kind == ELSE {
+            if e + 2 < toks.length() && toks.get(e + 2).kind == IF {
+                lb = side_find_top(toks, e + 2, LBRACE);
+            } else {
+                lb = e + 2;
+            }
+            if lb < 0 || lb >= toks.length() { return e; }
+            e = side_match(toks, lb);
+        }
+        return e;
+    }
+    if k == WHILE || k == FOR || (k == IDENT && (toks.get(at).text == "loop" || toks.get(at).text == "sequence")) {
+        let lb = side_find_top(toks, at, LBRACE);
+        if lb < 0 { return at; }
+        return side_match(toks, lb);
+    }
+    if k == FN || k == AT || k == PUB || k == PRIV {
+        
+        var i = at;
+        while i < toks.length() {
+            let kk = toks.get(i).kind;
+            if kk == LBRACE { return side_match(toks, i); }
+            if kk == SEMI { return i; }
+            if kk == LPAREN || kk == LBRACKET { i = side_match(toks, i); }
+            i = i + 1;
+        }
+        return toks.length() - 1;
+    }
+    if k == IDENT && at + 1 < toks.length() && toks.get(at + 1).kind == COLON {
+        
+        var i = at;
+        while i < toks.length() {
+            let kk = toks.get(i).kind;
+            if kk == COMMA { return i; }
+            if kk == RBRACE { return i - 1; }
+            if kk == LPAREN || kk == LBRACE || kk == LBRACKET { i = side_match(toks, i); }
+            i = i + 1;
+        }
+        return toks.length() - 1;
+    }
+    let semi = side_find_top(toks, at, SEMI);
+    if semi < 0 { return at; }
+    return semi;
+}
+
+pub fn side_check_cut_let(toks: &Vec<Token>, from: Int, cut_end: Int, marker: String, side: String, path: String) {
+    if toks.get(from).kind != LET && toks.get(from).kind != VAR { return; }
+    if from + 1 >= toks.length() || toks.get(from + 1).kind != IDENT { return; }
+    let name = toks.get(from + 1).text;
+    var depth = 0;
+    var i = cut_end + 1;
+    while i < toks.length() {
+        let tk = toks.get(i);
+        if tk.kind == LBRACE { depth = depth + 1; }
+        else if tk.kind == RBRACE {
+            depth = depth - 1;
+            if depth < 0 { return; }
+        } else if tk.kind == AT && i + 1 < toks.length() && toks.get(i + 1).kind == IDENT && (toks.get(i + 1).text == "server" || toks.get(i + 1).text == "client") {
+            if toks.get(i + 1).text != side {
+                
+                i = side_nested_end(toks, i + 2) + 1;
+                continue;
+            }
+        } else if (tk.kind == LET || tk.kind == VAR) && i + 1 < toks.length() && toks.get(i + 1).kind == IDENT && toks.get(i + 1).text == name && depth == 0 {
+            return;
+        } else if tk.kind == IDENT && tk.text == name && toks.get(i - 1).kind != DOT && toks.get(i - 1).kind != COLONCOLON && toks.get(i - 1).kind != FN
+                && !(i + 1 < toks.length() && toks.get(i + 1).kind == COLON && (toks.get(i - 1).kind == LBRACE || toks.get(i - 1).kind == COMMA)) {
+            throw ParseError::new(path + ":" + JString3::valueOf(tk.line) + ": '" + name + "' is declared by a @" + marker + " statement, which a " + side + " build leaves out, but it is used here (mark this code @" + marker + " too)");
+        }
+        i = i + 1;
+    }
+}
+
+pub fn side_nested(toks: &Vec<Token>, side: String, removed: &mut Vec<String>, path: String) -> Vec<Token> {
+    var out = empty_token_vec_ev();
+    var i = 0;
+    while i < toks.length() {
+        let tk = toks.get(i);
+        if tk.kind == AT && i + 2 < toks.length() && toks.get(i + 1).kind == IDENT && (toks.get(i + 1).text == "server" || toks.get(i + 1).text == "client") {
+            if side == "" || toks.get(i + 1).text == side {
+                i = i + 2;
+                continue;
+            }
+            
+            var fj = i + 2;
+            if fj < toks.length() && (toks.get(fj).kind == PUB || toks.get(fj).kind == PRIV) { fj = fj + 1; }
+            if fj + 1 < toks.length() && toks.get(fj).kind == FN && toks.get(fj + 1).kind == IDENT { removed.push("m:" + toks.get(fj + 1).text); }
+            let cut_end = side_nested_end(toks, i + 2);
+            side_check_cut_let(toks, i + 2, cut_end, toks.get(i + 1).text, side, path);
+            i = cut_end + 1;
+            continue;
+        }
+        out.push(side_copy(&tk));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn side_note_kept(toks: &Vec<Token>, removed: &mut Vec<String>) {
+    var i = 1;
+    while i + 1 < toks.length() {
+        if toks.get(i).kind == FN && toks.get(i + 1).kind == IDENT { removed.push("k:" + toks.get(i + 1).text); }
+        i = i + 1;
+    }
+}
+
+pub fn side_process(toks: &Vec<Token>, side: String, check: &Vec<String>, path: String, removed: &mut Vec<String>) -> Vec<Token> {
+    if !side_has_markers(toks) && check.length() == 0 {
+        if side != "" { side_note_kept(toks, removed); }
+        return toks;
+    }
+    var out = empty_token_vec_ev();
+    var depth = 0;
+    var start = 0;
+    var i = 0;
+    while i < toks.length() {
+        let k = toks.get(i).kind;
+        var end = -1;
+        if k == LBRACE {
+            depth = depth + 1;
+        } else if k == RBRACE {
+            depth = depth - 1;
+            if depth == 0 {
+                end = i;
+                if i + 1 < toks.length() && toks.get(i + 1).kind == SEMI { end = i + 1; }
+            }
+        } else if k == SEMI && depth == 0 {
+            end = i;
+        } else if k == EOF {
+            end = i;
+        }
+        if end < 0 {
+            i = i + 1;
+            continue;
+        }
+        
+        var head = -1;
+        var j = start;
+        while j <= end && head < 0 {
+            if side_is_decl_kw(toks.get(j).kind) { head = j; }
+            j = j + 1;
+        }
+        var item_side = "";
+        var has_rpc = false;
+        var side_at = -1;
+        if head >= 0 {
+            j = start;
+            while j < head {
+                if toks.get(j).kind == AT && toks.get(j + 1).kind == IDENT {
+                    let w = toks.get(j + 1).text;
+                    if w == "server" || w == "client" { item_side = w; side_at = j; }
+                    if w == "rpc" { has_rpc = true; }
+                }
+                j = j + 1;
+            }
+        }
+        if item_side == "" {
+            j = start;
+            while j <= end {
+                out.push(side_copy(&toks.get(j)));
+                j = j + 1;
+            }
+        } else if side == "" || item_side == side {
+            
+            j = start;
+            while j <= end {
+                if j == side_at || j == side_at + 1 {
+                    j = j + 1;
+                    continue;
+                }
+                out.push(side_copy(&toks.get(j)));
+                j = j + 1;
+            }
+        } else if has_rpc && toks.get(head).kind == FN {
+            
+            var lb = head;
+            while lb <= end && toks.get(lb).kind != LBRACE { lb = lb + 1; }
+            j = start;
+            while j <= lb {
+                if j == side_at || j == side_at + 1 {
+                    j = j + 1;
+                    continue;
+                }
+                out.push(side_copy(&toks.get(j)));
+                j = j + 1;
+            }
+            out.push(Token { kind: RBRACE, text: "}", line: toks.get(lb).line });
+        } else {
+            var nj = head + 1;
+            while nj <= end && toks.get(nj).kind != IDENT { nj = nj + 1; }
+            if nj <= end {
+                if toks.get(head).kind == FN { removed.push("f:" + toks.get(nj).text); } else { removed.push("t:" + toks.get(nj).text); }
+            }
+        }
+        start = end + 1;
+        i = end + 1;
+    }
+    out = side_nested(&out, side, removed, path);
+    if check.length() == 0 && side != "" { side_note_kept(&out, removed); }
+    if check.length() > 0 {
+        var ti = 0;
+        while ti < out.length() {
+            let tk = out.get(ti);
+            if tk.kind == IDENT && ti > 0 && out.get(ti - 1).kind == DOT && str_vec_contains(check, "m:" + tk.text) && !str_vec_contains(check, "k:" + tk.text) && ti + 1 < out.length() && out.get(ti + 1).kind == LPAREN {
+                var other_m = "client";
+                if side == "client" { other_m = "server"; }
+                throw ParseError::new(path + ":" + JString3::valueOf(tk.line) + ": method '" + tk.text + "' is @" + other_m + " code, which a " + side + " build leaves out, but it is called here");
+            }
+            if tk.kind == IDENT && (ti == 0 || (out.get(ti - 1).kind != DOT && out.get(ti - 1).kind != FN)) {
+                var other = "client";
+                if side == "client" { other = "server"; }
+                if str_vec_contains(check, "f:" + tk.text) && ti + 1 < out.length() && out.get(ti + 1).kind == LPAREN {
+                    throw ParseError::new(path + ":" + JString3::valueOf(tk.line) + ": '" + tk.text + "' is @" + other + " code, which a " + side + " build leaves out, but it is used here");
+                }
+                if str_vec_contains(check, "t:" + tk.text) && (ti == 0 || out.get(ti - 1).kind != COLONCOLON) {
+                    throw ParseError::new(path + ":" + JString3::valueOf(tk.line) + ": '" + tk.text + "' is @" + other + " code, which a " + side + " build leaves out, but it is used here");
+                }
+            }
+            ti = ti + 1;
+        }
+    }
+    return out;
+}
+
+pub fn side_file_tokens(toks: Vec<Token>, path: String) -> Vec<Token> {
+    let side = BUILD_SIDE.toString();
+    if !side_has_markers(&toks) { return toks; }
+    var removed = empty_str_vec2();
+    var none = empty_str_vec2();
+    let first = side_process(&toks, side, &none, path, &mut removed);
+    if removed.length() == 0 { return first; }
+    var ignore = empty_str_vec2();
+    return side_process(&toks, side, &removed, path, &mut ignore);
+}
+
+pub struct ScopeInfo {
+    
+    decl_names: Vec<String>,
+    decl_modules: Vec<String>,
+    
+    conflicts: Vec<String>,
+    
+    side_removed: Vec<String>,
+}
+
+pub fn scope_mangle(modname: String, name: String) -> String {
+    if modname == "" { return name; }
+    var out = "";
+    var i = 0;
+    while i < modname.length() {
+        let c = modname.codePointAt(i);
+        if c == CP_DOT { out = out + "_"; } else { out = out + codepoint_to_string(c); }
+        i = i + 1;
+    }
+    return out + "_" + name;
+}
+
+pub fn scope_scan_tokens(toks: &Vec<Token>, names: &mut Vec<String>) -> String {
+    var modname = "";
+    var depth = 0;
+    var i = 0;
+    while i < toks.length() {
+        let k = toks.get(i).kind;
+        if k == LBRACE { depth = depth + 1; }
+        else if k == RBRACE { depth = depth - 1; }
+        else if depth == 0 && k == MODULE && modname == "" {
+            var j = i + 1;
+            var m = "";
+            while j < toks.length() && toks.get(j).kind != SEMI {
+                m = m + toks.get(j).text;
+                j = j + 1;
+            }
+            modname = m;
+        } else if depth == 0 && (k == STRUCT || k == ENUM || k == INTERFACE) && i + 1 < toks.length() && toks.get(i + 1).kind == IDENT {
+            names.push(toks.get(i + 1).text);
+        } else if depth == 0 && k == FN && i + 1 < toks.length() && toks.get(i + 1).kind == IDENT {
+            
+            names.push("fn:" + toks.get(i + 1).text);
+        } else if depth == 0 && k == STATIC && i + 1 < toks.length() && toks.get(i + 1).kind == IDENT {
+            names.push("st:" + toks.get(i + 1).text);
+        }
+        i = i + 1;
+    }
+    return modname;
+}
+
+pub fn empty_token_vec_ev() -> Vec<Token> {
+    var v = vec_of(Token { kind: EOF, text: "", line: 0 });
+    v.clear();
+    return v;
+}
+
+pub fn scope_lex(path: String) -> Vec<Token> {
+    var lex = lexer_new(read_source_file(path));
+    return lex.tokenize();
+}
+
+pub fn build_scope(files: &Vec<String>) -> ScopeInfo {
+    var decl_names = empty_str_vec2();
+    var decl_modules = empty_str_vec2();
+    var side_removed = empty_str_vec2();
+    var fi = 0;
+    while fi < files.length() {
+        let raw = scope_lex(files.get(fi));
+        var no_check = empty_str_vec2();
+        let toks = side_process(&raw, BUILD_SIDE.toString(), &no_check, files.get(fi), &mut side_removed);
+        var names = empty_str_vec2();
+        let modname = scope_scan_tokens(&toks, &mut names);
+        var ni = 0;
+        while ni < names.length() {
+            decl_names.push(names.get(ni));
+            decl_modules.push(modname);
+            ni = ni + 1;
+        }
+        fi = fi + 1;
+    }
+    var conflicts = empty_str_vec2();
+    var a = 0;
+    while a < decl_names.length() {
+        var b = a + 1;
+        while b < decl_names.length() {
+            if decl_names.get(a) == decl_names.get(b) && decl_modules.get(a) != decl_modules.get(b) && !str_vec_contains(&conflicts, decl_names.get(a)) {
+                conflicts.push(decl_names.get(a));
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return ScopeInfo { decl_names: decl_names, decl_modules: decl_modules, conflicts: conflicts, side_removed: side_removed };
+}
+
+pub fn scope_any_module(scope: &ScopeInfo) -> Bool {
+    var i = 0;
+    while i < scope.decl_modules.length() {
+        if scope.decl_modules.get(i) != "" { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn scope_declared_in(scope: &ScopeInfo, modname: String, name: String) -> Bool {
+    var i = 0;
+    while i < scope.decl_names.length() {
+        if scope.decl_names.get(i) == name && scope.decl_modules.get(i) == modname { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn scope_modules_of(scope: &ScopeInfo, name: String) -> String {
+    var out = "";
+    var i = 0;
+    while i < scope.decl_names.length() {
+        if scope.decl_names.get(i) == name {
+            var m = scope.decl_modules.get(i);
+            if m == "" { m = "(no module)"; }
+            if out != "" { out = out + ", "; }
+            out = out + m;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn scope_file_tokens(path: String, scope: &ScopeInfo) -> Vec<Token> {
+    let raw_toks = scope_lex(path);
+    var side_ignore = empty_str_vec2();
+    let toks = side_process(&raw_toks, BUILD_SIDE.toString(), &scope.side_removed, path, &mut side_ignore);
+    var own_names = empty_str_vec2();
+    let modname = scope_scan_tokens(&toks, &mut own_names);
+    
+    var alias_names = empty_str_vec2();
+    var alias_targets = empty_str_vec2();
+    var skip = empty_int_vec_ev();
+    var i = 0;
+    while i < toks.length() {
+        if toks.get(i).kind == IDENT && toks.get(i).text == "import" && i + 1 < toks.length() && toks.get(i + 1).kind == IDENT && (i == 0 || toks.get(i - 1).kind == SEMI || toks.get(i - 1).kind == RBRACE) {
+            var j = i + 1;
+            var segs = empty_str_vec2();
+            segs.push(toks.get(j).text);
+            j = j + 1;
+            while j + 1 < toks.length() && toks.get(j).kind == DOT && toks.get(j + 1).kind == IDENT {
+                segs.push(toks.get(j + 1).text);
+                j = j + 2;
+            }
+            
+            if segs.length() >= 1 && j + 2 < toks.length() && toks.get(j).kind == DOT && toks.get(j + 1).kind == STAR && toks.get(j + 2).kind == SEMI {
+                var wmod = "";
+                var wi = 0;
+                while wi < segs.length() {
+                    if wmod != "" { wmod = wmod + "."; }
+                    wmod = wmod + segs.get(wi);
+                    wi = wi + 1;
+                }
+                var any_decl = false;
+                var di = 0;
+                while di < scope.decl_names.length() {
+                    if scope.decl_modules.get(di) == wmod {
+                        any_decl = true;
+                        let full = scope.decl_names.get(di);
+                        var plain = full;
+                        if str_starts_with(full, "fn:") || str_starts_with(full, "st:") { plain = full.substring(3, full.length()); }
+                        if str_vec_contains(&scope.conflicts, full) && !scope_declared_in(scope, modname, full) {
+                            let target = scope_mangle(wmod, plain);
+                            var wk = 0;
+                            while wk < alias_names.length() {
+                                if alias_names.get(wk) == plain && alias_targets.get(wk) != target {
+                                    throw ParseError::new(path + ": 'import " + wmod + ".*;' and another import both bring in '" + plain + "' -- say which with 'import <module>." + plain + " as <Name>;'");
+                                }
+                                wk = wk + 1;
+                            }
+                            alias_names.push(plain);
+                            alias_targets.push(target);
+                        }
+                    }
+                    di = di + 1;
+                }
+                if !any_decl {
+                    throw ParseError::new(path + ": 'import " + wmod + ".*;' -- no module '" + wmod + "' declares anything");
+                }
+                var wsk = i;
+                while wsk <= j + 2 {
+                    skip.push(wsk);
+                    wsk = wsk + 1;
+                }
+                i = j + 3;
+                continue;
+            }
+            if segs.length() >= 2 && j + 2 < toks.length() && toks.get(j).kind == AS && toks.get(j + 1).kind == IDENT && toks.get(j + 2).kind == SEMI {
+                let tname = segs.get(segs.length() - 1);
+                var tmod = "";
+                var si = 0;
+                while si < segs.length() - 1 {
+                    if tmod != "" { tmod = tmod + "."; }
+                    tmod = tmod + segs.get(si);
+                    si = si + 1;
+                }
+                
+                var key = tname;
+                if !scope_declared_in(scope, tmod, key) { key = "fn:" + tname; }
+                if !scope_declared_in(scope, tmod, key) { key = "st:" + tname; }
+                if !scope_declared_in(scope, tmod, key) {
+                    throw ParseError::new(path + ": 'import " + tmod + "." + tname + " as " + toks.get(j + 1).text + ";' -- module '" + tmod + "' declares no struct, enum, interface, function or static '" + tname + "'");
+                }
+                alias_names.push(toks.get(j + 1).text);
+                if str_vec_contains(&scope.conflicts, key) { alias_targets.push(scope_mangle(tmod, tname)); } else { alias_targets.push(tname); }
+                var k = i;
+                while k <= j + 2 {
+                    skip.push(k);
+                    k = k + 1;
+                }
+                i = j + 3;
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    if scope.conflicts.length() == 0 && alias_names.length() == 0 && skip.length() == 0 && !scope_any_module(scope) { return toks; }
+    var out = empty_token_vec_ev();
+    var ti = 0;
+    var si2 = 0;
+    var brace_depth = 0;
+    while ti < toks.length() {
+        if si2 < skip.length() && skip.get(si2) == ti {
+            si2 = si2 + 1;
+            ti = ti + 1;
+            continue;
+        }
+        
+        if toks.get(ti).kind == IDENT && (ti == 0 || toks.get(ti - 1).kind != DOT) && ti + 2 < toks.length() && toks.get(ti + 1).kind == DOT && toks.get(ti + 2).kind == IDENT {
+            var qsegs = empty_str_vec2();
+            qsegs.push(toks.get(ti).text);
+            var qj = ti + 1;
+            while qj + 1 < toks.length() && toks.get(qj).kind == DOT && toks.get(qj + 1).kind == IDENT {
+                qsegs.push(toks.get(qj + 1).text);
+                qj = qj + 2;
+            }
+            var qm = qsegs.length() - 1;
+            var qdone = false;
+            while qm >= 1 && !qdone {
+                var qmod = "";
+                var qk = 0;
+                while qk < qm {
+                    if qmod != "" { qmod = qmod + "."; }
+                    qmod = qmod + qsegs.get(qk);
+                    qk = qk + 1;
+                }
+                let qname = qsegs.get(qm);
+                var qkey = "";
+                if scope_declared_in(scope, qmod, qname) {
+                    qkey = qname;
+                } else {
+                    var after = EOF;
+                    let after_at = ti + 2 * qm + 2;
+                    if after_at < toks.length() { after = toks.get(after_at).kind; }
+                    if after == LPAREN && scope_declared_in(scope, qmod, "fn:" + qname) { qkey = "fn:" + qname; }
+                    else if scope_declared_in(scope, qmod, "st:" + qname) { qkey = "st:" + qname; }
+                    else if scope_declared_in(scope, qmod, "fn:" + qname) { qkey = "fn:" + qname; }
+                }
+                if qkey != "" {
+                    var qtext = qname;
+                    if str_vec_contains(&scope.conflicts, qkey) { qtext = scope_mangle(qmod, qname); }
+                    out.push(Token { kind: IDENT, text: qtext, line: toks.get(ti).line });
+                    ti = ti + 2 * qm + 1;
+                    qdone = true;
+                }
+                qm = qm - 1;
+            }
+            if qdone { continue; }
+        }
+        let tk = toks.get(ti);
+        var text = tk.text;
+        if tk.kind == IDENT && (ti == 0 || toks.get(ti - 1).kind != DOT) {
+            var ai = 0;
+            var aliased = false;
+            while ai < alias_names.length() {
+                if alias_names.get(ai) == tk.text { text = alias_targets.get(ai); aliased = true; }
+                ai = ai + 1;
+            }
+            if !aliased && str_vec_contains(&scope.conflicts, tk.text) && !(ti > 0 && toks.get(ti - 1).kind == COLONCOLON) {
+                if scope_declared_in(scope, modname, tk.text) {
+                    text = scope_mangle(modname, tk.text);
+                } else {
+                    throw ParseError::new(path + ": '" + tk.text + "' is declared in more than one module (" + scope_modules_of(scope, tk.text) + ") and this file's module does not declare it -- say which with 'import <module>." + tk.text + " as <Name>;' and use <Name>");
+                }
+            }
+        }
+
+        var pk = EOF;
+        if ti > 0 { pk = toks.get(ti - 1).kind; }
+        if tk.kind == IDENT && text == tk.text && pk != DOT && pk != COLONCOLON {
+            var nk = EOF;
+            if ti + 1 < toks.length() { nk = toks.get(ti + 1).kind; }
+            var key = "";
+            if (pk == FN && brace_depth == 0) || (nk == LPAREN && pk != FN) {
+                key = "fn:" + tk.text;
+            } else if pk != LET && pk != VAR && pk != FN && (nk != COLON || pk == STATIC) {
+                key = "st:" + tk.text;
+            }
+            if key != "" && str_vec_contains(&scope.conflicts, key) {
+                if scope_declared_in(scope, modname, key) {
+                    text = scope_mangle(modname, tk.text);
+                } else {
+                    var what = "function";
+                    if str_starts_with(key, "st:") { what = "static"; }
+                    throw ParseError::new(path + ": '" + tk.text + "' is a " + what + " declared in more than one module (" + scope_modules_of(scope, key) + ") and this file's module does not declare it -- say which with 'import <module>." + tk.text + " as <Name>;' and use <Name>");
+                }
+            }
+        }
+        if tk.kind == LBRACE { brace_depth = brace_depth + 1; }
+        if tk.kind == RBRACE { brace_depth = brace_depth - 1; }
+        out.push(Token { kind: tk.kind, text: text, line: tk.line });
+        ti = ti + 1;
+    }
+    return out;
+}

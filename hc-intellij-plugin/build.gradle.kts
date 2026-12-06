@@ -106,7 +106,7 @@ dependencies {
 val stageHcFrontEndSources = tasks.register<Sync>("stageHcFrontEndSources") {
     into(hcFrontEndDir.map { it.dir("stage/HcFrontEnd") })
     from(hcRoot.resolve("selfhost")) {
-        include("Driver.hotc", "Analyze.hotc", "ast/**", "types/**", "lexer/**", "parser/**", "checker/**", "codegen/**")
+        include("Driver*.hotc", "Analyze.hotc", "ast/**", "types/**", "lexer/**", "parser/**", "checker/**", "codegen/**")
     }
     from("src/main/hotc")
 }

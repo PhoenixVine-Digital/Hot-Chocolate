@@ -1,0 +1,252 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn unit_decl(&mut self) -> UnitDeclResult {
+        self.expect(UNIT);
+        let name = self.expect(IDENT).text;
+        var base = "";
+        var derived_a = "";
+        var derived_b = "";
+        var derived_op = "";
+        var conv_other = "";
+        var conv_op = "";
+        var conv_factor: Expr = IntLit { value: 1 };
+        var conv_factor2: Expr = IntLit { value: 1 };
+        var extra = empty_impl_decl_vec();
+        if self.match_kind(EQ) {
+            derived_a = self.expect(IDENT).text;
+            if self.match_kind(STAR) { derived_op = "*"; } else { self.expect(SLASH); derived_op = "/"; }
+            derived_b = self.expect(IDENT).text;
+            self.expect(SEMI);
+            let ai = str_vec_index_ts(&self.unit_names, derived_a);
+            let bi = str_vec_index_ts(&self.unit_names, derived_b);
+            if ai < 0 { throw ParseError::new("'unit " + name + " = " + derived_a + " " + derived_op + " " + derived_b + "' -- '" + derived_a + "' is not a unit declared earlier in the file"); }
+            if bi < 0 { throw ParseError::new("'unit " + name + " = " + derived_a + " " + derived_op + " " + derived_b + "' -- '" + derived_b + "' is not a unit declared earlier in the file"); }
+            base = self.unit_bases.get(ai);
+            if base != self.unit_bases.get(bi) {
+                throw ParseError::new("'unit " + name + " = " + derived_a + " " + derived_op + " " + derived_b + "' -- '" + derived_a + "' wraps " + base + " but '" + derived_b + "' wraps " + self.unit_bases.get(bi));
+            }
+        } else {
+            self.expect(LPAREN);
+            base = self.expect(IDENT).text;
+            self.expect(RPAREN);
+            if self.match_kind(EQ) {
+                conv_other = self.expect(IDENT).text;
+                if self.match_kind(STAR) { conv_op = "*"; } else { self.expect(SLASH); conv_op = "/"; }
+                
+                let factor_at = self.pos;
+                conv_factor = self.expression();
+                self.pos = factor_at;
+                conv_factor2 = self.expression();
+            }
+            self.expect(SEMI);
+        }
+        if base != "Int" && base != "Long" && base != "Float" && base != "Double" {
+            throw ParseError::new("'unit " + name + "(" + base + ")' -- the wrapped base type must be one of Int, Long, Float, Double, got '" + base + "'");
+        }
+        if conv_other != "" {
+            if str_vec_index_ts(&self.unit_names, conv_other) < 0 {
+                throw ParseError::new("'unit " + name + "(" + base + ") = " + conv_other + " ...' -- '" + conv_other + "' is not a unit declared earlier in the file");
+            }
+            if self.unit_bases.get(str_vec_index_ts(&self.unit_names, conv_other)) != base {
+                throw ParseError::new("'unit " + name + "(" + base + ") = " + conv_other + " ...' -- '" + conv_other + "' wraps a different type");
+            }
+            
+            var to_new = empty_fn_decl_vec();
+            to_new.push(unit_convert_fn("to_" + name.toLowerCase(), name, conv_op, conv_factor));
+            extra.push(ImplDecl { struct_name: conv_other, methods: to_new, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() });
+            var back_op = "/";
+            if conv_op == "/" { back_op = "*"; }
+            var to_old = empty_fn_decl_vec();
+            to_old.push(unit_convert_fn("to_" + conv_other.toLowerCase(), conv_other, back_op, conv_factor2));
+            extra.push(ImplDecl { struct_name: name, methods: to_old, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() });
+        }
+        var c_methods = empty_fn_decl_vec();
+        if derived_a != "" {
+            
+            var a_methods = empty_fn_decl_vec();
+            var b_methods = empty_fn_decl_vec();
+            if derived_op == "*" {
+                a_methods.push(unit_mix_fn("mul$" + derived_b, "*", derived_a, derived_b, name));
+                if derived_a != derived_b { b_methods.push(unit_mix_fn("mul$" + derived_a, "*", derived_b, derived_a, name)); }
+                c_methods.push(unit_mix_fn("div$" + derived_a, "/", name, derived_a, derived_b));
+                if derived_a != derived_b { c_methods.push(unit_mix_fn("div$" + derived_b, "/", name, derived_b, derived_a)); }
+            } else {
+                a_methods.push(unit_mix_fn("div$" + derived_b, "/", derived_a, derived_b, name));
+                c_methods.push(unit_mix_fn("mul$" + derived_b, "*", name, derived_b, derived_a));
+                b_methods.push(unit_mix_fn("mul$" + name, "*", derived_b, name, derived_a));
+                a_methods.push(unit_mix_fn("div$" + name, "/", derived_a, name, derived_b));
+            }
+            extra.push(ImplDecl { struct_name: derived_a, methods: a_methods, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() });
+            if b_methods.length() > 0 {
+                extra.push(ImplDecl { struct_name: derived_b, methods: b_methods, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() });
+            }
+        }
+        self.unit_names.push(name);
+        self.unit_bases.push(base);
+        var fields = empty_param_vec();
+        fields.push(Param { name: "value", type_name: base, is_ref: false, is_mut_ref: false });
+        let mod0 = self.current_module_opt();
+        let sd = StructDecl { name: name, type_param: none_string(), fields: fields, is_arena: false, module_name: mod0, super_class: none_string(), type_param2: none_string() };
+
+        var methods = empty_fn_decl_vec();
+        methods.push(unit_binop_fn("add", "+", name));
+        methods.push(unit_binop_fn("sub", "-", name));
+        methods.push(unit_scale_fn("mul", "*", name, base));
+        methods.push(unit_scale_fn("div", "/", name, base));
+        methods.push(unit_eq_fn(name));
+        var ci = 0;
+        while ci < c_methods.length() {
+            methods.push(c_methods.get(ci));
+            ci = ci + 1;
+        }
+        let im = ImplDecl { struct_name: name, methods: methods, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() };
+
+        let ctor_name = name.toLowerCase();
+        var ctor_params = empty_param_vec();
+        ctor_params.push(Param { name: "v", type_name: base, is_ref: false, is_mut_ref: false });
+        var ctor_fnames = empty_str_vec();
+        ctor_fnames.push("value");
+        var ctor_fvals = empty_expr_vec();
+        ctor_fvals.push(Ident { name: "v" });
+        var ctor_body = empty_stmt_vec();
+        ctor_body.push(Return { value: some_expr(StructLit { name: name, field_names: ctor_fnames, field_values: ctor_fvals, generic_base: none_string() }), line: 0 });
+        let ctor_fn = FnDecl { name: ctor_name, params: ctor_params, ret_type: some_string(name), body: ctor_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+
+        return UnitDeclResult { sd: sd, im: im, ctor_fn: ctor_fn, extra_impls: extra };
+    }
+
+    fn typestate_decl(&mut self) -> TypestateResult {
+        self.expect(TYPESTATE);
+        let ts_name = self.expect(IDENT).text;
+        self.expect(LBRACE);
+        var state_names = empty_str_vec();
+        var out_structs = empty_struct_decl_vec();
+        var out_impls = empty_impl_decl_vec();
+        while !self.check(RBRACE) {
+            if self.check(STATE) {
+                self.advance();
+                let sname = self.expect(IDENT).text;
+                if str_vec_contains_ts(&state_names, sname) {
+                    throw ParseError::new("typestate '" + ts_name + "' declares state '" + sname + "' more than once");
+                }
+                let fields = self.struct_fields();
+                state_names.push(sname);
+                let mod0 = self.current_module_opt();
+                out_structs.push(StructDecl { name: sname, type_param: none_string(), fields: fields, is_arena: false, module_name: mod0, super_class: none_string(), type_param2: none_string() });
+            } else if self.check(IMPL) {
+                let imd = self.impl_decl();
+                if !str_vec_contains_ts(&state_names, imd.struct_name) {
+                    throw ParseError::new("typestate '" + ts_name + "' has an 'impl " + imd.struct_name + "' block, but no 'state " + imd.struct_name + "' was declared in it");
+                }
+                out_impls.push(imd);
+            } else {
+                throw ParseError::new("expected 'state' or 'impl' inside 'typestate " + ts_name + "' block");
+            }
+        }
+        self.expect(RBRACE);
+        return TypestateResult { structs: out_structs, impls: out_impls };
+    }
+
+    fn state_machine_decl(&mut self) -> StateMachineResult {
+        self.expect(STATE);
+        let machine_name = self.expect(IDENT).text;
+        self.expect(LBRACE);
+        var state_names = empty_str_vec();
+        var trans_state = empty_str_vec();
+        var trans_event = empty_str_vec();
+        var trans_target = empty_str_vec();
+        while !self.check(RBRACE) {
+            let sname = self.expect(IDENT).text;
+            if str_vec_contains_ts(&state_names, sname) {
+                throw ParseError::new("state machine '" + machine_name + "' declares state '" + sname + "' more than once");
+            }
+            state_names.push(sname);
+            self.expect(LBRACE);
+            while !self.check(RBRACE) {
+                let ename = self.expect(IDENT).text;
+                self.expect(ARROW);
+                let tname = self.expect(IDENT).text;
+                self.expect(SEMI);
+                trans_state.push(sname);
+                trans_event.push(ename);
+                trans_target.push(tname);
+            }
+            self.expect(RBRACE);
+        }
+        self.expect(RBRACE);
+        var ti = 0;
+        while ti < trans_target.length() {
+            let target = trans_target.get(ti);
+            if !str_vec_contains_ts(&state_names, target) {
+                throw ParseError::new("state machine '" + machine_name + "' transitions to '" + target + "', which was never declared as a state (every state needs its own '" + target + "' block, even if empty)");
+            }
+            ti = ti + 1;
+        }
+        var event_names = empty_str_vec();
+        var ei = 0;
+        while ei < trans_event.length() {
+            let ename2 = trans_event.get(ei);
+            if !str_vec_contains_ts(&event_names, ename2) {
+                event_names.push(ename2);
+            }
+            ei = ei + 1;
+        }
+
+        let mod0 = self.current_module_opt();
+
+        var state_variants = empty_variant_vec();
+        var svi = 0;
+        while svi < state_names.length() {
+            state_variants.push(EnumVariant { name: state_names.get(svi), fields: empty_param_vec() });
+            svi = svi + 1;
+        }
+        let state_enum = EnumDecl { name: machine_name, variants: state_variants, type_param: none_string(), module_name: mod0, type_param2: none_string() };
+
+        let event_enum_name = machine_name + "Event";
+        var event_variants = empty_variant_vec();
+        var evi = 0;
+        while evi < event_names.length() {
+            event_variants.push(EnumVariant { name: event_names.get(evi), fields: empty_param_vec() });
+            evi = evi + 1;
+        }
+        let event_enum = EnumDecl { name: event_enum_name, variants: event_variants, type_param: none_string(), module_name: mod0, type_param2: none_string() };
+
+        var outer_arms = empty_matcharm_vec();
+        var osi = 0;
+        while osi < state_names.length() {
+            let cur_state = state_names.get(osi);
+            var inner_arms = empty_matcharm_vec();
+            var tj = 0;
+            while tj < trans_state.length() {
+                if trans_state.get(tj) == cur_state {
+                    var inner_body = empty_stmt_vec();
+                    let target_lit = StructLit { name: trans_target.get(tj), field_names: empty_str_vec(), field_values: empty_expr_vec(), generic_base: none_string() };
+                    inner_body.push(Return { value: some_expr(target_lit), line: 0 });
+                    inner_arms.push(MatchArm { variant_name: trans_event.get(tj), field_names: empty_str_vec(), bind_names: empty_str_vec(), body: inner_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+                }
+                tj = tj + 1;
+            }
+
+            var no_op_body = empty_stmt_vec();
+            let no_op_lit = StructLit { name: cur_state, field_names: empty_str_vec(), field_values: empty_expr_vec(), generic_base: none_string() };
+            no_op_body.push(Return { value: some_expr(no_op_lit), line: 0 });
+            inner_arms.push(MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: no_op_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+
+            var outer_body = empty_stmt_vec();
+            outer_body.push(Match { subject: Ident { name: "event" }, arms: inner_arms, line: 0 });
+            outer_arms.push(MatchArm { variant_name: cur_state, field_names: empty_str_vec(), bind_names: empty_str_vec(), body: outer_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+            osi = osi + 1;
+        }
+        var fn_body = empty_stmt_vec();
+        fn_body.push(Match { subject: Ident { name: "current" }, arms: outer_arms, line: 0 });
+
+        var params = empty_param_vec();
+        params.push(Param { name: "current", type_name: machine_name, is_ref: false, is_mut_ref: false });
+        params.push(Param { name: "event", type_name: event_enum_name, is_ref: false, is_mut_ref: false });
+        let transition_fn = FnDecl { name: machine_name + "_transition", params: params, ret_type: some_string(machine_name), body: fn_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+
+        return StateMachineResult { state_enum: state_enum, event_enum: event_enum, transition_fn: transition_fn };
+    }
+}

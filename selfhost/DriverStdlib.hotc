@@ -1,0 +1,400 @@
+module hc.selfhost.driver;
+
+pub fn stdlib_topic_path(topic: String) -> String {
+    return "stdlib/" + topic + ".hotc";
+}
+
+pub fn str_vec_contains(v: &Vec<String>, s: String) -> Bool {
+    var i = 0;
+    while i < v.length() {
+        if v.get(i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn min_target_for_topic(topic: String) -> Int {
+    if topic == "phoenix_virtual" {
+        return 21;
+    }
+    return 17;
+}
+
+pub fn add_stdlib_topic_and_deps(topic: String, wanted: Vec<String>, target: Int) -> Vec<String> {
+    if str_vec_contains(&wanted, topic) {
+        return wanted;
+    }
+
+    let min_target = min_target_for_topic(topic);
+    if target < min_target {
+        throw ParseError::new("module 'use " + topic + ";' requires --target " + JString4::valueOf(min_target) + " or higher, got --target " + JString4::valueOf(target));
+    }
+    var out = wanted;
+    if topic == "registry" {
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+    } else if topic == "io" {
+        out = add_stdlib_topic_and_deps("option", out, target);
+    } else if topic == "ecs" {
+
+        out = add_stdlib_topic_and_deps("vec", out, target);
+
+        out = add_stdlib_topic_and_deps("phoenix", out, target);
+
+        out = add_stdlib_topic_and_deps("option", out, target);
+    } else if topic == "phoenix" {
+
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "sequence" {
+
+        out = add_stdlib_topic_and_deps("phoenix_virtual", out, target);
+    } else if topic == "phoenix_virtual" {
+
+        out = add_stdlib_topic_and_deps("phoenix", out, target);
+    } else if topic == "graphics" {
+
+        out = add_stdlib_topic_and_deps("window", out, target);
+
+        out = add_stdlib_topic_and_deps("math", out, target);
+
+        out = add_stdlib_topic_and_deps("vec", out, target);
+
+        out = add_stdlib_topic_and_deps("collections", out, target);
+    } else if topic == "input" {
+
+        out = add_stdlib_topic_and_deps("window", out, target);
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "gpu" {
+
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "collections" {
+
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        
+        out = add_stdlib_topic_and_deps("tuple", out, target);
+    } else if topic == "fs" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+    } else if topic == "voxel" || topic == "terrain" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("graphics", out, target);
+        out = add_stdlib_topic_and_deps("noise", out, target);
+        if topic == "terrain" {
+            
+            out = add_stdlib_topic_and_deps("physics", out, target);
+        }
+        if topic == "voxel" {
+            out = add_stdlib_topic_and_deps("terrain", out, target);
+            
+            out = add_stdlib_topic_and_deps("phoenix", out, target);
+        }
+    } else if topic == "format" || topic == "time" || topic == "gameloop" || topic == "noise" || topic == "ease" || topic == "camera" || topic == "testing" || topic == "builder" {
+        
+    } else if topic == "vecops" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        
+        out = add_stdlib_topic_and_deps("option", out, target);
+        
+        out = add_stdlib_topic_and_deps("tuple", out, target);
+    } else if topic == "json" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+    } else if topic == "scene" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("fs", out, target);
+        
+        out = add_stdlib_topic_and_deps("ease", out, target);
+    } else if topic == "text" {
+        
+        out = add_stdlib_topic_and_deps("graphics", out, target);
+    } else if topic == "sprite" || topic == "particles" || topic == "postfx" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("graphics", out, target);
+        if topic == "particles" { out = add_stdlib_topic_and_deps("sprite", out, target); }
+    } else if topic == "assets" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("graphics", out, target);
+        out = add_stdlib_topic_and_deps("audio", out, target);
+        out = add_stdlib_topic_and_deps("model", out, target);
+        out = add_stdlib_topic_and_deps("phoenix", out, target);
+    } else if topic == "model" {
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("math", out, target);
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("graphics", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("fs", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+    } else if topic == "save" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("fs", out, target);
+    } else if topic == "content" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+    } else if topic == "crash" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("fs", out, target);
+    } else if topic == "editors" {
+        
+        out = add_stdlib_topic_and_deps("ui", out, target);
+        out = add_stdlib_topic_and_deps("synth", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("save", out, target);
+        out = add_stdlib_topic_and_deps("stage", out, target);
+    } else if topic == "stage" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("math", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("save", out, target);
+        out = add_stdlib_topic_and_deps("scene", out, target);
+    } else if topic == "settings" {
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("save", out, target);
+    } else if topic == "midi" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("music", out, target);
+    } else if topic == "music" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("audio", out, target);
+        out = add_stdlib_topic_and_deps("synth", out, target);
+        out = add_stdlib_topic_and_deps("phoenix", out, target);
+    } else if topic == "synth" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("audio", out, target);
+    } else if topic == "devtools" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+    } else if topic == "actions" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("input", out, target);
+    } else if topic == "engine" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("graphics", out, target);
+        out = add_stdlib_topic_and_deps("input", out, target);
+        out = add_stdlib_topic_and_deps("actions", out, target);
+        out = add_stdlib_topic_and_deps("devtools", out, target);
+        out = add_stdlib_topic_and_deps("synth", out, target);
+        out = add_stdlib_topic_and_deps("music", out, target);
+        out = add_stdlib_topic_and_deps("midi", out, target);
+        out = add_stdlib_topic_and_deps("save", out, target);
+        out = add_stdlib_topic_and_deps("settings", out, target);
+        out = add_stdlib_topic_and_deps("gameloop", out, target);
+        out = add_stdlib_topic_and_deps("text", out, target);
+        out = add_stdlib_topic_and_deps("sprite", out, target);
+        out = add_stdlib_topic_and_deps("postfx", out, target);
+        out = add_stdlib_topic_and_deps("frametime", out, target);
+        out = add_stdlib_topic_and_deps("audio", out, target);
+        out = add_stdlib_topic_and_deps("assets", out, target);
+        out = add_stdlib_topic_and_deps("model", out, target);
+        out = add_stdlib_topic_and_deps("ui", out, target);
+    } else if topic == "audio" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "ui" {
+        
+        out = add_stdlib_topic_and_deps("text", out, target);
+    } else if topic == "physics" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("collision", out, target);
+    } else if topic == "collision" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "tween" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("ease", out, target);
+    } else if topic == "timer" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "inventory" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+    } else if topic == "dialogue" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+    } else if topic == "locale" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("collections", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+    } else if topic == "procgen" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("noise", out, target);
+        out = add_stdlib_topic_and_deps("random", out, target);
+        out = add_stdlib_topic_and_deps("tilemap", out, target);
+    } else if topic == "net" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+    } else if topic == "csv" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("builder", out, target);
+    } else if topic == "encoding" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "regex" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+    } else if topic == "cli" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("collections", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+    } else if topic == "log" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("time", out, target);
+        out = add_stdlib_topic_and_deps("fs", out, target);
+    } else if topic == "stats" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "bigint" || topic == "fraction" {
+        
+        out = add_stdlib_topic_and_deps("result", out, target);
+    } else if topic == "mathx" {
+        
+        out = add_stdlib_topic_and_deps("math", out, target);
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "config" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("strings", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("fs", out, target);
+    } else if topic == "rigid" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("math", out, target);
+        out = add_stdlib_topic_and_deps("collision", out, target);
+    } else if topic == "rigid2d" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "animgraph" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("math", out, target);
+        out = add_stdlib_topic_and_deps("model", out, target);
+    } else if topic == "replay" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "rpc" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "hotstate" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "hash" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("encoding", out, target);
+    } else if topic == "sets" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("collections", out, target);
+    } else if topic == "queues" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "behavior" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "tilemap" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("nav", out, target);
+    } else if topic == "nav" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "frametime" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "strings" {
+        
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        
+        out = add_stdlib_topic_and_deps("option", out, target);
+    } else if topic != "vec" && topic != "option" && topic != "result" && topic != "phoenix" && topic != "ecs" && topic != "phoenix_virtual" && topic != "math" && topic != "window" && topic != "graphics" && topic != "audio" && topic != "input" && topic != "collections" && topic != "random" && topic != "tuple" && topic != "sequence" && topic != "strings" && topic != "fs" && topic != "rpc" && topic != "events" && topic != "replay" {
+        throw ParseError::new("unknown stdlib module 'use " + topic + ";' -- expected one of vec, registry, option, result, io, phoenix, phoenix_virtual, ecs, math, window, graphics, audio, input, collections, random, tuple, sequence, strings, fs, format, time, vecops, json, frametime, gameloop, collision, scene, physics, text, noise, voxel, terrain, ui, sprite, particles, postfx, engine, model, assets, actions, devtools, synth, music, midi, save, settings, stage, editors, crash, content, nav, tween, ease, camera, testing, builder, csv, encoding, regex, cli, log, hash, stats, bigint, fraction, mathx, config, rigid, rigid2d, animgraph, hotstate, rpc, events, replay, sets, queues, net, behavior, tilemap, timer, inventory, dialogue, locale, procgen");
+    }
+    out.push(topic);
+    return out;
+}
+
+pub fn resolve_stdlib_modules(requested: Vec<String>, target: Int) -> Program {
+    if requested.length() == 0 {
+
+        var full = parse_source_file(stdlib_topic_path("option"));
+        full = merge_program(full, parse_source_file(stdlib_topic_path("result")));
+        full = merge_program(full, parse_source_file(stdlib_topic_path("vec")));
+        full = merge_program(full, parse_source_file(stdlib_topic_path("registry")));
+        full = merge_program(full, parse_source_file(stdlib_topic_path("io")));
+        return full;
+    }
+    var wanted = empty_str_vec2();
+    var i = 0;
+    while i < requested.length() {
+        wanted = add_stdlib_topic_and_deps(requested.get(i), wanted, target);
+        i = i + 1;
+    }
+    var out = parse_source_file(stdlib_topic_path(wanted.get(0)));
+    var j = 1;
+    while j < wanted.length() {
+        out = merge_program(out, parse_source_file(stdlib_topic_path(wanted.get(j))));
+        j = j + 1;
+    }
+    return out;
+}

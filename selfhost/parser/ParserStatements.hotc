@@ -1,0 +1,477 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn event_decl(&mut self) -> Unit {
+        self.expect(EVENT);
+        let name = self.expect(IDENT).text;
+        let params = self.param_list();
+
+        var cancellable = false;
+        var dynamic = false;
+        while self.check(IDENT) && (self.peek().text == "cancellable" || self.peek().text == "dynamic") {
+            if self.peek().text == "cancellable" { cancellable = true; } else { dynamic = true; }
+            self.advance();
+        }
+        self.expect(SEMI);
+        if cancellable { self.event_cancellable.push(name); }
+        if dynamic { self.event_dynamic.push(name); }
+        if str_vec_contains_ts(&self.event_names, name) {
+            throw ParseError::new("event '" + name + "' is declared more than once");
+        }
+        self.event_names.push(name);
+        self.event_field_counts.push(params.length());
+        var pi = 0;
+        while pi < params.length() {
+            let p = params.get(pi);
+            self.event_field_names.push(p.name);
+            self.event_field_types.push(p.type_name);
+            pi = pi + 1;
+        }
+    }
+
+    fn on_decl(&mut self) -> Unit {
+        self.expect(HANDLE);
+        let name = self.expect(IDENT).text;
+        var binds = empty_str_vec();
+        self.expect(LPAREN);
+        if !self.check(RPAREN) {
+            binds.push(self.expect(IDENT).text);
+            while self.match_kind(COMMA) {
+                binds.push(self.expect(IDENT).text);
+            }
+        }
+        self.expect(RPAREN);
+        
+        var priority = 0;
+        if self.check(IDENT) && self.peek().text == "priority" {
+            self.advance();
+            var negative = false;
+            if self.match_kind(MINUS) { negative = true; }
+            priority = parse_int(self.expect(INT).text);
+            if negative { priority = 0 - priority; }
+        }
+        
+        var label = "";
+        if self.check(IDENT) && self.peek().text == "named" {
+            self.advance();
+            label = self.expect(IDENT).text;
+            self.needs_events = true;
+        }
+        let fields = event_params_for(&self.event_names, &self.event_field_counts, &self.event_field_names, &self.event_field_types, name);
+        if binds.length() != fields.length() {
+            throw ParseError::new("'handle " + name + "(...)' expects " + JString3::valueOf(fields.length()) + " binding(s) (matching 'event " + name + "'), got " + JString3::valueOf(binds.length()));
+        }
+        var body = self.block();
+        let is_cancel = str_vec_contains_ts(&self.event_cancellable, name);
+        if is_cancel {
+            body.push(Return { value: some_expr(BoolLit { value: false }), line: 0 });
+        }
+        let n = self.event_handler_counter;
+        self.event_handler_counter = n + 1;
+        let handler_name = "__on_" + name + "_" + JString3::valueOf(n);
+        var handler_params = empty_param_vec();
+        var bi = 0;
+        while bi < binds.length() {
+            let ftype = fields.get(bi).type_name;
+            handler_params.push(Param { name: binds.get(bi), type_name: ftype, is_ref: false, is_mut_ref: false });
+            bi = bi + 1;
+        }
+        var handler_ret = none_string();
+        if is_cancel { handler_ret = some_string("Bool"); }
+        self.pending_event_fns.push(FnDecl { name: handler_name, params: handler_params, ret_type: handler_ret, body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+        self.handler_event_names.push(name);
+        self.handler_fn_names.push(handler_name);
+        self.handler_priorities.push(priority);
+        self.handler_labels.push(label);
+    }
+
+    fn sequence_stmts(&mut self, start_line: Int) -> Vec<Stmt> {
+        self.expect(SEQUENCE);
+        let body = self.block();
+        self.needs_sequence = true;
+        let n = self.sequence_counter;
+        self.sequence_counter = n + 1;
+        let suffix = JString3::valueOf(n);
+        let pool_name = "__seq_pool" + suffix;
+        let task_name = "__seq_task" + suffix;
+
+        var seq_lambda_body = empty_stmt_vec();
+        var bi = 0;
+        while bi < body.length() {
+            seq_lambda_body.push(body.get(bi));
+            bi = bi + 1;
+        }
+        seq_lambda_body.push(Return { value: some_expr(Cast { expr: IntLit { value: 0 }, target_type: "PhoenixObject" }), line: start_line });
+        let lambda = Lambda { params: empty_str_vec(), body: seq_lambda_body };
+
+        var out = empty_stmt_vec();
+        out.push(Let { name: pool_name, mutable: true, init: StaticCall { type_name: "PhoenixVirtualPool", method: "new", args: empty_expr_vec() }, declared_type: none_string(), line: start_line });
+        var spawn_args = empty_expr_vec();
+        spawn_args.push(lambda);
+        let spawn_call = MethodCall { recv: Ident { name: pool_name }, method: "spawn", args: spawn_args };
+        out.push(Let { name: task_name, mutable: true, init: spawn_call, declared_type: none_string(), line: start_line });
+        let shutdown_call = MethodCall { recv: Ident { name: pool_name }, method: "shutdown", args: empty_expr_vec() };
+        out.push(ExprStmt { expr: shutdown_call, line: start_line });
+        self.last_seq_task_name = task_name;
+        return out;
+    }
+
+    fn block(&mut self) -> Vec<Stmt> {
+        self.expect(LBRACE);
+        if self.check(RBRACE) {
+            self.advance();
+            return empty_stmt_vec();
+        }
+        var stmts = empty_stmt_vec();
+        while !self.check(RBRACE) {
+            if self.check(PARALLEL) {
+                let start_line = self.peek().line;
+                let desugared = self.parallel_for_stmts(start_line);
+                var di = 0;
+                while di < desugared.length() {
+                    stmts.push(desugared.get(di));
+                    di = di + 1;
+                }
+            } else if (self.check(LET) || self.check(VAR)) && self.tokens.get(self.pos + 1).kind == IDENT && self.tokens.get(self.pos + 2).kind == EQ && self.tokens.get(self.pos + 3).kind == SEQUENCE {
+
+                let start_line4 = self.peek().line;
+                self.advance(); 
+                let handle_name = self.expect(IDENT).text;
+                self.expect(EQ);
+                let desugared4 = self.sequence_stmts(start_line4);
+                if self.check(SEMI) {
+                    self.advance();
+                }
+                var di4 = 0;
+                while di4 < desugared4.length() {
+                    stmts.push(desugared4.get(di4));
+                    di4 = di4 + 1;
+                }
+                stmts.push(Let { name: handle_name, mutable: false, init: Ident { name: self.last_seq_task_name }, declared_type: none_string(), line: start_line4 });
+            } else if self.check(SEQUENCE) {
+                let start_line2 = self.peek().line;
+                let desugared2 = self.sequence_stmts(start_line2);
+                var di2 = 0;
+                while di2 < desugared2.length() {
+                    stmts.push(desugared2.get(di2));
+                    di2 = di2 + 1;
+                }
+            } else if self.check(USING) {
+
+                let start_line3 = self.peek().line;
+                self.advance(); 
+                let uname = self.expect(IDENT).text;
+                self.expect(EQ);
+                let uinit = self.expression();
+                self.expect(SEMI);
+                stmts.push(Let { name: uname, mutable: false, init: uinit, declared_type: none_string(), line: start_line3 });
+                stmts.push(Defer { expr: MethodCall { recv: Ident { name: uname }, method: "close", args: empty_expr_vec() }, line: start_line3 });
+            } else if self.is_stmt_macro_ahead() {
+
+                let mname = self.peek().text;
+                self.advance(); 
+                self.advance(); 
+                self.advance(); 
+                let margs2 = self.arg_list();
+                self.expect(SEMI);
+                let expanded = self.expand_stmt_macro(mname, margs2);
+                var mi = 0;
+                while mi < expanded.length() {
+                    stmts.push(expanded.get(mi));
+                    mi = mi + 1;
+                }
+            } else {
+                stmts.push(self.statement());
+            }
+        }
+        self.expect(RBRACE);
+        return stmts;
+    }
+
+    fn statement(&mut self) -> Stmt {
+        let start_line = self.peek().line;
+        if self.check(LET) || self.check(VAR) {
+            let mutable = self.check(VAR);
+            self.advance();
+            let name = self.expect(IDENT).text;
+
+            var declared_type = none_string();
+            if self.check(COLON) {
+                self.advance();
+                declared_type = some_string(self.type_name_ref());
+            }
+            self.expect(EQ);
+            let init = self.expression();
+            self.expect(SEMI);
+            return Let { name: name, mutable: mutable, init: init, declared_type: declared_type, line: start_line };
+        }
+        if self.check(RETURN) {
+            self.advance();
+            if self.check(SEMI) {
+                self.advance();
+                return Return { value: none_expr(), line: start_line };
+            }
+            let e = self.expression();
+            self.expect(SEMI);
+            return Return { value: some_expr(e), line: start_line };
+        }
+        if self.check(IF) {
+            self.advance();
+            if self.check(LET) {
+                return self.if_let_stmt(start_line);
+            }
+
+            var narrow_name = "";
+            var narrow_is_eq = false;
+            if self.check(IDENT) && (self.tokens.get(self.pos + 1).kind == EQEQ || self.tokens.get(self.pos + 1).kind == BANGEQ) && self.tokens.get(self.pos + 2).kind == NULL {
+                narrow_name = self.tokens.get(self.pos).text;
+                narrow_is_eq = self.tokens.get(self.pos + 1).kind == EQEQ;
+            }
+            self.no_struct_lit = true;
+            let cond = self.expression();
+            self.no_struct_lit = false;
+            let then_body = self.block();
+            if self.match_kind(ELSE) {
+
+                if self.check(IF) {
+                    let nested = self.statement();
+                    return If { cond: cond, then_body: then_body, else_body: some_stmt_vec(vec_of(nested)), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+                } else {
+                    let else_body = self.block();
+                    return If { cond: cond, then_body: then_body, else_body: some_stmt_vec(else_body), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+                }
+            } else {
+                return If { cond: cond, then_body: then_body, else_body: none_stmt_vec(), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+            }
+        }
+        if self.check(WHILE) {
+            self.advance();
+            self.no_struct_lit = true;
+            let cond = self.expression();
+            self.no_struct_lit = false;
+            let body = self.block();
+            return While { cond: cond, body: body, line: start_line };
+        }
+
+        if self.check(FOR) {
+            self.advance();
+            let var_name = self.expect(IDENT).text;
+            self.expect(IN);
+            self.no_struct_lit = true;
+            let start = self.expression();
+            if self.check(DOTDOT) || self.check(DOTDOTEQ) {
+                let inclusive = self.check(DOTDOTEQ);
+                self.advance();
+                let end = self.expression();
+                self.no_struct_lit = false;
+                let body = self.block();
+                return For { var_name: var_name, is_range: true, range_start: start, range_end: end, inclusive: inclusive, arr_expr: IntLit { value: 0 }, body: body, line: start_line };
+            } else {
+                self.no_struct_lit = false;
+                let body = self.block();
+                return For { var_name: var_name, is_range: false, range_start: IntLit { value: 0 }, range_end: IntLit { value: 0 }, inclusive: false, arr_expr: start, body: body, line: start_line };
+            }
+        }
+        if self.check(MATCH) {
+            return self.match_stmt(start_line);
+        }
+        if self.check(THROW) {
+            self.advance();
+            let e = self.expression();
+            self.expect(SEMI);
+            return Throw { value: e, line: start_line };
+        }
+        if self.check(BREAK) {
+            self.advance();
+            self.expect(SEMI);
+            return Break { line: start_line };
+        }
+        if self.check(CONTINUE) {
+            self.advance();
+            self.expect(SEMI);
+            return Continue { line: start_line };
+        }
+        if self.check(TRY) {
+            return self.try_stmt(start_line);
+        }
+
+        if self.check(DEFER) {
+            self.advance();
+            let e2 = self.expression();
+            self.expect(SEMI);
+            return Defer { expr: e2, line: start_line };
+        }
+        let e = self.expression();
+        self.expect(SEMI);
+        return ExprStmt { expr: e, line: start_line };
+    }
+
+    fn if_let_stmt(&mut self, start_line: Int) -> Stmt {
+        self.expect(LET);
+        var variant_name = self.expect(IDENT).text;
+        if self.check(COLONCOLON) {
+            self.advance();
+            variant_name = self.expect(IDENT).text;
+        }
+        self.expect(LBRACE);
+        var field_names = empty_str_vec();
+        var bind_names = empty_str_vec();
+        if !self.check(RBRACE) {
+            let fb0 = self.one_field_binding();
+            field_names.push(fb0.field);
+            bind_names.push(fb0.bind);
+            while self.match_kind(COMMA) {
+                if self.check(RBRACE) { break; }
+                let fb = self.one_field_binding();
+                field_names.push(fb.field);
+                bind_names.push(fb.bind);
+            }
+        }
+        self.expect(RBRACE);
+        self.expect(EQ);
+        self.no_struct_lit = true;
+        let subject = self.expression();
+        self.no_struct_lit = false;
+        let then_body = self.block();
+        var arms = empty_matcharm_vec();
+        arms.push(MatchArm { variant_name: variant_name, field_names: field_names, bind_names: bind_names, body: then_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+        if self.match_kind(ELSE) {
+            let else_body = self.block();
+            arms.push(MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: else_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+        } else {
+            arms.push(MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: empty_stmt_vec(), is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+        }
+        return Match { subject: subject, arms: arms, line: start_line };
+    }
+
+    fn match_stmt(&mut self, start_line: Int) -> Stmt {
+        self.expect(MATCH);
+        self.no_struct_lit = true; 
+        let subject = self.expression();
+        self.no_struct_lit = false;
+        self.expect(LBRACE);
+        var arms = empty_matcharm_vec();
+        while !self.check(RBRACE) {
+            arms.push(self.match_arm());
+        }
+        self.expect(RBRACE);
+        return Match { subject: subject, arms: arms, line: start_line };
+    }
+
+    fn try_stmt(&mut self, start_line: Int) -> Stmt {
+        self.expect(TRY);
+        let try_block = self.block();
+        var catches = empty_catchclause_vec();
+        while self.check(CATCH) {
+            catches.push(self.catch_clause());
+        }
+        var finally_block = empty_stmt_vec();
+        var has_finally = false;
+        if self.check(FINALLY) {
+            self.advance();
+            finally_block = self.block();
+            has_finally = true;
+        }
+        if catches.length() == 0 && !has_finally {
+            throw ParseError::new("'try' needs at least one 'catch' clause or a 'finally' clause at line " + JString3::valueOf(start_line));
+        }
+        return Try { try_block: try_block, catches: catches, finally_block: finally_block, line: start_line };
+    }
+
+    fn catch_clause(&mut self) -> CatchClause {
+        self.expect(CATCH);
+        self.expect(LPAREN);
+        let catch_var = self.expect(IDENT).text;
+        self.expect(COLON);
+        let catch_type = self.type_name_ref();
+        self.expect(RPAREN);
+        let catch_block = self.block();
+        return CatchClause { catch_var: catch_var, catch_type: catch_type, catch_block: catch_block };
+    }
+
+    fn one_field_binding(&mut self) -> FieldBinding {
+        let fname = self.expect(IDENT).text;
+        if self.match_kind(COLON) {
+            let bname = self.expect(IDENT).text;
+            return FieldBinding { field: fname, bind: bname };
+        } else {
+            return FieldBinding { field: fname, bind: fname };
+        }
+    }
+
+    fn try_literal_pattern(&mut self) -> Option<Expr> {
+        if self.check(INT) {
+            let t = self.advance();
+            return some_expr(IntLit { value: parse_int(t.text) });
+        }
+        if self.check(STRING) {
+            let t = self.advance();
+            return some_expr(StringLit { value: t.text });
+        }
+        if self.check(TRUE) {
+            self.advance();
+            return some_expr(BoolLit { value: true });
+        }
+        if self.check(FALSE) {
+            self.advance();
+            return some_expr(BoolLit { value: false });
+        }
+        return none_expr();
+    }
+
+    fn match_arm(&mut self) -> MatchArm {
+        let lit_found = self.try_literal_pattern();
+        if let Some { value: lit } = lit_found {
+            self.expect(FATARROW);
+            let body = self.block();
+            return MatchArm { variant_name: "$literal", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: body, is_literal: true, literal: lit, is_positional: false };
+        }
+        let head0 = self.expect(IDENT).text;
+        if head0 == "_" {
+            self.expect(FATARROW);
+            let body = self.block();
+            return MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false };
+        }
+        var head = head0;
+        if self.check(COLONCOLON) {
+            self.advance();
+            head = self.expect(IDENT).text;
+        }
+
+        var field_names = empty_str_vec();
+        var bind_names = empty_str_vec();
+        var is_positional = false;
+        if self.check(LBRACE) {
+            self.advance();
+            if !self.check(RBRACE) {
+                let fb0 = self.one_field_binding();
+                field_names.push(fb0.field);
+                bind_names.push(fb0.bind);
+                while self.match_kind(COMMA) {
+                    if self.check(RBRACE) { break; }
+                    let fb = self.one_field_binding();
+                    field_names.push(fb.field);
+                    bind_names.push(fb.bind);
+                }
+            }
+            self.expect(RBRACE);
+        } else if self.check(LPAREN) {
+
+            is_positional = true;
+            self.advance();
+            if !self.check(RPAREN) {
+                bind_names.push(self.expect(IDENT).text);
+                while self.match_kind(COMMA) {
+                    if self.check(RPAREN) { break; }
+                    bind_names.push(self.expect(IDENT).text);
+                }
+            }
+            self.expect(RPAREN);
+        }
+        self.expect(FATARROW);
+        let body = self.block();
+        return MatchArm { variant_name: head, field_names: field_names, bind_names: bind_names, body: body, is_literal: false, literal: IntLit { value: 0 }, is_positional: is_positional };
+    }
+
+}

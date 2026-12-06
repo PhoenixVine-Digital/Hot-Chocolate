@@ -1,0 +1,971 @@
+module hc.selfhost.codegen;
+
+pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<ImplDecl>, enums: Vec<EnumDecl>, externs: Vec<ExternClassDecl>, statics: Vec<StaticDecl>, interfaces: Vec<InterfaceDecl>, binary_name: String, entry_name: String, entry_args: Vec<Int>, out_path: String, struct_annotation_names: Vec<String>, struct_annotation_data: Vec<Annotation>, fn_annotation_names: Vec<String>, fn_annotation_data: Vec<Annotation>, method_annotation_names: Vec<String>, method_annotation_data: Vec<Annotation>, extend_decls: Vec<ExtendDecl>, must_use_fn_names: Vec<String>, struct_doc_names: Vec<String>, struct_doc_data: Vec<DocComment>, fn_doc_names: Vec<String>, fn_doc_data: Vec<DocComment>, sendable_struct_names: Vec<String>, components: Vec<ComponentDecl>, systems: Vec<SystemDecl>, target: Int, explain_schedule: Bool, classpath: Vec<String>, resources: Vec<ComponentDecl>, quiet_schedule: Bool, pub_struct_names: Vec<String>, pub_enum_names: Vec<String>, pub_interface_names: Vec<String>, pub_fn_names: Vec<String>, pub_static_names: Vec<String>, default_package: String) -> Vec<String> {
+    
+    let impls = normalize_impl_targets(impls0, &structs, &enums, true);
+    forget_cached_program_info();
+    generic_call_clear();
+    ufcs_clear();
+    
+    generic_arity_clear();
+    var ga_i = 0;
+    while ga_i < structs.length() {
+        let ga_s = structs.get(ga_i);
+        if let Some { value: ga_tp } = ga_s.type_param {
+            var ga_n = 1;
+            if let Some { value: ga_tp2 } = ga_s.type_param2 { ga_n = 1 + pack_count(ga_tp2); }
+            generic_arity_register(ga_s.name, ga_n);
+        }
+        ga_i = ga_i + 1;
+    }
+    var ga_j = 0;
+    while ga_j < enums.length() {
+        let ga_e = enums.get(ga_j);
+        if let Some { value: ga_etp } = ga_e.type_param {
+            var ga_en = 1;
+            if let Some { value: ga_etp2 } = ga_e.type_param2 { ga_en = 1 + pack_count(ga_etp2); }
+            generic_arity_register(ga_e.name, ga_en);
+        }
+        ga_j = ga_j + 1;
+    }
+    var ga_k = 0;
+    while ga_k < interfaces.length() {
+        let ga_i2 = interfaces.get(ga_k);
+        if let Some { value: ga_itp } = ga_i2.type_param {
+            var ga_in = 1;
+            if let Some { value: ga_itp2 } = ga_i2.type_param2 { ga_in = 1 + pack_count(ga_itp2); }
+            generic_arity_register(ga_i2.name, ga_in);
+        }
+        ga_k = ga_k + 1;
+    }
+    var ga_l = 0;
+    while ga_l < fns.length() {
+        let ga_f = fns.get(ga_l);
+        if let Some { value: ga_ftp } = ga_f.type_param {
+            var ga_fn = 1;
+            if let Some { value: ga_ftp2 } = ga_f.type_param2 { ga_fn = 1 + pack_count(ga_ftp2); }
+            generic_arity_register(ga_f.name, ga_fn);
+        }
+        ga_l = ga_l + 1;
+    }
+
+    var arena_gate_errors = empty_str_vec4();
+    var agi = 0;
+    while agi < structs.length() {
+        let ags = structs.get(agi);
+        if ags.is_arena && target < 25 {
+            arena_gate_errors.push("'arena struct " + ags.name + "' needs java.lang.foreign, stable only since JDK 22 -- compile with --target 25 (java.lang.foreign is still preview on JDK 21, and this compiler's own --target levels are 17/21/25, not 22)");
+        }
+        agi = agi + 1;
+    }
+    if arena_gate_errors.length() > 0 {
+        return arena_gate_errors;
+    }
+    var fns = merge_fn_decl_vec_cg(fns, materialize_extend_fns(extend_decls, &structs, &interfaces));
+    var checker = checker_new();
+    var mui = 0;
+    while mui < must_use_fn_names.length() {
+        let mu_name = must_use_fn_names.get(mui);
+        checker.must_use_fns.register(mu_name, true);
+
+        var muj = 0;
+        while muj < fns.length() {
+            let mu_fd = fns.get(muj);
+            if mu_fd.name == mu_name {
+                let mu_ret = opt_string_or(mu_fd.ret_type, "Unit");
+                if mu_ret == "Unit" {
+                    checker.errors.push("'@must_use' on '" + mu_name + "' has nothing to enforce -- it returns Unit");
+                }
+            }
+            muj = muj + 1;
+        }
+        mui = mui + 1;
+    }
+    let sn = structs.length();
+    var si0 = 0;
+    while si0 < sn {
+        let sd = structs.get(si0);
+        checker.register_struct(sd.name, sd.type_param, sd.fields, sd.is_arena, sd.super_class, sd.type_param2);
+        si0 = si0 + 1;
+    }
+
+    let cn = components.length();
+    var ci0 = 0;
+    while ci0 < cn {
+        let cd = components.get(ci0);
+        let cd2 = components.get(ci0); 
+        checker.register_component(cd.name, cd.fields);
+
+        structs.push(StructDecl { name: cd2.name, type_param: none_string2(), fields: cd2.fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2() });
+        ci0 = ci0 + 1;
+    }
+
+    let rn0 = resources.length();
+    var ri0 = 0;
+    while ri0 < rn0 {
+        let rd = resources.get(ri0);
+        let rd2 = resources.get(ri0); 
+        checker.register_resource(rd.name, rd.fields);
+        structs.push(StructDecl { name: rd2.name, type_param: none_string2(), fields: rd2.fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2() });
+
+        let rd3 = resources.get(ri0); 
+        let resource_static = StaticDecl { name: resource_field_name_ecs(rd3.name), type_name: rd3.name, value: BoolLit { value: false } };
+        checker.register_static_decl(&resource_static);
+        statics.push(resource_static);
+        ri0 = ri0 + 1;
+    }
+    checker.check_systems(&systems, &fns);
+    var wi0 = 0;
+    while wi0 < checker.warnings.length() {
+        let w = checker.warnings.get(wi0);
+
+        if w != "" && !quiet_schedule {
+            print("warning: " + w);
+        }
+        wi0 = wi0 + 1;
+    }
+
+    LAST_SCHEDULE_TEXT = "";
+    if systems.length() > 0 { LAST_SCHEDULE_TEXT = schedule_report_text_ecs(&checker.system_groups); }
+    if explain_schedule && systems.length() > 0 {
+        print_schedule_report_ecs(&checker.system_groups);
+    }
+
+    var ecs_sysi = 0;
+    while ecs_sysi < systems.length() {
+        fns.push(synthesize_system_fn_ecs(systems.get(ecs_sysi)));
+        ecs_sysi = ecs_sysi + 1;
+    }
+    let en = enums.length();
+    var ei0 = 0;
+    while ei0 < en {
+        let ed0 = enums.get(ei0);
+        checker.register_enum(ed0.name, ed0.type_param, ed0.variants, ed0.type_param2);
+        ei0 = ei0 + 1;
+    }
+    let xn = externs.length();
+    var xi0 = 0;
+    while xi0 < xn {
+        let xd = externs.get(xi0);
+        checker.register_extern(xd.name, xd.binary_name, xd.methods, xd.fields);
+        xi0 = xi0 + 1;
+    }
+
+    var known_types = empty_str_vec4();
+    var kt = 0;
+    while kt < structs.length() { known_types.push(structs.get(kt).name); kt = kt + 1; }
+    kt = 0;
+    while kt < enums.length() { known_types.push(enums.get(kt).name); kt = kt + 1; }
+    kt = 0;
+    while kt < interfaces.length() { known_types.push(interfaces.get(kt).name); kt = kt + 1; }
+    kt = 0;
+    while kt < externs.length() { known_types.push(externs.get(kt).name); kt = kt + 1; }
+    kt = 0;
+    while kt < components.length() { known_types.push(components.get(kt).name); kt = kt + 1; }
+    kt = 0;
+    while kt < resources.length() { known_types.push(resources.get(kt).name); kt = kt + 1; }
+    
+    var ib = 0;
+    while ib < interfaces.length() {
+        let ibd = interfaces.get(ib);
+        let ib_name = ibd.name;
+        match ibd.extern_binary_name {
+            Some { value: ib_bin } => { checker.iface_bins.register(ib_name, ib_bin); }
+            None => {}
+        }
+        ib = ib + 1;
+    }
+    var xi1 = 0;
+    while xi1 < xn {
+        let xd2 = externs.get(xi1);
+        if xd2.methods.length() > 0 || xd2.is_interface { checker.verify_extern_kind(xd2.name, xd2.binary_name, xd2.is_interface, &classpath); }
+        var fld0 = 0;
+        while fld0 < xd2.fields.length() {
+            let fd = xd2.fields.get(fld0);
+            checker.verify_extern_field(xd2.name, xd2.binary_name, fd.name, fd.type_name, fd.is_static, &classpath);
+            fld0 = fld0 + 1;
+        }
+        var mi0 = 0;
+        while mi0 < xd2.methods.length() {
+            let m = xd2.methods.get(mi0);
+            var ptypes = empty_str_vec4();
+            var pi0 = 0;
+            while pi0 < m.params.length() {
+                ptypes.push(m.params.get(pi0).type_name);
+                pi0 = pi0 + 1;
+            }
+            checker.verify_extern_signature(xd2.name, xd2.binary_name, m.name, ptypes, m.ret_type, m.is_static, m.is_ctor, &classpath, &known_types);
+            mi0 = mi0 + 1;
+        }
+        xi1 = xi1 + 1;
+    }
+    
+    var ovi = 0;
+    while ovi < impls.length() {
+        let ov_impl = impls.get(ovi);
+        let ov_sup = checker.struct_extends.get(ov_impl.struct_name);
+        if let Some { value: ov_alias } = ov_sup {
+            let ov_bin = checker.externs.get(ov_alias);
+            if let Some { value: ov_binary } = ov_bin {
+                var ovm = 0;
+                while ovm < ov_impl.methods.length() {
+                    let om = ov_impl.methods.get(ovm);
+                    var ov_ptypes = empty_str_vec4();
+                    var ovp = 0;
+                    while ovp < om.params.length() {
+                        ov_ptypes.push(om.params.get(ovp).type_name);
+                        ovp = ovp + 1;
+                    }
+                    var ov_ret = "Unit";
+                    if let Some { value: ov_r } = om.ret_type { ov_ret = ov_r; }
+                    checker.verify_override(ov_impl.struct_name, ov_alias, ov_binary, om.name, ov_ptypes, ov_ret, &classpath);
+                    ovm = ovm + 1;
+                }
+            }
+        }
+        ovi = ovi + 1;
+    }
+    let stn = statics.length();
+    var sti0 = 0;
+    while sti0 < stn {
+        checker.register_static_decl(&statics.get(sti0));
+        sti0 = sti0 + 1;
+    }
+
+    var plain_interfaces = empty_interface_vec_cg();
+    var gi0 = 0;
+    while gi0 < interfaces.length() {
+        let gd = interfaces.get(gi0);
+        var is_generic_iface = false;
+        if let Some { value: gtp } = gd.type_param { is_generic_iface = true; }
+        if is_generic_iface {
+            checker.register_generic_interface(interfaces.get(gi0));
+        } else {
+            plain_interfaces.push(interfaces.get(gi0));
+        }
+        gi0 = gi0 + 1;
+    }
+    let interfaces = plain_interfaces;
+    let ifn = interfaces.length();
+    var ifi0 = 0;
+    while ifi0 < ifn {
+        let ifd = interfaces.get(ifi0);
+        checker.register_interface(ifd.name, ifd.is_sealed, ifd.parents, &interfaces);
+        ifi0 = ifi0 + 1;
+    }
+    
+    var impl_check_ifaces = empty_interface_vec_cg();
+    var ici0 = 0;
+    while ici0 < interfaces.length() {
+        impl_check_ifaces.push(interfaces.get(ici0));
+        ici0 = ici0 + 1;
+    }
+    var ici1 = 0;
+    while ici1 < impls.length() {
+        let ici_impl = impls.get(ici1);
+        if let Some { value: ici_name } = ici_impl.interface_name { checker.ensure_instantiated(ici_name); }
+        ici1 = ici1 + 1;
+    }
+    var ici2 = 0;
+    while ici2 < checker.iface_mono_decls.length() {
+        impl_check_ifaces.push(checker.iface_mono_decls.get(ici2));
+        ici2 = ici2 + 1;
+    }
+    checker.check_interface_impls(&impls, &impl_check_ifaces);
+    let impls = materialize_delegated_methods(impls, &interfaces);
+    let impls = materialize_default_methods(impls, &interfaces);
+    var imp0 = 0;
+    while imp0 < impls.length() {
+        let imd = impls.get(imp0);
+        if let Some { value: iface_reg } = imd.interface_name {
+
+            var existing_ifaces = empty_str_vec4();
+            let existing_found = checker.struct_interfaces.get(imd.struct_name);
+            if let Some { value: ex } = existing_found { existing_ifaces = ex; }
+            existing_ifaces.push(iface_reg);
+            checker.struct_interfaces.register(imd.struct_name, existing_ifaces);
+        }
+        imp0 = imp0 + 1;
+    }
+    let n = fns.length();
+    var i = 0;
+    while i < n {
+        let f = fns.get(i);
+
+        var is_generic_fn = false;
+        if let Some { value: tpx } = f.type_param { is_generic_fn = true; }
+        if is_generic_fn {
+            checker.generic_fn_templates.register(f.name, f);
+        } else {
+            
+            var fpi0 = 0;
+            while fpi0 < f.params.length() {
+                let fp0 = f.params.get(fpi0);
+                if is_dyn_type_name_chk(fp0.type_name) { checker.ensure_instantiated(dyn_interface_name_chk(fp0.type_name)); }
+                fpi0 = fpi0 + 1;
+            }
+            checker.fn_sigs.register(f.name, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or(f.ret_type, "Unit")) });
+            let f_names_copy = fns.get(i); 
+            checker.fn_param_names.register(f.name, param_names_of(f_names_copy.params));
+            let f_ref_copy = fns.get(i); 
+            checker.fn_param_is_ref.register(f.name, param_is_ref_of(f_ref_copy.params));
+            let f_mutref_copy = fns.get(i); 
+            checker.fn_param_is_mut_ref.register(f.name, param_is_mut_ref_of(f_mutref_copy.params));
+        }
+        i = i + 1;
+    }
+    let inn = impls.length();
+    var i0 = 0;
+    while i0 < inn {
+        let im0 = impls.get(i0);
+
+        var im0_is_generic = false;
+        let gtmpl0_found = checker.generic_templates.get(impl_base_cg(im0.struct_name));
+        if let Some { value: gt0 } = gtmpl0_found { im0_is_generic = true; }
+
+        let getmpl0_found = checker.generic_enum_templates.get(impl_base_cg(im0.struct_name));
+        if let Some { value: get0 } = getmpl0_found { im0_is_generic = true; }
+        var mi0 = 0;
+        while mi0 < im0.methods.length() {
+            let m0 = im0.methods.get(mi0);
+            if im0_is_generic {
+                checker.generic_method_templates.register(im0.struct_name + "#" + m0.name, m0);
+            } else {
+                checker.register_method(im0.struct_name, m0);
+            }
+            mi0 = mi0 + 1;
+        }
+        var smi0 = 0;
+        while smi0 < im0.static_methods.length() {
+            checker.register_static_method(im0.struct_name, im0.static_methods.get(smi0));
+            smi0 = smi0 + 1;
+        }
+        i0 = i0 + 1;
+    }
+    var j = 0;
+    while j < n {
+        let fj = fns.get(j);
+
+        var is_generic_j = false;
+        if let Some { value: tpj } = fj.type_param { is_generic_j = true; }
+        if !is_generic_j {
+            checker.check_signature_types(fj.name, &fj.params, fj.ret_type, "", "", &known_types);
+            checker.check_returns_something(fj.name, fj.ret_type, &fj.body);
+            checker.check_fn(fj);
+        }
+        j = j + 1;
+    }
+    var i1 = 0;
+    while i1 < inn {
+        let im1 = impls.get(i1);
+
+        var im1_is_generic = false;
+        let gtmpl1_found = checker.generic_templates.get(impl_base_cg(im1.struct_name));
+        if let Some { value: gt1 } = gtmpl1_found { im1_is_generic = true; }
+        let getmpl1_found = checker.generic_enum_templates.get(impl_base_cg(im1.struct_name));
+        if let Some { value: get1 } = getmpl1_found { im1_is_generic = true; }
+        var mi1 = 0;
+        while mi1 < im1.methods.length() {
+            if !im1_is_generic {
+                var m_generic = false;
+                if let Some { value: mtp } = im1.methods.get(mi1).type_param { m_generic = true; }
+                if !m_generic { checker.check_signature_types(im1.methods.get(mi1).name, &im1.methods.get(mi1).params, im1.methods.get(mi1).ret_type, "", "", &known_types); }
+                checker.check_returns_something(im1.methods.get(mi1).name, im1.methods.get(mi1).ret_type, &im1.methods.get(mi1).body);
+                checker.check_method(im1.struct_name, im1.methods.get(mi1));
+            }
+            mi1 = mi1 + 1;
+        }
+
+        var smi1 = 0;
+        while smi1 < im1.static_methods.length() {
+            var s_generic = false;
+            if let Some { value: stp } = im1.static_methods.get(smi1).type_param { s_generic = true; }
+            if !im1_is_generic && !s_generic { checker.check_signature_types(im1.static_methods.get(smi1).name, &im1.static_methods.get(smi1).params, im1.static_methods.get(smi1).ret_type, "", "", &known_types); }
+            checker.check_returns_something(im1.static_methods.get(smi1).name, im1.static_methods.get(smi1).ret_type, &im1.static_methods.get(smi1).body);
+            checker.check_fn(im1.static_methods.get(smi1));
+            smi1 = smi1 + 1;
+        }
+        i1 = i1 + 1;
+    }
+
+    var sti1 = 0;
+    while sti1 < stn {
+        let s3 = statics.get(sti1);
+
+        if !str_starts_with(s3.name, "__resource_") {
+            let s4 = statics.get(sti1); 
+            let vt = checker.check_expr(s4.value);
+            let vn = ty_name(vt);
+            if vn != "?" && s3.type_name != vn {
+                checker.error("static '" + s3.name + "' declared as " + s3.type_name + " but initializer is " + vn);
+            }
+        }
+        sti1 = sti1 + 1;
+    }
+    checker.check_doc_sees(&struct_doc_names, &struct_doc_data);
+    checker.check_doc_sees(&fn_doc_names, &fn_doc_data);
+    if has_real_errors(checker.errors) {
+        return checker.errors;
+    }
+    
+    if is_check_only_mode() {
+        return checker.errors;
+    }
+
+    let closed_sigs = archetype_closure_ecs(&checker.archetype_signatures, &checker.add_component_types, &checker.remove_component_types);
+    var eai = 0;
+    while eai < closed_sigs.length() {
+        let sig = closed_sigs.get(eai);
+        let asd = synthesize_archetype_struct_ecs(sig);
+        checker.register_struct(asd.name, asd.type_param, asd.fields, asd.is_arena, asd.super_class, asd.type_param2);
+        structs.push(asd);
+        let sig2 = closed_sigs.get(eai); 
+        let astatic = synthesize_archetype_static_ecs(sig2, &structs, eai);
+        checker.register_static_decl(&astatic);
+
+        checker.check_expr(&astatic.value);
+        statics.push(astatic);
+        eai = eai + 1;
+    }
+
+    if closed_sigs.length() > 0 {
+        let counter_static = StaticDecl { name: "__next_entity_id", type_name: "Int", value: IntLit { value: 0 } };
+        checker.register_static_decl(&counter_static);
+        checker.check_expr(&counter_static.value);
+        statics.push(counter_static);
+
+        let arch_id_static = StaticDecl { name: "__entity_archetype_id", type_name: "Vec$Int", value: empty_vec_expr_ecs("Int", &structs) };
+        checker.register_static_decl(&arch_id_static);
+        checker.check_expr(&arch_id_static.value);
+        statics.push(arch_id_static);
+        let row_static = StaticDecl { name: "__entity_row", type_name: "Vec$Int", value: empty_vec_expr_ecs("Int", &structs) };
+        checker.register_static_decl(&row_static);
+        checker.check_expr(&row_static.value);
+        statics.push(row_static);
+
+        let force_vecbool_ecs = MethodCall { recv: empty_vec_expr_ecs("Bool", &structs), method: "push", args: vec_of(BoolLit { value: true }) };
+        checker.check_expr(&force_vecbool_ecs);
+    }
+
+    let any_profiled = any_system_profiled_ecs(&systems);
+    if any_profiled {
+        let profile_extern = synthesize_profile_clock_extern_ecs();
+        checker.register_extern(profile_extern.name, profile_extern.binary_name, profile_extern.methods, profile_extern.fields);
+        externs.push(profile_extern);
+    }
+
+    var resource_names = empty_str_vec4();
+    var rni2 = 0;
+    while rni2 < resources.length() {
+        resource_names.push(resources.get(rni2).name);
+        rni2 = rni2 + 1;
+    }
+    var sdi = 0;
+    while sdi < systems.length() {
+        let sysd_disp = systems.get(sdi);
+        let dispatch_name = system_dispatch_fn_name_ecs(sysd_disp.name);
+        checker.fn_sigs.register(dispatch_name, FnSig { param_types: param_types_of(empty_param_vec2()), ret_type: ty_from_name("String") });
+        checker.fn_param_names.register(dispatch_name, param_names_of(empty_param_vec2()));
+        checker.fn_param_is_ref.register(dispatch_name, param_is_ref_of(empty_param_vec2()));
+        checker.fn_param_is_mut_ref.register(dispatch_name, param_is_mut_ref_of(empty_param_vec2()));
+        let group_size = group_size_for_system_ecs(&checker.system_groups, sysd_disp.name);
+        let dispatch_decl = synthesize_system_dispatch_fn_ecs(&sysd_disp, &closed_sigs, sysd_disp.has_profile, group_size, &resource_names);
+        let dispatch_decl2 = synthesize_system_dispatch_fn_ecs(&sysd_disp, &closed_sigs, sysd_disp.has_profile, group_size, &resource_names);
+        checker.check_fn(dispatch_decl2);
+        fns.push(dispatch_decl);
+        sdi = sdi + 1;
+    }
+
+    let pool_size = max_group_size_ecs(&checker.system_groups);
+    if pool_size > 1 {
+        let pool_static = StaticDecl { name: "__world_pool", type_name: "PhoenixPool", value: StaticCall { type_name: "PhoenixPool", method: "new", args: vec_of(IntLit { value: pool_size }) } };
+        checker.register_static_decl(&pool_static);
+        checker.check_expr(&pool_static.value);
+        statics.push(pool_static);
+    }
+
+    var ati = 0;
+    while ati < checker.add_component_types.length() {
+        let at = checker.add_component_types.get(ati);
+        let entities_static = StaticDecl { name: pending_add_entities_name_ecs(at), type_name: "Vec$Int", value: empty_vec_expr_ecs("Int", &structs) };
+        checker.register_static_decl(&entities_static);
+        checker.check_expr(&entities_static.value);
+        statics.push(entities_static);
+        let values_static = StaticDecl { name: pending_add_values_name_ecs(at), type_name: "Vec$" + at, value: empty_vec_expr_ecs(at, &structs) };
+        checker.register_static_decl(&values_static);
+        checker.check_expr(&values_static.value);
+        statics.push(values_static);
+        let apply_add_decl = synthesize_transition_fn_ecs(at, true, &closed_sigs);
+        let apply_add_decl2 = synthesize_transition_fn_ecs(at, true, &closed_sigs);
+        checker.check_fn(apply_add_decl2);
+        fns.push(apply_add_decl);
+        let queue_add_name = queue_fn_name_ecs(at, true);
+        checker.fn_sigs.register(queue_add_name, FnSig { param_types: param_types_of(queue_add_params_ecs(at)), ret_type: ty_from_name("Unit") });
+        checker.fn_param_names.register(queue_add_name, param_names_of(queue_add_params_ecs(at)));
+        checker.fn_param_is_ref.register(queue_add_name, param_is_ref_of(queue_add_params_ecs(at)));
+        checker.fn_param_is_mut_ref.register(queue_add_name, param_is_mut_ref_of(queue_add_params_ecs(at)));
+        let queue_add_decl = synthesize_queue_add_fn_ecs(at);
+        let queue_add_decl2 = synthesize_queue_add_fn_ecs(at);
+        checker.check_fn(queue_add_decl2);
+        fns.push(queue_add_decl);
+        ati = ati + 1;
+    }
+    var rti = 0;
+    while rti < checker.remove_component_types.length() {
+        let rtcomp = checker.remove_component_types.get(rti);
+        let remove_entities_static = StaticDecl { name: pending_remove_entities_name_ecs(rtcomp), type_name: "Vec$Int", value: empty_vec_expr_ecs("Int", &structs) };
+        checker.register_static_decl(&remove_entities_static);
+        checker.check_expr(&remove_entities_static.value);
+        statics.push(remove_entities_static);
+        let apply_remove_decl = synthesize_transition_fn_ecs(rtcomp, false, &closed_sigs);
+        let apply_remove_decl2 = synthesize_transition_fn_ecs(rtcomp, false, &closed_sigs);
+        checker.check_fn(apply_remove_decl2);
+        fns.push(apply_remove_decl);
+        let queue_remove_name = queue_fn_name_ecs(rtcomp, false);
+        checker.fn_sigs.register(queue_remove_name, FnSig { param_types: param_types_of(queue_remove_params_ecs()), ret_type: ty_from_name("Unit") });
+        checker.fn_param_names.register(queue_remove_name, param_names_of(queue_remove_params_ecs()));
+        checker.fn_param_is_ref.register(queue_remove_name, param_is_ref_of(queue_remove_params_ecs()));
+        checker.fn_param_is_mut_ref.register(queue_remove_name, param_is_mut_ref_of(queue_remove_params_ecs()));
+        let queue_remove_decl = synthesize_queue_remove_fn_ecs(rtcomp);
+        let queue_remove_decl2 = synthesize_queue_remove_fn_ecs(rtcomp);
+        checker.check_fn(queue_remove_decl2);
+        fns.push(queue_remove_decl);
+        rti = rti + 1;
+    }
+
+    var qti = 0;
+    while qti < checker.queried_component_types.length() {
+        let qt = checker.queried_component_types.get(qti);
+        let world_get_decl = build_world_get_fn_ecs(qt, &closed_sigs);
+        let world_get_decl2 = build_world_get_fn_ecs(qt, &closed_sigs);
+        checker.check_fn(world_get_decl2);
+        fns.push(world_get_decl);
+        qti = qti + 1;
+    }
+    
+    let uses_despawn = str_vec_index_of_ecs(&checker.world_ops, "despawn") != -1;
+    let uses_alive = str_vec_index_of_ecs(&checker.world_ops, "alive") != -1;
+    if uses_despawn {
+        let pd_static = StaticDecl { name: "__pending_despawn", type_name: "Vec$Int", value: empty_vec_expr_ecs("Int", &structs) };
+        checker.register_static_decl(&pd_static);
+        checker.check_expr(&pd_static.value);
+        statics.push(pd_static);
+        checker.fn_sigs.register("__world_despawn", FnSig { param_types: param_types_of(despawn_params_ecs()), ret_type: ty_from_name("Unit") });
+        checker.fn_param_names.register("__world_despawn", param_names_of(despawn_params_ecs()));
+        checker.fn_param_is_ref.register("__world_despawn", param_is_ref_of(despawn_params_ecs()));
+        checker.fn_param_is_mut_ref.register("__world_despawn", param_is_mut_ref_of(despawn_params_ecs()));
+        checker.fn_sigs.register("__world_apply_despawn", FnSig { param_types: param_types_of(despawn_params_ecs()), ret_type: ty_from_name("Unit") });
+        checker.fn_param_names.register("__world_apply_despawn", param_names_of(despawn_params_ecs()));
+        checker.fn_param_is_ref.register("__world_apply_despawn", param_is_ref_of(despawn_params_ecs()));
+        checker.fn_param_is_mut_ref.register("__world_apply_despawn", param_is_mut_ref_of(despawn_params_ecs()));
+        let qd1 = synthesize_queue_despawn_fn_ecs();
+        let qd2 = synthesize_queue_despawn_fn_ecs();
+        checker.check_fn(qd2);
+        fns.push(qd1);
+        let ad1 = synthesize_apply_despawn_fn_ecs(&closed_sigs);
+        let ad2 = synthesize_apply_despawn_fn_ecs(&closed_sigs);
+        checker.check_fn(ad2);
+        fns.push(ad1);
+    }
+    if uses_alive {
+        checker.fn_sigs.register("__world_alive", FnSig { param_types: param_types_of(despawn_params_ecs()), ret_type: ty_from_name("Bool") });
+        checker.fn_param_names.register("__world_alive", param_names_of(despawn_params_ecs()));
+        checker.fn_param_is_ref.register("__world_alive", param_is_ref_of(despawn_params_ecs()));
+        checker.fn_param_is_mut_ref.register("__world_alive", param_is_mut_ref_of(despawn_params_ecs()));
+        let al1 = synthesize_alive_fn_ecs(closed_sigs.length() > 0);
+        let al2 = synthesize_alive_fn_ecs(closed_sigs.length() > 0);
+        checker.check_fn(al2);
+        fns.push(al1);
+    }
+    
+    var wqi = 0;
+    while wqi < checker.world_ops.length() {
+        let wq_op = checker.world_ops.get(wqi);
+        if wq_op.startsWith("count") || wq_op.startsWith("ids") {
+            var wq_ret = "Int";
+            if wq_op.startsWith("ids") { wq_ret = "Vec$Int"; }
+            let wq_name = world_query_fn_name_ecs(wq_op);
+            checker.fn_sigs.register(wq_name, FnSig { param_types: param_types_of(empty_param_vec2()), ret_type: ty_from_name(wq_ret) });
+            checker.fn_param_names.register(wq_name, param_names_of(empty_param_vec2()));
+            checker.fn_param_is_ref.register(wq_name, param_is_ref_of(empty_param_vec2()));
+            checker.fn_param_is_mut_ref.register(wq_name, param_is_mut_ref_of(empty_param_vec2()));
+            let wq1 = build_world_query_fn_ecs(wq_op, &closed_sigs, &structs);
+            let wq2 = build_world_query_fn_ecs(wq_op, &closed_sigs, &structs);
+            checker.check_fn(wq2);
+            fns.push(wq1);
+        }
+        wqi = wqi + 1;
+    }
+
+    var run_all_body = build_flush_transitions_stmts_ecs(&checker.add_component_types, &checker.remove_component_types);
+    if uses_despawn {
+        let fd1 = build_flush_despawn_stmts_ecs();
+        var fdi1 = 0;
+        while fdi1 < fd1.length() { run_all_body.push(fd1.get(fdi1)); fdi1 = fdi1 + 1; }
+    }
+    let reset_body = build_reset_changed_stmts_ecs(&closed_sigs);
+    var rbi = 0;
+    while rbi < reset_body.length() { run_all_body.push(reset_body.get(rbi)); rbi = rbi + 1; }
+    let group_body = build_run_all_body_ecs(&checker.system_groups);
+    var gbi = 0;
+    while gbi < group_body.length() { run_all_body.push(group_body.get(gbi)); gbi = gbi + 1; }
+    var run_all_body2 = build_flush_transitions_stmts_ecs(&checker.add_component_types, &checker.remove_component_types);
+    if uses_despawn {
+        let fd2 = build_flush_despawn_stmts_ecs();
+        var fdi2 = 0;
+        while fdi2 < fd2.length() { run_all_body2.push(fd2.get(fdi2)); fdi2 = fdi2 + 1; }
+    }
+    let reset_body2 = build_reset_changed_stmts_ecs(&closed_sigs);
+    var rbi2 = 0;
+    while rbi2 < reset_body2.length() { run_all_body2.push(reset_body2.get(rbi2)); rbi2 = rbi2 + 1; }
+    let group_body2 = build_run_all_body_ecs(&checker.system_groups);
+    var gbi2 = 0;
+    while gbi2 < group_body2.length() { run_all_body2.push(group_body2.get(gbi2)); gbi2 = gbi2 + 1; }
+    let run_all_decl = FnDecl { name: "__world_run_all", params: empty_param_vec2(), ret_type: none_string2(), body: run_all_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let run_all_decl2 = FnDecl { name: "__world_run_all", params: empty_param_vec2(), ret_type: none_string2(), body: run_all_body2, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    checker.check_fn(run_all_decl2);
+    fns.push(run_all_decl);
+
+    let shutdown_name = "__world_shutdown";
+    checker.fn_sigs.register(shutdown_name, FnSig { param_types: param_types_of(empty_param_vec2()), ret_type: ty_from_name("Unit") });
+    checker.fn_param_names.register(shutdown_name, param_names_of(empty_param_vec2()));
+    checker.fn_param_is_ref.register(shutdown_name, param_is_ref_of(empty_param_vec2()));
+    checker.fn_param_is_mut_ref.register(shutdown_name, param_is_mut_ref_of(empty_param_vec2()));
+    let shutdown_decl = FnDecl { name: shutdown_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_shutdown_body_ecs(pool_size), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let shutdown_decl2 = FnDecl { name: shutdown_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_shutdown_body_ecs(pool_size), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    checker.check_fn(shutdown_decl2);
+    fns.push(shutdown_decl);
+    
+    let clear_name = "__world_clear";
+    checker.fn_sigs.register(clear_name, FnSig { param_types: param_types_of(empty_param_vec2()), ret_type: ty_from_name("Unit") });
+    checker.fn_param_names.register(clear_name, param_names_of(empty_param_vec2()));
+    checker.fn_param_is_ref.register(clear_name, param_is_ref_of(empty_param_vec2()));
+    checker.fn_param_is_mut_ref.register(clear_name, param_is_mut_ref_of(empty_param_vec2()));
+    let clear_decl = FnDecl { name: clear_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_clear_body_ecs(&closed_sigs), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    let clear_decl2 = FnDecl { name: clear_name, params: empty_param_vec2(), ret_type: none_string2(), body: build_world_clear_body_ecs(&closed_sigs), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+    checker.check_fn(clear_decl2);
+    fns.push(clear_decl);
+
+    let n_final = fns.length();
+
+    var all_interfaces = interfaces;
+    var mi0 = 0;
+    while mi0 < checker.iface_mono_decls.length() {
+        all_interfaces.push(checker.iface_mono_decls.get(mi0));
+        mi0 = mi0 + 1;
+    }
+    let interfaces = all_interfaces;
+    let sn_final = structs.length();
+    var si1 = 0;
+    while si1 < sn_final {
+        let sd2 = structs.get(si1);
+        var is_generic = false;
+        if let Some { value: tp } = sd2.type_param { is_generic = true; }
+
+        if !is_generic && !sd2.is_arena {
+            let sd2_ann = find_annotation_cg(&struct_annotation_names, &struct_annotation_data, sd2.name);
+            gen_struct(target, sd2.name, sd2.fields, methods_for_struct(&impls, sd2.name), static_methods_for_struct(&impls, sd2.name), binary_name, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, sd2.super_class, sd2_ann, &sendable_struct_names, &pub_struct_names, &method_annotation_names, &method_annotation_data, &classpath, default_package);
+        }
+        si1 = si1 + 1;
+    }
+
+    var mi2 = 0;
+    while mi2 < checker.mono_needed.length() {
+        let mono_name = checker.mono_needed.get(mi2);
+        if is_generic_enum_mono(&enums, mono_name) {
+            let mono_variants = monomorphized_enum_variants(&enums, mono_name);
+            gen_enum(target, mono_name, mono_variants, find_enum_module_cg(mono_name, &enums), &structs, &enums, &pub_enum_names, monomorphized_methods_for_struct_cg(&impls, &structs, &enums, &checker.method_mono_needed, mono_name), &fns, &impls, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, &classpath, default_package);
+        } else {
+            let mono_fields = monomorphized_fields(&structs, mono_name);
+            gen_struct(target, mono_name, mono_fields, monomorphized_methods_for_struct_cg(&impls, &structs, &enums, &checker.method_mono_needed, mono_name), empty_fn_decl_vec2(), binary_name, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, none_string2(), none_annotation2(), &sendable_struct_names, &pub_struct_names, &method_annotation_names, &method_annotation_data, &classpath, default_package);
+        }
+        mi2 = mi2 + 1;
+    }
+    var ei1 = 0;
+    while ei1 < en {
+        let ed1 = enums.get(ei1);
+        var ed1_is_generic = false;
+        if let Some { value: etp1 } = ed1.type_param { ed1_is_generic = true; }
+        if !ed1_is_generic {
+            gen_enum(target, ed1.name, ed1.variants, ed1.module_name, &structs, &enums, &pub_enum_names, methods_for_struct(&impls, ed1.name), &fns, &impls, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, &classpath, default_package);
+        }
+        ei1 = ei1 + 1;
+    }
+    var ifi1 = 0;
+    while ifi1 < interfaces.length() {
+        let ifd1 = interfaces.get(ifi1);
+
+        var has_extern_binary = false;
+        if let Some { value: ebn } = ifd1.extern_binary_name { has_extern_binary = true; }
+        if !has_extern_binary {
+            gen_interface(target, ifd1.name, ifd1.methods, ifd1.parents, ifd1.module_name, &interfaces, &pub_interface_names, default_package);
+        }
+        ifi1 = ifi1 + 1;
+    }
+
+    var cw = ClassWriter2::new(2); 
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), 33, binary_name, "java/lang/Object", ["x"; 0]); 
+    cg_visit_source(&mut cw, binary_name + ".hotc");
+
+    let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
+    ctor.visitCode();
+    ctor.visitVarInsn(25, 0); 
+    ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); 
+    ctor.visitInsn(177); 
+    ctor.visitMaxs(1, 1);
+    ctor.visitEnd();
+
+    let static_alias_names = extern_alias_list(&externs);
+    let static_alias_binaries = extern_binary_list(&externs);
+
+    var static_module_names = empty_str_vec4();
+    var static_module_values = empty_str_vec4();
+    var smmi = 0;
+    while smmi < structs.length() {
+        let smms = structs.get(smmi);
+        if let Some { value: smmv } = smms.module_name {
+            static_module_names.push(smms.name);
+            static_module_values.push(smmv);
+        }
+        smmi = smmi + 1;
+    }
+    var smmei = 0;
+    while smmei < enums.length() {
+        let smme = enums.get(smmei);
+        if let Some { value: smmev } = smme.module_name {
+            static_module_names.push(smme.name);
+            static_module_values.push(smmev);
+        }
+        smmei = smmei + 1;
+    }
+
+    if default_package != "" {
+        var smmi2 = 0;
+        while smmi2 < structs.length() {
+            let smms2 = structs.get(smmi2);
+            if !str_vec_contains_cg(&static_module_names, smms2.name) {
+                static_module_names.push(smms2.name);
+                static_module_values.push(default_package);
+            }
+            smmi2 = smmi2 + 1;
+        }
+        var smmei2 = 0;
+        while smmei2 < enums.length() {
+            let smme2 = enums.get(smmei2);
+            if !str_vec_contains_cg(&static_module_names, smme2.name) {
+                static_module_names.push(smme2.name);
+                static_module_values.push(default_package);
+            }
+            smmei2 = smmei2 + 1;
+        }
+    }
+
+    var sti = 0;
+    while sti < statics.length() {
+        let sd3 = statics.get(sti);
+
+        var static_access = 8; 
+        if str_vec_contains_cg(&pub_static_names, sd3.name) { static_access = 9; } 
+        cg_visit_instance_field(&mut cw, static_access, sd3.name, descriptor_of_type(sd3.type_name, &static_alias_names, &static_alias_binaries, &static_module_names, &static_module_values));
+        sti = sti + 1;
+    }
+
+    cg_visit_instance_field(&mut cw, 8, "$stdin", "Ljava/io/BufferedReader;"); 
+    let clinit_info = build_program_info_cached(target, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, default_package);
+    gen_static_init(&mut cw, binary_name, &statics, clinit_info);
+
+    var k = 0;
+    while k < n_final {
+        let f = fns.get(k);
+        let f2 = fns.get(k); 
+        var f_is_generic = false;
+        if let Some { value: ftp } = f.type_param { f_is_generic = true; }
+        if !f_is_generic {
+            let info = build_program_info_cached(target, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, default_package); 
+            let f_ann = find_annotation_cg(&fn_annotation_names, &fn_annotation_data, f.name);
+
+            var f_access = 8; 
+            if str_vec_contains_cg(&pub_fn_names, f.name) { f_access = 9; } 
+            gen_fn(&mut cw, binary_name, f.name, param_names_of(f.params), param_type_names_of(f2.params), opt_string_or(f.ret_type, "Unit"), f.body, info, f_ann, f_access, &classpath);
+        }
+        k = k + 1;
+    }
+    var fmk = 0;
+    while fmk < checker.fn_mono_needed.length() {
+        let fmono_name = checker.fn_mono_needed.get(fmk);
+        let mono_params = monomorphized_fn_params_cg(&fns, fmono_name);
+        let mono_params2 = monomorphized_fn_params_cg(&fns, fmono_name);
+        let mono_ret = monomorphized_fn_retty_cg(&fns, fmono_name);
+        var mono_body = fn_body_of_generic_template_cg(&fns, fmono_name);
+        
+        let mono_checked_decl = checker.fn_mono_decls.get(fmono_name);
+        if let Some { value: mcd } = mono_checked_decl { mono_body = mcd.body; }
+        let info2 = build_program_info_cached(target, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, default_package); 
+
+        var fmono_base = fmono_name;
+        if is_mono_name_cg(fmono_name) { fmono_base = mono_base_cg(fmono_name); }
+        var fmono_access = 8; 
+        if str_vec_contains_cg(&pub_fn_names, fmono_base) { fmono_access = 9; } 
+        gen_fn(&mut cw, binary_name, fmono_name, param_names_of(mono_params), param_type_names_of(mono_params2), mono_ret, mono_body, info2, none_annotation2(), fmono_access, &classpath);
+        fmk = fmk + 1;
+    }
+
+    var has_real_main = false;
+    var has_argv_main = false;
+    var main_ret = "Unit";
+    var hm = 0;
+    while hm < n_final {
+        let fm = fns.get(hm);
+        if fm.name == "main" {
+            has_real_main = true;
+            main_ret = opt_string_or(fm.ret_type, "Unit");
+            if fm.params.length() == 1 && main_ret == "Unit" {
+                let p0 = fm.params.get(0);
+                if p0.type_name == "[String]" { has_argv_main = true; }
+            }
+        }
+        hm = hm + 1;
+    }
+
+    if !has_argv_main {
+        let main_mv = cg_visit_method_no_sig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
+        main_mv.visitCode();
+        if has_real_main {
+            if main_ret == "Unit" {
+                main_mv.visitMethodInsn(184, binary_name, "main", "()V", false); 
+            } else if main_ret == "String" {
+                main_mv.visitFieldInsn(178, "java/lang/System", "out", "Ljava/io/PrintStream;"); 
+                main_mv.visitMethodInsn(184, binary_name, "main", "()Ljava/lang/String;", false); 
+                main_mv.visitMethodInsn(182, "java/io/PrintStream", "println", "(Ljava/lang/String;)V", false); 
+            } else {
+                main_mv.visitFieldInsn(178, "java/lang/System", "out", "Ljava/io/PrintStream;"); 
+                main_mv.visitMethodInsn(184, binary_name, "main", "()I", false); 
+                main_mv.visitMethodInsn(182, "java/io/PrintStream", "println", "(I)V", false); 
+            }
+        } else {
+            main_mv.visitFieldInsn(178, "java/lang/System", "out", "Ljava/io/PrintStream;"); 
+            var a = 0;
+            while a < entry_args.length() {
+                main_mv.visitIntInsn(17, entry_args.get(a)); 
+                a = a + 1;
+            }
+            main_mv.visitMethodInsn(184, binary_name, entry_name, int_descriptor(entry_args.length()), false); 
+            main_mv.visitMethodInsn(182, "java/io/PrintStream", "println", "(I)V", false); 
+        }
+        main_mv.visitInsn(177); 
+        main_mv.visitMaxs(0, 0); 
+        main_mv.visitEnd();
+    }
+
+    cw.visitEnd();
+    cg_write_class(cw, out_path);
+    return checker.errors;
+}
+
+pub fn methods_for_struct(impls: &Vec<ImplDecl>, struct_name: String) -> Vec<FnDecl> {
+    var out = empty_fn_decl_vec2();
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == struct_name {
+            var mi = 0;
+            while mi < im.methods.length() {
+                out.push(im.methods.get(mi));
+                mi = mi + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn static_methods_for_struct(impls: &Vec<ImplDecl>, struct_name: String) -> Vec<FnDecl> {
+    var out = empty_fn_decl_vec2();
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == struct_name {
+            var mi = 0;
+            while mi < im.static_methods.length() {
+                out.push(im.static_methods.get(mi));
+                mi = mi + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn empty_fn_decl_vec2() -> Vec<FnDecl> {
+    var v = vec_of(FnDecl { name: "_", params: empty_param_vec2(), ret_type: none_string2(), body: empty_stmt_vec2(), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn empty_param_vec2() -> Vec<Param> {
+    var v = vec_of(Param { name: "_", type_name: "_", is_ref: false, is_mut_ref: false });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn none_string2() -> Option<String> {
+    return None;
+}
+
+pub fn some_string2(s: String) -> Option<String> {
+    return Some { value: s };
+}
+
+pub fn empty_stmt_vec2() -> Vec<Stmt> {
+    var v = vec_of(ExprStmt { expr: IntLit { value: 0 }, line: 0 });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn all_int_types(count: Int) -> Vec<String> {
+    var out = vec_of("__init__");
+    var real = Vec { data: out.data, len: 0 };
+    var i = 0;
+    while i < count {
+        real.push("Int");
+        i = i + 1;
+    }
+    return real;
+}
+
+pub fn param_type_names_of(params: &Vec<Param>) -> Vec<String> {
+    var out = vec_of("__init__");
+    var real = Vec { data: out.data, len: 0 };
+    var i = 0;
+    while i < params.length() {
+        real.push(params.get(i).type_name);
+        i = i + 1;
+    }
+    return real;
+}
+
+pub fn param_names_of(params: &Vec<Param>) -> Vec<String> {
+    var out = vec_of("__init__");
+    var real = Vec { data: out.data, len: 0 };
+    var i = 0;
+    while i < params.length() {
+        real.push(params.get(i).name);
+        i = i + 1;
+    }
+    return real;
+}
+
+pub fn opt_string_or(o: Option<String>, default_val: String) -> String {
+    if let Some { value: v } = o {
+        return v;
+    }
+    return default_val;
+}
+
+pub fn has_real_errors(errs: Vec<String>) -> Bool {
+    var i = 0;
+    while i < errs.length() {
+        if errs.get(i) != "" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}

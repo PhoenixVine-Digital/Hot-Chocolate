@@ -29,4 +29,7 @@ The fixed-point run alone is not enough: it only exercises the code paths the co
 
 `run_selfcompile_stage2`, `run_selfcompile_stage3_prep` and `run_selfcompile_cli_prep` in `Driver.hotc` merge the compiler's source files by name. When a file is added to `selfhost/`, add it to those three lists (they were missing `Spans.hotc`, `Unused.hotc` and `Analyze.hotc` until 2026-11-27, which is why they stopped producing `SelfhostCLI.class`).
 
-The folders `selfhost/bootstrap.before-2026-09-02-fixes` and `selfhost/bootstrap.stale-backup` are older copies of this seed kept for reference; nothing reads them.
+
+## The compiler's source files
+
+`parser/`, `checker/`, `codegen/` and the `Driver*.hotc` files in `selfhost/` are each one module (one `impl` for the parser, checker and code generator) spread over several files, so no file is thousands of lines long. The header of `Parser.hotc`, `Checker.hotc`, `Codegen.hotc` and `Driver.hotc` lists what is where. When you add a file to any of them, add it to the matching `merge_*_sources` function in `DriverSources.hotc`, or the self-compile will not see it.

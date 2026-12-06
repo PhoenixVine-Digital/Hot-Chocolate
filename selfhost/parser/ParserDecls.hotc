@@ -1,0 +1,781 @@
+module hc.selfhost.parser;
+
+impl Parser {
+    fn param_list(&mut self) -> Vec<Param> {
+        self.expect(LPAREN);
+        if self.check(RPAREN) {
+            self.advance();
+            return empty_param_vec();
+        }
+        var params = vec_of(self.one_param());
+        while self.match_kind(COMMA) {
+            if self.check(RPAREN) { break; }
+            params.push(self.one_param());
+        }
+        self.expect(RPAREN);
+        return params;
+    }
+
+    fn type_name_ref(&mut self) -> String {
+
+        if self.check(AMP) {
+            self.advance();
+            if self.check(MUT) { self.advance(); }
+        }
+
+        if self.check(DYN) {
+            self.advance();
+            let iface = self.expect(IDENT).text;
+
+            if self.check(LT) {
+                self.advance();
+                return "dyn " + iface + self.type_args_rest();
+            }
+            return "dyn " + iface;
+        }
+        if self.check(LBRACKET) {
+            self.advance();
+            let inner = self.expect(IDENT).text;
+            self.expect(RBRACKET);
+            return "[" + inner + "]";
+        }
+        let base = self.expect(IDENT).text;
+        var result = base;
+
+        if self.check(LT) && base == "Int" && self.looks_like_int_range() {
+            self.advance(); 
+            var lo_sign = "";
+            if self.check(MINUS) {
+                self.advance();
+                lo_sign = "-";
+            }
+            let lo_tok = self.expect(INT).text;
+            var inclusive_rng = false;
+            if self.check(DOTDOTEQ) {
+                self.advance();
+                inclusive_rng = true;
+            } else {
+                self.expect(DOTDOT);
+            }
+            var hi_sign = "";
+            if self.check(MINUS) {
+                self.advance();
+                hi_sign = "-";
+            }
+            let hi_tok = self.expect(INT).text;
+            self.expect(GT);
+            if inclusive_rng {
+                return "Int<" + lo_sign + lo_tok + "..=" + hi_sign + hi_tok + ">";
+            } else {
+                return "Int<" + lo_sign + lo_tok + ".." + hi_sign + hi_tok + ">";
+            }
+        }
+        if self.check(LT) {
+            self.advance();
+
+            result = base + self.type_args_rest();
+        }
+
+        if self.check(QUESTION) {
+            self.advance();
+            result = result + "?";
+        }
+        return result;
+    }
+
+    fn one_param(&mut self) -> Param {
+        let name = self.expect(IDENT).text;
+        self.expect(COLON);
+
+        var is_ref = false;
+        var is_mut_ref = false;
+        if self.check(AMP) {
+            self.advance();
+            if self.check(MUT) { self.advance(); is_mut_ref = true; }
+            is_ref = true;
+        }
+        let type_name = self.type_name_ref();
+        return Param { name: name, type_name: type_name, is_ref: is_ref, is_mut_ref: is_mut_ref };
+    }
+
+    fn fn_decl(&mut self) -> FnDecl {
+        let fn_tok = self.expect(FN);
+        let name = self.expect(IDENT).text;
+        if !FN_LINES_PAUSED { FN_LINES = FN_LINES + name + "=" + "{fn_tok.line}" + ";"; }
+        var type_param = none_string();
+        var type_bounds = empty_str_vec();
+        var type_param2 = none_string();
+        var type_bounds2 = empty_str_vec();
+
+        if self.check(LT) {
+            let tpl = self.type_param_list();
+            type_param = tpl.first;
+            type_bounds = tpl.bounds1;
+            type_param2 = tpl.second;
+            type_bounds2 = tpl.bounds2;
+        }
+        let params = self.param_list();
+        var ret_type = none_string();
+        if self.match_kind(ARROW) {
+            ret_type = some_string(self.type_name_ref());
+        }
+        let body = self.block();
+        return FnDecl { name: name, params: params, ret_type: ret_type, body: body, type_param: type_param, type_bounds: type_bounds, self_is_mut: false, self_consumes: false, type_param2: type_param2, type_bounds2: type_bounds2 };
+    }
+
+    fn field_default(&mut self, p: &Param) {
+        if self.match_kind(EQ) {
+            self.fd_names.push(p.name);
+            self.fd_types.push(p.type_name);
+            let default_expr = self.expression();
+            self.fd_exprs.push(default_expr);
+        }
+    }
+
+    fn struct_fields(&mut self) -> Vec<Param> {
+        self.expect(LBRACE);
+        if self.check(RBRACE) {
+            self.advance();
+            return empty_param_vec();
+        }
+        var fields = vec_of(self.one_param());
+        let first_field = fields.get(fields.length() - 1);
+        self.field_default(&first_field);
+        while self.match_kind(COMMA) {
+            if self.check(RBRACE) { break; }
+            fields.push(self.one_param());
+            let next_field = fields.get(fields.length() - 1);
+            self.field_default(&next_field);
+        }
+        self.expect(RBRACE);
+        return fields;
+    }
+
+    fn current_module_opt(&mut self) -> Option<String> {
+        if self.current_module == "" {
+            return none_string();
+        }
+        return some_string(self.current_module);
+    }
+
+    fn struct_decl(&mut self) -> StructDecl {
+        self.expect(STRUCT);
+        let name = self.expect(IDENT).text;
+        var type_param = none_string();
+        var type_param2 = none_string();
+
+        if self.check(LT) {
+            let stpl = self.type_param_list();
+            type_param = stpl.first;
+            type_param2 = stpl.second;
+        }
+        var super_class = none_string();
+        if self.match_kind(EXTENDS) {
+            super_class = some_string(self.expect(IDENT).text);
+        }
+        let hot = self.hot_reload_next;
+        self.hot_reload_next = false;
+        self.fd_names = empty_str_vec();
+        self.fd_types = empty_str_vec();
+        self.fd_exprs = empty_expr_vec();
+        let fields = self.struct_fields();
+        if self.fd_names.length() > 0 && !hot {
+            throw ParseError::new("struct '" + name + "' gives a field a default ('" + self.fd_names.get(0) + ": " + self.fd_types.get(0) + " = ...'), which only '@hot_reload' uses -- put '@hot_reload' on the struct");
+        }
+
+        var di = 0;
+        while di < self.fd_names.length() {
+            var dbody = empty_stmt_vec();
+            dbody.push(Return { value: some_expr(self.fd_exprs.get(di)), line: 0 });
+            self.pending_event_fns.push(FnDecl { name: "hot_default__" + name + "__" + self.fd_names.get(di), params: empty_param_vec(), ret_type: some_string(self.fd_types.get(di)), body: dbody, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+            di = di + 1;
+        }
+        let mod0 = self.current_module_opt();
+        return StructDecl { name: name, type_param: type_param, fields: fields, is_arena: false, module_name: mod0, super_class: super_class, type_param2: type_param2 };
+    }
+
+    fn arena_struct_decl(&mut self) -> StructDecl {
+        self.expect(ARENA);
+        self.expect(STRUCT);
+        let name = self.expect(IDENT).text;
+        let fields = self.struct_fields();
+        let mod1 = self.current_module_opt();
+        return StructDecl { name: name, type_param: none_string(), fields: fields, is_arena: true, module_name: mod1, super_class: none_string(), type_param2: none_string() };
+    }
+
+    fn self_receiver(&mut self) -> Bool {
+        var is_mut = false;
+        if self.check(AMP) {
+            self.advance();
+            if self.check(MUT) { self.advance(); is_mut = true; }
+        }
+        let t = self.expect(IDENT);
+        if t.text != "self" {
+            throw ParseError::new("expected 'self' as the first parameter of an impl method, got '" + t.text + "'");
+        }
+        return is_mut;
+    }
+
+    fn method_decl(&mut self) -> FnDecl {
+
+        self.match_kind(OVERRIDE);
+        self.expect(FN);
+        let name = self.extern_method_name(); 
+
+        var m_tp = none_string();
+        var m_tb = empty_str_vec();
+        var m_tp2 = none_string();
+        var m_tb2 = empty_str_vec();
+        if self.check(LT) {
+            let mtpl = self.type_param_list();
+            m_tp = mtpl.first;
+            m_tb = mtpl.bounds1;
+            m_tp2 = mtpl.second;
+            m_tb2 = mtpl.bounds2;
+        }
+        self.expect(LPAREN);
+        
+        var self_consumes = false;
+        if self.check(IDENT) && self.peek().text == "own" && self.tokens.get(self.pos + 1).text == "self" {
+            self.advance();
+            self_consumes = true;
+        }
+        let self_is_mut = self.self_receiver();
+        var params = empty_param_vec();
+        while self.match_kind(COMMA) {
+            if self.check(RPAREN) { break; }
+            params.push(self.one_param());
+        }
+        self.expect(RPAREN);
+        var ret_type = none_string();
+        if self.match_kind(ARROW) {
+            ret_type = some_string(self.type_name_ref());
+        }
+        let body = self.block();
+        return FnDecl { name: name, params: params, ret_type: ret_type, body: body, type_param: m_tp, type_bounds: m_tb, self_is_mut: self_is_mut, self_consumes: self_consumes, type_param2: m_tp2, type_bounds2: m_tb2 };
+    }
+
+    fn static_method_decl(&mut self) -> FnDecl {
+        self.expect(STATIC);
+        self.expect(FN);
+        let name = self.expect(IDENT).text;
+        
+        var stp = none_string();
+        var stb = empty_str_vec();
+        var stp2 = none_string();
+        var stb2 = empty_str_vec();
+        if self.check(LT) {
+            let stpl = self.type_param_list();
+            stp = stpl.first;
+            stb = stpl.bounds1;
+            stp2 = stpl.second;
+            stb2 = stpl.bounds2;
+        }
+        let params = self.param_list();
+        var ret_type = none_string();
+        if self.match_kind(ARROW) {
+            ret_type = some_string(self.type_name_ref());
+        }
+        let body = self.block();
+        return FnDecl { name: name, params: params, ret_type: ret_type, body: body, type_param: stp, type_bounds: stb, self_is_mut: false, self_consumes: false, type_param2: stp2, type_bounds2: stb2 };
+    }
+
+    fn skip_optional_type_params(&mut self) {
+        if self.match_kind(LT) {
+            self.expect(IDENT);
+            while self.match_kind(COMMA) {
+                self.expect(IDENT);
+            }
+            self.expect(GT);
+        }
+    }
+
+    fn type_args_rest(&mut self) -> String {
+        var out = "$" + self.type_name_ref();
+        while self.match_kind(COMMA) {
+            out = out + "$" + self.type_name_ref();
+        }
+        self.expect(GT);
+        return out;
+    }
+
+    fn type_args_suffix(&mut self) -> String {
+        if !self.match_kind(LT) { return ""; }
+        return self.type_args_rest();
+    }
+
+    fn type_param_list(&mut self) -> TypeParamList {
+        self.expect(LT);
+        var names = empty_str_vec();
+        var bounds = vec_of(empty_str_vec());
+        bounds.clear();
+        var going = true;
+        while going {
+            names.push(self.expect(IDENT).text);
+            var bs = empty_str_vec();
+            if self.match_kind(COLON) {
+                bs.push(self.expect(IDENT).text);
+                while self.match_kind(PLUS) {
+                    bs.push(self.expect(IDENT).text);
+                }
+            }
+            bounds.push(bs);
+            going = self.match_kind(COMMA);
+        }
+        self.expect(GT);
+        return pack_type_params(&names, &bounds);
+    }
+
+    fn hoist_generic_method(&mut self, struct_name: String, suffix: String, md: &FnDecl, with_self: Bool) -> FnDecl {
+        var names = empty_str_vec();
+        var bounds = vec_of(empty_str_vec());
+        bounds.clear();
+        var start = 0;
+        var i = 0;
+        
+        while i <= suffix.length() {
+            if i == suffix.length() || suffix.codePointAt(i) == 36 {
+                if i > start { names.push(suffix.substring(start, i)); bounds.push(empty_str_vec()); }
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        if let Some { value: own1 } = md.type_param {
+            names.push(own1);
+            bounds.push(md.type_bounds);
+        }
+        if let Some { value: own2 } = md.type_param2 {
+            let own_names = pack_names(own2);
+            var oi = 0;
+            while oi < own_names.length() {
+                names.push(own_names.get(oi));
+                bounds.push(pack_member_bounds(own_names.get(oi), own_names.length(), &md.type_bounds2));
+                oi = oi + 1;
+            }
+        }
+        let tpl = pack_type_params(&names, &bounds);
+        let tp = tpl.first;
+        let tb = tpl.bounds1;
+        let tp2 = tpl.second;
+        let tb2 = tpl.bounds2;
+        var params = empty_param_vec();
+        if with_self { params.push(Param { name: "self", type_name: struct_name + suffix, is_ref: true, is_mut_ref: md.self_is_mut }); }
+        var p = 0;
+        while p < md.params.length() {
+            params.push(md.params.get(p));
+            p = p + 1;
+        }
+        return FnDecl { name: struct_name + "__" + md.name, params: params, ret_type: md.ret_type, body: md.body, type_param: tp, type_bounds: tb, self_is_mut: false, self_consumes: false, type_param2: tp2, type_bounds2: tb2 };
+    }
+
+    fn suffix_names_declared_types(&mut self, suffix: String) -> Bool {
+        var seg_from = 1;
+        while seg_from <= suffix.length() {
+            var seg_to = suffix.indexOf("$", seg_from);
+            if seg_to < 0 { seg_to = suffix.length(); }
+            let arg = suffix.substring(seg_from, seg_to);
+            var known = arg == "Int" || arg == "String" || arg == "Bool" || arg == "Float" || arg == "Double" || arg == "Long" || arg == "Char" || arg == "Byte";
+            var ti = 0;
+            while ti + 1 < self.tokens.length() && !known {
+                let k = self.tokens.get(ti).kind;
+                if (k == STRUCT || k == ENUM) && self.tokens.get(ti + 1).text == arg { known = true; }
+                ti = ti + 1;
+            }
+            if !known { return false; }
+            seg_from = seg_to + 1;
+        }
+        return true;
+    }
+
+    fn impl_decl(&mut self) -> ImplDecl {
+        self.expect(IMPL);
+
+        self.skip_optional_type_params();
+        let header_tok = self.pos;
+        let name1 = self.expect(IDENT).text;
+
+        let name1_suffix = self.type_args_suffix();
+
+        var struct_name = name1;
+        var interface_name = none_string();
+        if self.match_kind(FOR) {
+            interface_name = some_string(name1 + name1_suffix);
+            struct_name = self.expect(IDENT).text;
+            self.skip_optional_type_params();
+        }
+
+        var delegate_field = none_string();
+        if self.check(BY) {
+            self.advance();
+            delegate_field = some_string(self.expect(IDENT).text);
+        }
+        self.expect(LBRACE);
+        var methods = empty_fn_decl_vec();
+        var static_methods = empty_fn_decl_vec();
+        while !self.check(RBRACE) {
+
+            var has_pending_method_ann = false;
+            var pending_method_ann = none_annotation();
+            if self.check(AT) && self.tokens.get(self.pos + 1).kind == STRING {
+                pending_method_ann = some_annotation(self.annotation());
+                has_pending_method_ann = true;
+            }
+            if self.check(STATIC) {
+                let sd = self.static_method_decl();
+                var own_generic = false;
+                if let Some { value: _stp } = sd.type_param { own_generic = true; }
+                if name1_suffix != "" && !own_generic && interface_name_is_none(&interface_name) && self.suffix_names_declared_types(name1_suffix) {
+
+                    self.pending_event_fns.push(FnDecl { name: struct_name + "__" + sd.name + name1_suffix, params: sd.params, ret_type: sd.ret_type, body: sd.body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+                } else if name1_suffix != "" || own_generic {
+
+                    if let Some { value: _iface2 } = interface_name {
+                        throw ParseError::new("static fn '" + sd.name + "' cannot be generic inside an interface impl");
+                    }
+                    self.pending_event_fns.push(self.hoist_generic_method(struct_name, name1_suffix, &sd, false));
+                } else {
+                    static_methods.push(sd);
+                }
+            } else {
+                let md = self.method_decl();
+                var hoisted = false;
+                if let Some { value: _own_tp } = md.type_param {
+
+                    if let Some { value: _iface } = interface_name {
+                        throw ParseError::new("method '" + md.name + "' has its own type parameters, so it cannot implement an interface method");
+                    }
+                    self.pending_event_fns.push(self.hoist_generic_method(struct_name, name1_suffix, &md, true));
+                    hoisted = true;
+                }
+                if has_pending_method_ann && !hoisted {
+                    if let Some { value: ann4 } = pending_method_ann {
+                        self.method_annotation_names.push(struct_name + "." + md.name);
+                        self.method_annotation_data.push(ann4);
+                    }
+                }
+                if !hoisted {
+                    methods.push(md);
+                }
+            }
+        }
+        self.expect(RBRACE);
+
+        var target_name = struct_name;
+        var is_iface_impl = false;
+        if let Some { value: _iface_n } = interface_name { is_iface_impl = true; }
+        if !is_iface_impl { target_name = struct_name + name1_suffix; }
+        let impl_result = ImplDecl { struct_name: target_name, methods: methods, static_methods: static_methods, interface_name: interface_name, delegate_field: delegate_field };
+
+        if self.tok_starts.length() > header_tok && self.tok_ends.length() > header_tok {
+            span_record_impl(&impl_result, self.tok_starts.get(header_tok), self.tok_ends.get(header_tok));
+        }
+        return impl_result;
+    }
+
+    fn extend_decl(&mut self) -> ExtendDecl {
+        self.expect(EXTEND);
+        let target = self.expect(IDENT).text;
+        self.expect(LBRACE);
+        var methods = empty_fn_decl_vec();
+        while !self.check(RBRACE) {
+            methods.push(self.method_decl());
+        }
+        self.expect(RBRACE);
+        return ExtendDecl { target: target, methods: methods };
+    }
+
+    fn interface_decl(&mut self) -> InterfaceDecl {
+        let is_open = self.match_kind(OPEN);
+        let is_sealed = self.match_kind(SEALED);
+        self.expect(INTERFACE);
+        let name = self.expect(IDENT).text;
+        
+        var iface_tp = none_string();
+        var iface_tp2 = none_string();
+        if self.check(LT) {
+            let itpl = self.type_param_list();
+            iface_tp = itpl.first;
+            iface_tp2 = itpl.second;
+        }
+        var parents = empty_str_vec();
+        if self.match_kind(COLON) {
+            parents.push(self.expect(IDENT).text);
+            while self.match_kind(COMMA) {
+                parents.push(self.expect(IDENT).text);
+            }
+        }
+        self.expect(LBRACE);
+        var methods = empty_interface_method_vec();
+        while !self.check(RBRACE) {
+            methods.push(self.interface_method_decl());
+        }
+        self.expect(RBRACE);
+        let mod2 = self.current_module_opt();
+        return InterfaceDecl { name: name, methods: methods, is_sealed: is_sealed, parents: parents, extern_binary_name: none_string(), module_name: mod2, is_open: is_open, type_param: iface_tp, type_param2: iface_tp2 };
+    }
+
+    fn extern_interface_decl(&mut self) -> InterfaceDecl {
+        self.expect(EXTERN);
+        self.expect(INTERFACE);
+        let name = self.expect(IDENT).text;
+        self.expect(EQ);
+        let binary_name = self.expect(STRING).text;
+        self.expect(LBRACE);
+        var methods = empty_interface_method_vec();
+        while !self.check(RBRACE) {
+            self.expect(FN);
+            let mname = self.expect(IDENT).text;
+            self.expect(LPAREN);
+            self.self_receiver();
+            var params = empty_param_vec();
+            while self.match_kind(COMMA) {
+                if self.check(RPAREN) { break; }
+                params.push(self.one_param());
+            }
+            self.expect(RPAREN);
+            var ret_type = "Unit";
+            if self.match_kind(ARROW) {
+                ret_type = self.type_name_ref();
+            }
+            self.expect(SEMI);
+            methods.push(InterfaceMethod { name: mname, params: params, ret_type: ret_type, body: none_stmt_vec() });
+        }
+        self.expect(RBRACE);
+        return InterfaceDecl { name: name, methods: methods, is_sealed: false, parents: empty_str_vec(), extern_binary_name: some_string(binary_name), module_name: none_string(), is_open: false, type_param: none_string(), type_param2: none_string() };
+    }
+
+    fn interface_method_decl(&mut self) -> InterfaceMethod {
+        self.expect(FN);
+        let name = self.expect(IDENT).text;
+        self.expect(LPAREN);
+        self.self_receiver(); 
+        var params = empty_param_vec();
+        while self.match_kind(COMMA) {
+            if self.check(RPAREN) { break; }
+            params.push(self.one_param());
+        }
+        self.expect(RPAREN);
+        var ret_type = "Unit";
+        if self.match_kind(ARROW) {
+            ret_type = self.type_name_ref();
+        }
+
+        var body = none_stmt_vec();
+        if self.check(LBRACE) {
+            body = some_stmt_vec(self.block());
+        } else {
+            self.expect(SEMI);
+        }
+        return InterfaceMethod { name: name, params: params, ret_type: ret_type, body: body };
+    }
+
+    fn enum_variant(&mut self) -> EnumVariant {
+        let name = self.expect(IDENT).text;
+        if self.check(LBRACE) {
+            let fields = self.struct_fields();
+            return EnumVariant { name: name, fields: fields };
+        } else {
+            return EnumVariant { name: name, fields: empty_param_vec() };
+        }
+    }
+
+    fn enum_decl(&mut self) -> EnumDecl {
+        self.expect(ENUM);
+        let name = self.expect(IDENT).text;
+        var type_param = none_string();
+        var type_param2 = none_string();
+        
+        if self.check(LT) {
+            let etpl = self.type_param_list();
+            type_param = etpl.first;
+            type_param2 = etpl.second;
+        }
+        self.expect(LBRACE);
+        var variants = empty_variant_vec();
+        if !self.check(RBRACE) {
+            variants.push(self.enum_variant());
+            while self.match_kind(COMMA) {
+                if self.check(RBRACE) { break; }
+                variants.push(self.enum_variant());
+            }
+        }
+        self.expect(RBRACE);
+        let mod3 = self.current_module_opt();
+        return EnumDecl { name: name, variants: variants, type_param: type_param, module_name: mod3, type_param2: type_param2 };
+    }
+
+    fn looks_like_self_receiver(&mut self) -> Bool {
+        let saved_pos = self.pos;
+        if self.check(AMP) {
+            self.advance();
+            if self.check(MUT) { self.advance(); }
+        }
+        var is_self = false;
+        if self.check(IDENT) {
+            if self.peek().text == "self" { is_self = true; }
+        }
+        self.pos = saved_pos;
+        return is_self;
+    }
+
+    fn is_extern_field_next(&self) -> Bool {
+        var idx = self.pos;
+        if self.tokens.get(idx).kind == STATIC { idx = idx + 1; }
+        if idx >= self.tokens.length() { return false; }
+        return self.tokens.get(idx).kind != FN;
+    }
+
+    fn extern_field(&mut self) -> ExternField {
+        let is_static = self.match_kind(STATIC);
+        let name = self.expect(IDENT).text;
+        self.expect(COLON);
+        let type_name = self.type_name_ref();
+        self.expect(SEMI);
+        return ExternField { name: name, type_name: type_name, is_static: is_static };
+    }
+
+    fn extern_method_name(&mut self) -> String {
+        if self.is_word_token() { return self.advance().text; }
+        return self.expect(IDENT).text; 
+    }
+
+    fn is_word_token(&self) -> Bool {
+        let t = self.peek();
+        if t.kind == IDENT { return true; }
+        let text = t.text;
+        if text.length() == 0 { return false; }
+        var i = 0;
+        while i < text.length() {
+            let c = text.codePointAt(i);
+            let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+            if !letter { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    fn extern_method(&mut self) -> ExternMethod {
+        let is_static_kw = self.match_kind(STATIC);
+        self.expect(FN);
+        let name = self.extern_method_name();
+        self.expect(LPAREN);
+        let is_ctor = name == "new";
+        var params = empty_param_vec();
+        var is_static = is_static_kw;
+        var takes_self = false;
+        if !is_static_kw && !is_ctor && self.looks_like_self_receiver() {
+            takes_self = true;
+        }
+        if takes_self {
+            self.self_receiver();
+            while self.match_kind(COMMA) {
+                if self.check(RPAREN) { break; }
+                params.push(self.one_param());
+            }
+        } else {
+
+            if !is_ctor { is_static = true; }
+            if !self.check(RPAREN) {
+                params.push(self.one_param());
+                while self.match_kind(COMMA) {
+                    if self.check(RPAREN) { break; }
+                    params.push(self.one_param());
+                }
+            }
+        }
+        self.expect(RPAREN);
+        var ret_type = "Unit";
+        if self.match_kind(ARROW) {
+            ret_type = self.type_name_ref(); 
+        }
+        self.expect(SEMI);
+        return ExternMethod { name: name, params: params, ret_type: ret_type, is_static: is_static, is_ctor: is_ctor };
+    }
+
+    fn extern_class_decl(&mut self) -> ExternClassDecl {
+        self.expect(EXTERN);
+        self.expect(CLASS);
+        let name = self.expect(IDENT).text;
+        self.expect(EQ);
+        let binary_name = self.expect(STRING).text;
+
+        var is_interface = false;
+        if self.check(INTERFACE) {
+            self.advance();
+            is_interface = true;
+        }
+        self.expect(LBRACE);
+        var methods = empty_extern_method_vec();
+        var fields = empty_extern_field_vec();
+        while !self.check(RBRACE) {
+            if self.is_extern_field_next() {
+                fields.push(self.extern_field());
+            } else {
+                methods.push(self.extern_method());
+            }
+        }
+        self.expect(RBRACE);
+        return ExternClassDecl { name: name, binary_name: binary_name, methods: methods, fields: fields, is_interface: is_interface };
+    }
+
+    fn doc_comment_block(&mut self) -> DocComment {
+        var summary = "";
+        var param_names = empty_str_vec();
+        var param_texts = empty_str_vec();
+        var returns_text = "";
+        var example_text = "";
+        var warning_text = "";
+        var see_targets = empty_str_vec();
+        var deprecated_text = "";
+        var has_deprecated = false;
+
+        var section = 0;
+        while self.check(DOC_COMMENT) {
+            let line = self.advance().text;
+            if str_starts_with(line, "@param") {
+                let rest = str_after_prefix(line, "@param");
+                var pname = rest;
+                var ptext = "";
+                let sp = rest.indexOf(" ");
+                if sp >= 0 {
+                    pname = rest.substring(0, sp);
+                    ptext = rest.substring(sp + 1, rest.length());
+                }
+                param_names.push(pname);
+                param_texts.push(ptext);
+                section = 1;
+            } else if str_starts_with(line, "@returns") {
+                returns_text = str_after_prefix(line, "@returns");
+                section = 2;
+            } else if str_starts_with(line, "@example") {
+                example_text = str_after_prefix(line, "@example");
+                section = 3;
+            } else if str_starts_with(line, "@warning") {
+                warning_text = str_after_prefix(line, "@warning");
+                section = 4;
+            } else if str_starts_with(line, "@deprecated") {
+                deprecated_text = str_after_prefix(line, "@deprecated");
+                has_deprecated = true;
+                section = 5;
+            } else if str_starts_with(line, "@see") {
+                see_targets.push(str_after_prefix(line, "@see"));
+                section = -1;
+            } else if section == 0 {
+                if summary == "" { summary = line; } else { summary = summary + " " + line; }
+            } else if section == 1 {
+                let pidx = param_texts.length() - 1;
+                param_texts.set(pidx, param_texts.get(pidx) + " " + line);
+            } else if section == 2 {
+                returns_text = returns_text + " " + line;
+            } else if section == 3 {
+                example_text = example_text + " " + line;
+            } else if section == 4 {
+                warning_text = warning_text + " " + line;
+            } else if section == 5 {
+                deprecated_text = deprecated_text + " " + line;
+            }
+
+        }
+        return DocComment { summary: summary, param_names: param_names, param_texts: param_texts, returns_text: returns_text, example_text: example_text, warning_text: warning_text, see_targets: see_targets, deprecated_text: deprecated_text, has_deprecated: has_deprecated };
+    }
+}

@@ -1,0 +1,358 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn parallel_for_stmts(&mut self, start_line: Int) -> Vec<Stmt> {
+        self.expect(PARALLEL);
+        self.expect(FOR);
+        let var_name = self.expect(IDENT).text;
+        self.expect(IN);
+        self.no_struct_lit = true;
+        let arr_expr = self.expression();
+        self.no_struct_lit = false;
+        let body = self.block();
+        if body.length() != 1 {
+            throw ParseError::new("'parallel for' body must be exactly one expression statement (a single 'x.method(...);'-shaped line), got " + JString3::valueOf(body.length()) + " statements");
+        }
+        var inner_expr = IntLit { value: 0 };
+        var got_expr = false;
+        match body.get(0) {
+            ExprStmt { expr, line } => { inner_expr = expr; got_expr = true; }
+            _ => {}
+        }
+        if !got_expr {
+            throw ParseError::new("'parallel for' body must be a single expression statement (a bare 'x.method(...);'-shaped line), not a let/if/while/etc.");
+        }
+        self.needs_phoenix = true;
+        let n = self.parallel_for_counter;
+        self.parallel_for_counter = n + 1;
+        let suffix = JString3::valueOf(n);
+        let pool_name = "__pf_pool" + suffix;
+        let tasks_name = "__pf_tasks" + suffix;
+        let idx_name = "__pf_i" + suffix;
+
+        var out = empty_stmt_vec();
+
+        var pool_args = empty_expr_vec();
+        pool_args.push(IntLit { value: 4 });
+        out.push(Let { name: pool_name, mutable: true, init: StaticCall { type_name: "PhoenixPool", method: "new", args: pool_args }, declared_type: none_string(), line: start_line });
+        
+        var tasks_fnames = empty_str_vec();
+        tasks_fnames.push("data");
+        tasks_fnames.push("len");
+        var tasks_fvals = empty_expr_vec();
+        tasks_fvals.push(ArrayLit { elements: empty_expr_vec() });
+        tasks_fvals.push(IntLit { value: 0 });
+        out.push(Let { name: tasks_name, mutable: true, init: StructLit { name: "Vec$PhoenixTask", field_names: tasks_fnames, field_values: tasks_fvals, generic_base: none_string() }, declared_type: none_string(), line: start_line });
+        
+        out.push(Let { name: idx_name, mutable: true, init: IntLit { value: 0 }, declared_type: none_string(), line: start_line });
+        
+        let len_call = MethodCall { recv: arr_expr, method: "length", args: empty_expr_vec() };
+        let cond = Binary { op: "<", left: Ident { name: idx_name }, right: len_call };
+        var get_args = empty_expr_vec();
+        get_args.push(Ident { name: idx_name });
+        let get_call = MethodCall { recv: arr_expr, method: "get", args: get_args };
+
+        let elem_let = Let { name: var_name, mutable: true, init: get_call, declared_type: none_string(), line: start_line };
+
+        var pf_body_stmts = empty_stmt_vec();
+        pf_body_stmts.push(Return { value: some_expr(Cast { expr: inner_expr, target_type: "PhoenixObject" }), line: start_line });
+        let lambda = Lambda { params: empty_str_vec(), body: pf_body_stmts };
+        var spawn_args = empty_expr_vec();
+        spawn_args.push(lambda);
+        let spawn_call = MethodCall { recv: Ident { name: pool_name }, method: "spawn", args: spawn_args };
+        var push_args = empty_expr_vec();
+        push_args.push(spawn_call);
+        let push_call = MethodCall { recv: Ident { name: tasks_name }, method: "push", args: push_args };
+        let push_stmt = ExprStmt { expr: push_call, line: start_line };
+        let incr = Assign { name: idx_name, value: Binary { op: "+", left: Ident { name: idx_name }, right: IntLit { value: 1 } } };
+        let incr_stmt = ExprStmt { expr: incr, line: start_line };
+        var while_body = empty_stmt_vec();
+        while_body.push(elem_let);
+        while_body.push(push_stmt);
+        while_body.push(incr_stmt);
+        out.push(While { cond: cond, body: while_body, line: start_line });
+        
+        var join_args = empty_expr_vec();
+        join_args.push(Ident { name: tasks_name });
+        let join_call = MethodCall { recv: Ident { name: pool_name }, method: "join_all_and_shutdown", args: join_args };
+        out.push(ExprStmt { expr: join_call, line: start_line });
+        return out;
+    }
+
+    fn derive_impls(&mut self, sd: &StructDecl, kinds: &Vec<String>) -> Vec<ImplDecl> {
+        var out = empty_impl_decl_vec();
+        var wants_eq = false;
+        var wants_hash = false;
+        var wants_snapshot = false;
+        var ki = 0;
+        while ki < kinds.length() {
+            let k = kinds.get(ki);
+            if k == "Eq" {
+                wants_eq = true;
+            } else if k == "Hash" {
+                wants_hash = true;
+            } else if k == "Snapshot" {
+                wants_snapshot = true;
+            } else {
+                throw ParseError::new("'@derive(" + k + ")' isn't supported -- only 'Eq', 'Hash', and 'Snapshot' can be derived");
+            }
+            ki = ki + 1;
+        }
+        if wants_eq || wants_hash {
+
+            self.needs_collections = true;
+        }
+        if wants_eq {
+            var eq_expr = BoolLit { value: true };
+            var has_field = false;
+            var fi = 0;
+            while fi < sd.fields.length() {
+                let f = sd.fields.get(fi);
+                let one = derive_field_eq_expr(&f);
+                if has_field {
+                    eq_expr = Binary { op: "&&", left: eq_expr, right: one };
+                } else {
+                    eq_expr = one;
+                    has_field = true;
+                }
+                fi = fi + 1;
+            }
+            var eq_body = empty_stmt_vec();
+            eq_body.push(Return { value: some_expr(eq_expr), line: 0 });
+            var eq_params = empty_param_vec();
+            eq_params.push(Param { name: "other", type_name: sd.name, is_ref: true, is_mut_ref: false });
+            var eq_methods = empty_fn_decl_vec();
+            eq_methods.push(FnDecl { name: "equals", params: eq_params, ret_type: some_string("Bool"), body: eq_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+            out.push(ImplDecl { struct_name: sd.name, methods: eq_methods, static_methods: empty_fn_decl_vec(), interface_name: some_string("Eq"), delegate_field: none_string() });
+        }
+        if wants_hash {
+            var hash_expr = IntLit { value: 0 };
+            var hi = 0;
+            while hi < sd.fields.length() {
+                let f = sd.fields.get(hi);
+                let fh = derive_field_hash_expr(&f);
+                hash_expr = Binary { op: "+", left: Binary { op: "*", left: hash_expr, right: IntLit { value: 31 } }, right: fh };
+                hi = hi + 1;
+            }
+            var hash_body = empty_stmt_vec();
+            hash_body.push(Return { value: some_expr(hash_expr), line: 0 });
+            var hash_methods = empty_fn_decl_vec();
+            hash_methods.push(FnDecl { name: "hash_key", params: empty_param_vec(), ret_type: some_string("Int"), body: hash_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+            out.push(ImplDecl { struct_name: sd.name, methods: hash_methods, static_methods: empty_fn_decl_vec(), interface_name: some_string("Hashable"), delegate_field: none_string() });
+        }
+
+        if wants_snapshot {
+            var snap_fnames = empty_str_vec();
+            var snap_fvals = empty_expr_vec();
+            var restore_body = empty_stmt_vec();
+            var fi2 = 0;
+            while fi2 < sd.fields.length() {
+                let f2 = sd.fields.get(fi2);
+                snap_fnames.push(f2.name);
+                snap_fvals.push(FieldAccess { obj: Ident { name: "self" }, field: f2.name });
+                restore_body.push(ExprStmt { expr: FieldAssign { obj: Ident { name: "self" }, field: f2.name, value: FieldAccess { obj: Ident { name: "snap" }, field: f2.name } }, line: 0 });
+                fi2 = fi2 + 1;
+            }
+            var snap_body = empty_stmt_vec();
+            snap_body.push(Return { value: some_expr(StructLit { name: sd.name, field_names: snap_fnames, field_values: snap_fvals, generic_base: none_string() }), line: 0 });
+            var restore_params = empty_param_vec();
+            restore_params.push(Param { name: "snap", type_name: sd.name, is_ref: true, is_mut_ref: false });
+            var snap_methods = empty_fn_decl_vec();
+            snap_methods.push(FnDecl { name: "snapshot", params: empty_param_vec(), ret_type: some_string(sd.name), body: snap_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+            snap_methods.push(FnDecl { name: "restore", params: restore_params, ret_type: none_string(), body: restore_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: true, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+            out.push(ImplDecl { struct_name: sd.name, methods: snap_methods, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() });
+        }
+        return out;
+    }
+
+    fn serializable_fns(&mut self, sd: &StructDecl, target: String) -> Vec<FnDecl> {
+        var encode_body = empty_stmt_vec();
+        var decode_body = empty_stmt_vec();
+        var field_names = empty_str_vec();
+        var field_values = empty_expr_vec();
+        var fi3 = 0;
+        while fi3 < sd.fields.length() {
+            let f3 = sd.fields.get(fi3);
+            var write_method = "";
+            var read_method = "";
+            if f3.type_name == "Int" {
+                write_method = "writeInt";
+                read_method = "readInt";
+            } else if f3.type_name == "Long" {
+                write_method = "writeLong";
+                read_method = "readLong";
+            } else if f3.type_name == "Float" {
+                write_method = "writeFloat";
+                read_method = "readFloat";
+            } else if f3.type_name == "Double" {
+                write_method = "writeDouble";
+                read_method = "readDouble";
+            } else if f3.type_name == "Bool" {
+                write_method = "writeBool";
+                read_method = "readBool";
+            } else if f3.type_name == "String" {
+                write_method = "writeString";
+                read_method = "readString";
+            } else {
+                throw ParseError::new("'@serializable' field '" + sd.name + "." + f3.name + "' has unsupported type '" + f3.type_name + "' -- only Int/Long/Float/Double/Bool/String are supported");
+            }
+            var write_args = empty_expr_vec();
+            write_args.push(FieldAccess { obj: Ident { name: "packet" }, field: f3.name });
+            let write_call = MethodCall { recv: Ident { name: "buf" }, method: write_method, args: write_args };
+            encode_body.push(ExprStmt { expr: write_call, line: 0 });
+            let read_call = MethodCall { recv: Ident { name: "buf" }, method: read_method, args: empty_expr_vec() };
+            decode_body.push(Let { name: f3.name, mutable: false, init: read_call, declared_type: none_string(), line: 0 });
+            field_names.push(f3.name);
+            field_values.push(Ident { name: f3.name });
+            fi3 = fi3 + 1;
+        }
+        decode_body.push(Return { value: some_expr(StructLit { name: sd.name, field_names: field_names, field_values: field_values, generic_base: none_string() }), line: 0 });
+
+        var encode_params = empty_param_vec();
+        encode_params.push(Param { name: "packet", type_name: sd.name, is_ref: true, is_mut_ref: false });
+        encode_params.push(Param { name: "buf", type_name: target, is_ref: true, is_mut_ref: true });
+        let encode_fn = FnDecl { name: "encode", params: encode_params, ret_type: none_string(), body: encode_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+
+        var decode_params = empty_param_vec();
+        decode_params.push(Param { name: "buf", type_name: target, is_ref: true, is_mut_ref: true });
+        let decode_fn = FnDecl { name: "decode", params: decode_params, ret_type: some_string(sd.name), body: decode_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+
+        var out2 = empty_fn_decl_vec();
+        out2.push(encode_fn);
+        out2.push(decode_fn);
+        return out2;
+    }
+
+    fn rpc_fns(&mut self, fd: FnDecl) -> Vec<FnDecl> {
+        var ret_name = "";
+        if let Some { value: rt } = fd.ret_type {
+            if rt != "Unit" { ret_name = rt; }
+        }
+        if ret_name != "" && !rpc_type_ok(ret_name) {
+            throw ParseError::new("'@rpc' fn '" + fd.name + "' returns '" + ret_name + "' -- only Int, Long, Float, Double, Bool and String can come back");
+        }
+        var msg = Call { callee: "rpc_begin", args: vec_of(StringLit { value: fd.name }) };
+        var send_params = empty_param_vec();
+        var pass_args = empty_expr_vec();
+        var pi = 0;
+        while pi < fd.params.length() {
+            let p = fd.params.get(pi);
+            if p.is_ref || p.is_mut_ref || !rpc_type_ok(p.type_name) {
+                throw ParseError::new("'@rpc' fn '" + fd.name + "' parameter '" + p.name + "' has type '" + p.type_name + "' -- only Int, Long, Float, Double, Bool and String are supported");
+            }
+            send_params.push(Param { name: p.name, type_name: p.type_name, is_ref: false, is_mut_ref: false });
+            pass_args.push(Ident { name: p.name });
+            var enc_args = empty_expr_vec();
+            enc_args.push(Ident { name: p.name });
+            var add_args = empty_expr_vec();
+            add_args.push(msg);
+            add_args.push(Call { callee: "rpc_enc_" + p.type_name.toLowerCase(), args: enc_args });
+            msg = Call { callee: "rpc_add", args: add_args };
+            pi = pi + 1;
+        }
+        var wrapper_body = empty_stmt_vec();
+        var wrapper_ret = none_string();
+        if ret_name == "" {
+            var then_body = empty_stmt_vec();
+            var send_args = empty_expr_vec();
+            send_args.push(msg);
+            then_body.push(ExprStmt { expr: Call { callee: "rpc_send", args: send_args }, line: 0 });
+            var else_body = empty_stmt_vec();
+            else_body.push(ExprStmt { expr: Call { callee: fd.name + "__rpc", args: pass_args }, line: 0 });
+            wrapper_body.push(If { cond: Call { callee: "rpc_is_remote", args: empty_expr_vec() }, then_body: then_body, else_body: some_stmt_vec(else_body), line: 0, narrow_name: "", narrow_is_eq: false });
+        } else {
+            
+            wrapper_ret = some_string("Int");
+            var then_body = empty_stmt_vec();
+            var req_args = empty_expr_vec();
+            req_args.push(msg);
+            then_body.push(Return { value: some_expr(Call { callee: "rpc_send_request", args: req_args }), line: 0 });
+            wrapper_body.push(If { cond: Call { callee: "rpc_is_remote", args: empty_expr_vec() }, then_body: then_body, else_body: none_stmt_vec(), line: 0, narrow_name: "", narrow_is_eq: false });
+            var run_args = empty_expr_vec();
+            run_args.push(Call { callee: "rpc_enc_" + ret_name.toLowerCase(), args: vec_of(Call { callee: fd.name + "__rpc", args: pass_args }) });
+            wrapper_body.push(Return { value: some_expr(Call { callee: "rpc_local_result", args: run_args }), line: 0 });
+        }
+        let wrapper = FnDecl { name: fd.name, params: send_params, ret_type: wrapper_ret, body: wrapper_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+        let real = FnDecl { name: fd.name + "__rpc", params: fd.params, ret_type: fd.ret_type, body: fd.body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+        var out = empty_fn_decl_vec();
+        out.push(wrapper);
+        out.push(real);
+        return out;
+    }
+
+    fn replicated_fns(&mut self, sd: &StructDecl) -> Vec<FnDecl> {
+        var enc = Call { callee: "rpc_begin", args: empty_expr_vec() };
+        var field_names = empty_str_vec();
+        var field_values = empty_expr_vec();
+        var fi = 0;
+        while fi < sd.fields.length() {
+            let f = sd.fields.get(fi);
+            if !rpc_type_ok(f.type_name) {
+                throw ParseError::new("'@replicated' field '" + sd.name + "." + f.name + "' has unsupported type '" + f.type_name + "' -- only Int, Long, Float, Double, Bool and String are supported");
+            }
+            var one = empty_expr_vec();
+            one.push(FieldAccess { obj: Ident { name: "s" }, field: f.name });
+            let encoded = Call { callee: "rpc_enc_" + f.type_name.toLowerCase(), args: one };
+            if fi == 0 {
+                enc = Call { callee: "rpc_begin", args: vec_of(encoded) };
+            } else {
+                var add_args = empty_expr_vec();
+                add_args.push(enc);
+                add_args.push(encoded);
+                enc = Call { callee: "rpc_add", args: add_args };
+            }
+            var field_args = empty_expr_vec();
+            field_args.push(Ident { name: "text" });
+            field_args.push(IntLit { value: fi });
+            var dec_args = empty_expr_vec();
+            dec_args.push(Call { callee: "rpc_field", args: field_args });
+            field_names.push(f.name);
+            field_values.push(Call { callee: "rpc_dec_" + f.type_name.toLowerCase(), args: dec_args });
+            fi = fi + 1;
+        }
+        if sd.fields.length() == 0 {
+            throw ParseError::new("'@replicated' struct '" + sd.name + "' has no fields");
+        }
+        var enc_body = empty_stmt_vec();
+        enc_body.push(Return { value: some_expr(enc), line: 0 });
+        var enc_params = empty_param_vec();
+        enc_params.push(Param { name: "s", type_name: sd.name, is_ref: true, is_mut_ref: false });
+        let encode_fn = FnDecl { name: "encode_" + sd.name, params: enc_params, ret_type: some_string("String"), body: enc_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+        var dec_body = empty_stmt_vec();
+        dec_body.push(Return { value: some_expr(StructLit { name: sd.name, field_names: field_names, field_values: field_values, generic_base: none_string() }), line: 0 });
+        var dec_params = empty_param_vec();
+        dec_params.push(Param { name: "text", type_name: "String", is_ref: false, is_mut_ref: false });
+        let decode_fn = FnDecl { name: "decode_" + sd.name, params: dec_params, ret_type: some_string(sd.name), body: dec_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+        var out = empty_fn_decl_vec();
+        out.push(encode_fn);
+        out.push(decode_fn);
+        return out;
+    }
+
+    fn item_registration_fns(&mut self, fd: FnDecl, reg_name: String, ret_type: String, cast_type: String) -> Vec<FnDecl> {
+        let orig_name = fd.name;
+        let impl_name = "__item_impl_" + orig_name;
+        let impl_fn = FnDecl { name: impl_name, params: empty_param_vec(), ret_type: fd.ret_type, body: fd.body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+
+        let impl_call = Call { callee: impl_name, args: empty_expr_vec() };
+        let cast_expr = Cast { expr: impl_call, target_type: cast_type };
+        var lambda_body = empty_stmt_vec();
+        lambda_body.push(Return { value: some_expr(cast_expr), line: 0 });
+        let lambda = Lambda { params: empty_str_vec(), body: lambda_body };
+
+        var register_args = empty_expr_vec();
+        register_args.push(StringLit { value: reg_name });
+        register_args.push(lambda);
+        let register_call = MethodCall { recv: Ident { name: "ITEMS" }, method: "register", args: register_args };
+
+        var wrapper_body = empty_stmt_vec();
+        wrapper_body.push(Return { value: some_expr(register_call), line: 0 });
+        let wrapper_fn = FnDecl { name: orig_name, params: empty_param_vec(), ret_type: some_string(ret_type), body: wrapper_body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() };
+
+        var out3 = empty_fn_decl_vec();
+        out3.push(impl_fn);
+        out3.push(wrapper_fn);
+        return out3;
+    }
+}

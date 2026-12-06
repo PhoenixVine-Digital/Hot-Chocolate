@@ -1,0 +1,916 @@
+module hc.selfhost.driver;
+
+pub fn strip_dev_blocks_list(ss: Vec<Stmt>, dev_mode: Bool) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var i = 0;
+    while i < ss.length() {
+        let s = ss.get(i);
+        match s {
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                var is_dev_cond = false;
+                match cond {
+                    Ident { name } => { if name == "dev" { is_dev_cond = true; } }
+                    _ => {}
+                }
+                if is_dev_cond {
+                    if dev_mode {
+                        let rewritten_then = strip_dev_blocks_list(then_body, dev_mode);
+                        var k = 0;
+                        while k < rewritten_then.length() {
+                            out.push(rewritten_then.get(k));
+                            k = k + 1;
+                        }
+                    }
+
+                } else {
+                    var new_else = none_stmt_list_cg();
+                    if let Some { value: eb } = else_body {
+                        new_else = some_stmt_list_cg(strip_dev_blocks_list(eb, dev_mode));
+                    }
+                    out.push(If { cond: cond, then_body: strip_dev_blocks_list(then_body, dev_mode), else_body: new_else, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq });
+                }
+            }
+            While { cond, body, line } => {
+                out.push(While { cond: cond, body: strip_dev_blocks_list(body, dev_mode), line: line });
+            }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                out.push(For { var_name: var_name, is_range: is_range, range_start: range_start, range_end: range_end, inclusive: inclusive, arr_expr: arr_expr, body: strip_dev_blocks_list(body, dev_mode), line: line });
+            }
+            Try { try_block, catches, finally_block, line } => {
+                out.push(Try { try_block: strip_dev_blocks_list(try_block, dev_mode), catches: catches, finally_block: strip_dev_blocks_list(finally_block, dev_mode), line: line });
+            }
+            Match { subject, arms, line } => {
+                var new_arms = empty_matcharm_vec_cg();
+                var ai = 0;
+                while ai < arms.length() {
+                    let a = arms.get(ai);
+                    new_arms.push(MatchArm { variant_name: a.variant_name, field_names: a.field_names, bind_names: a.bind_names, body: strip_dev_blocks_list(a.body, dev_mode), is_literal: a.is_literal, literal: a.literal, is_positional: a.is_positional });
+                    ai = ai + 1;
+                }
+                out.push(Match { subject: subject, arms: new_arms, line: line });
+            }
+            _ => { out.push(s); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn strip_dev_fn_decl_vec(fns: Vec<FnDecl>, dev_names: &Vec<String>, dev_mode: Bool) -> Vec<FnDecl> {
+    var out = empty_fn_decl_vec2();
+    var i = 0;
+    while i < fns.length() {
+        let f = fns.get(i);
+        if !dev_mode && str_vec_contains(dev_names, f.name) {
+            i = i + 1;
+            continue;
+        }
+        out.push(FnDecl { name: f.name, params: f.params, ret_type: f.ret_type, body: strip_dev_blocks_list(f.body, dev_mode), type_param: f.type_param, type_bounds: f.type_bounds, self_is_mut: f.self_is_mut, self_consumes: f.self_consumes, type_param2: f.type_param2, type_bounds2: f.type_bounds2 });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn strip_dev_code(prog: Program, dev_mode: Bool) -> Program {
+    var new_fns = strip_dev_fn_decl_vec(prog.fns, &prog.dev_fn_names, dev_mode);
+    var new_impls = empty_impl_decl_vec();
+    var ii = 0;
+    while ii < prog.impls.length() {
+        let im = prog.impls.get(ii);
+        let new_methods = strip_dev_fn_decl_vec(im.methods, &empty_str_vec2(), true);
+        let new_static_methods = strip_dev_fn_decl_vec(im.static_methods, &empty_str_vec2(), true);
+        new_impls.push(ImplDecl { struct_name: im.struct_name, methods: new_methods, static_methods: new_static_methods, interface_name: im.interface_name, delegate_field: im.delegate_field });
+        ii = ii + 1;
+    }
+    var new_systems = empty_system_decl_vec();
+    var si = 0;
+    while si < prog.systems.length() {
+        let sysd = prog.systems.get(si);
+        new_systems.push(SystemDecl { name: sysd.name, run_params: sysd.run_params, run_body: strip_dev_blocks_list(sysd.run_body, dev_mode), after: sysd.after, before: sysd.before, has_profile: sysd.has_profile, has_main_thread: sysd.has_main_thread, run_if: sysd.run_if });
+        si = si + 1;
+    }
+    return Program { fns: new_fns, structs: prog.structs, impls: new_impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: prog.gpu_fn_names, struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: new_systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+}
+
+pub fn check_assets(prog: &Program, assets_dir: String) {
+    if assets_dir == "" { return; }
+    var fi = 0;
+    while fi < prog.fns.length() {
+        check_assets_in_stmts(&prog.fns.get(fi).body, assets_dir);
+        fi = fi + 1;
+    }
+    var ii = 0;
+    while ii < prog.impls.length() {
+        let im = prog.impls.get(ii);
+        var mi = 0;
+        while mi < im.methods.length() {
+            check_assets_in_stmts(&im.methods.get(mi).body, assets_dir);
+            mi = mi + 1;
+        }
+        var smi = 0;
+        while smi < im.static_methods.length() {
+            check_assets_in_stmts(&im.static_methods.get(smi).body, assets_dir);
+            smi = smi + 1;
+        }
+        ii = ii + 1;
+    }
+    var sy = 0;
+    while sy < prog.systems.length() {
+        check_assets_in_stmts(&prog.systems.get(sy).run_body, assets_dir);
+        sy = sy + 1;
+    }
+}
+
+pub fn check_one_asset_expr(e: &Expr, assets_dir: String) {
+    match e {
+        Call { callee, args } => {
+            if callee == "asset" && args.length() == 1 {
+                match args.get(0) {
+                    StringLit { value } => {
+                        let full = assets_dir + "/" + value;
+                        let ff = JFileCli::new(full);
+                        if !ff.exists() {
+                            throw ParseError::new("asset '" + value + "' not found (looked in '" + full + "')");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn check_assets_in_stmts(ss: &Vec<Stmt>, assets_dir: String) {
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Let { name, mutable, init, declared_type, line } => { check_one_asset_expr(&init, assets_dir); }
+            ExprStmt { expr, line } => { check_one_asset_expr(&expr, assets_dir); }
+            Return { value, line } => {
+                match value {
+                    Some { value: v } => { check_one_asset_expr(&v, assets_dir); }
+                    None => {}
+                }
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                check_assets_in_stmts(&then_body, assets_dir);
+                match else_body {
+                    Some { value: eb } => { check_assets_in_stmts(&eb, assets_dir); }
+                    None => {}
+                }
+            }
+            While { cond, body, line } => { check_assets_in_stmts(&body, assets_dir); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => { check_assets_in_stmts(&body, assets_dir); }
+            Try { try_block, catches, finally_block, line } => { check_assets_in_stmts(&try_block, assets_dir); check_assets_in_stmts(&finally_block, assets_dir); }
+            Match { subject, arms, line } => {
+                var ai = 0;
+                while ai < arms.length() {
+                    check_assets_in_stmts(&arms.get(ai).body, assets_dir);
+                    ai = ai + 1;
+                }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+}
+
+pub fn is_nondeterministic_name(name: String) -> Bool {
+    if name == "random_new" { return true; }
+    if name == "nanoTime" { return true; }
+    if name == "currentTimeMillis" { return true; }
+    return false;
+}
+
+pub fn check_duplicate_decls(prog: &Program) {
+    var problems = "";
+    var i = 0;
+    while i < prog.fns.length() {
+        var j = i + 1;
+        while j < prog.fns.length() {
+            if prog.fns.get(i).name == prog.fns.get(j).name {
+                problems = problems + "\n  duplicate function '" + prog.fns.get(i).name + "'";
+                j = prog.fns.length();
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    var si = 0;
+    while si < prog.structs.length() {
+        var sj = si + 1;
+        while sj < prog.structs.length() {
+            if prog.structs.get(si).name == prog.structs.get(sj).name {
+                problems = problems + "\n  duplicate struct '" + prog.structs.get(si).name + "'";
+                sj = prog.structs.length();
+            }
+            sj = sj + 1;
+        }
+        si = si + 1;
+    }
+    var ei = 0;
+    while ei < prog.enums.length() {
+        var ej = ei + 1;
+        while ej < prog.enums.length() {
+            if prog.enums.get(ei).name == prog.enums.get(ej).name {
+                problems = problems + "\n  duplicate enum '" + prog.enums.get(ei).name + "'";
+                ej = prog.enums.length();
+            }
+            ej = ej + 1;
+        }
+        ei = ei + 1;
+    }
+    var ti = 0;
+    while ti < prog.statics.length() {
+        var tj = ti + 1;
+        while tj < prog.statics.length() {
+            if prog.statics.get(ti).name == prog.statics.get(tj).name {
+                problems = problems + "\n  duplicate static '" + prog.statics.get(ti).name + "'";
+                tj = prog.statics.length();
+            }
+            tj = tj + 1;
+        }
+        ti = ti + 1;
+    }
+    var xi = 0;
+    while xi < prog.externs.length() {
+        var xj = xi + 1;
+        while xj < prog.externs.length() {
+            if prog.externs.get(xi).name == prog.externs.get(xj).name && prog.externs.get(xi).binary_name != prog.externs.get(xj).binary_name {
+                problems = problems + "\n  extern alias '" + prog.externs.get(xi).name + "' declared for two different classes ('" + prog.externs.get(xi).binary_name + "' and '" + prog.externs.get(xj).binary_name + "')";
+                xj = prog.externs.length();
+            }
+            xj = xj + 1;
+        }
+        xi = xi + 1;
+    }
+    if problems != "" {
+        throw ParseError::new("duplicate top-level declaration(s) -- every source file in a compile shares one flat namespace:" + problems);
+    }
+}
+
+pub static NONDET_FNS: JStringBuilderNd = JStringBuilderNd::new();
+
+extern class JStringBuilderNd = "java.lang.StringBuilder" {
+    fn new() -> Self;
+    fn append(&self, s: String) -> Self;
+    fn setLength(&self, n: Int);
+    fn toString(&self) -> String;
+}
+
+pub static ND_GL: Int = 0;
+pub static GL_TYPES: JStringBuilderNd = JStringBuilderNd::new();
+
+pub fn gl_type_known(name: String) -> Bool {
+    return GL_TYPES.toString().contains("," + name + ",");
+}
+
+pub fn nd_direct(name: String) -> Bool {
+    if ND_GL != 0 { return false; }
+    return is_nondeterministic_name(name);
+}
+
+pub fn infer_main_thread_systems(prog: Program) -> Program {
+    var p = prog;
+    if p.systems.length() == 0 { return p; }
+    p = infer_main_thread_pass(p, 1);
+    return infer_main_thread_pass(p, 2);
+}
+
+pub fn world_queue_call(method: String, nargs: Int) -> Bool {
+    if method == "despawn" && nargs == 1 { return true; }
+    if (method == "add" || method == "remove") && nargs == 2 { return true; }
+    return false;
+}
+
+pub fn infer_main_thread_pass(prog: Program, mode: Int) -> Program {
+    var p = prog;
+    GL_TYPES.setLength(0);
+    GL_TYPES.append(",");
+    var any_gl = false;
+    var ei = 0;
+    while ei < p.externs.length() {
+        let ex = p.externs.get(ei);
+        if str_starts_with(ex.binary_name, "org.lwjgl.opengl.") || str_starts_with(ex.binary_name, "org.lwjgl.glfw.") || AFFINE_EXTERNS.contains("," + ex.name + ",") {
+            GL_TYPES.append(ex.name + ",");
+            any_gl = true;
+            
+            if AFFINE_EXTERNS.contains("," + ex.name + ",") {
+                var emi = 0;
+                while emi < ex.methods.length() {
+                    if !ex.methods.get(emi).is_static { GL_TYPES.append("." + ex.methods.get(emi).name + ","); }
+                    emi = emi + 1;
+                }
+            }
+        }
+        ei = ei + 1;
+    }
+    if mode == 1 && !any_gl { return p; }
+    ND_GL = mode;
+    find_nondeterministic_fns(&p);
+    var new_systems = empty_system_decl_vec();
+    var si = 0;
+    while si < p.systems.length() {
+        let sysd = p.systems.get(si);
+        var gl = sysd.has_main_thread;
+        if !gl {
+            try {
+                check_deterministic_stmts(&sysd.run_body, sysd.name);
+            } catch (e: ParseError) {
+                gl = true;
+            }
+        }
+        new_systems.push(SystemDecl { name: sysd.name, run_params: sysd.run_params, run_body: sysd.run_body, after: sysd.after, before: sysd.before, has_profile: sysd.has_profile, has_main_thread: gl, run_if: sysd.run_if });
+        si = si + 1;
+    }
+    ND_GL = 0;
+    NONDET_FNS.setLength(0);
+    p.systems = new_systems;
+    return p;
+}
+
+pub fn nondet_fn_known(name: String) -> Bool {
+    return NONDET_FNS.toString().contains("," + name + ",");
+}
+
+pub fn method_reaches_nondet(md: &FnDecl) -> Bool {
+    try {
+        check_deterministic_stmts(&md.body, md.name);
+    } catch (e: ParseError) {
+        return true;
+    }
+    return false;
+}
+
+pub fn find_nondeterministic_fns(prog: &Program) {
+    NONDET_FNS.setLength(0);
+    NONDET_FNS.append(",");
+    var changed = true;
+    while changed {
+        changed = false;
+        var i = 0;
+        while i < prog.fns.length() {
+            let f = prog.fns.get(i);
+            if !nondet_fn_known(f.name) {
+                var bad = false;
+                try {
+                    check_deterministic_stmts(&f.body, f.name);
+                } catch (e: ParseError) {
+                    bad = true;
+                }
+                if bad {
+                    NONDET_FNS.append(f.name + ",");
+                    changed = true;
+                }
+            }
+            i = i + 1;
+        }
+
+        var mnames = empty_str_vec2();
+        var mtotal = empty_int_vec_ev();
+        var mbad = empty_int_vec_ev();
+        var ii = 0;
+        while ii < prog.impls.length() {
+            let im = prog.impls.get(ii);
+            var mi = 0;
+            while mi < im.methods.length() {
+                let md = im.methods.get(mi);
+                let bad = method_reaches_nondet(&md);
+                var slot = -1;
+                var si = 0;
+                while si < mnames.length() {
+                    if mnames.get(si) == md.name { slot = si; }
+                    si = si + 1;
+                }
+                if slot < 0 {
+                    mnames.push(md.name);
+                    mtotal.push(0);
+                    mbad.push(0);
+                    slot = mnames.length() - 1;
+                }
+                mtotal.set(slot, mtotal.get(slot) + 1);
+                if bad { mbad.set(slot, mbad.get(slot) + 1); }
+                mi = mi + 1;
+            }
+            var sj = 0;
+            while sj < im.static_methods.length() {
+                let sd = im.static_methods.get(sj);
+                let key = im.struct_name + "::" + sd.name;
+                if !nondet_fn_known(key) && method_reaches_nondet(&sd) {
+                    NONDET_FNS.append(key + ",");
+                    changed = true;
+                }
+                sj = sj + 1;
+            }
+            ii = ii + 1;
+        }
+        var ni = 0;
+        while ni < mnames.length() {
+            
+            var via_dyn = false;
+            var di = 0;
+            while di < prog.interfaces.length() {
+                let idl = prog.interfaces.get(di);
+                var dm = 0;
+                while dm < idl.methods.length() {
+                    if idl.methods.get(dm).name == mnames.get(ni) { via_dyn = true; }
+                    dm = dm + 1;
+                }
+                di = di + 1;
+            }
+            if ((via_dyn && mbad.get(ni) > 0) || mbad.get(ni) == mtotal.get(ni)) && !nondet_fn_known("." + mnames.get(ni)) {
+                NONDET_FNS.append("." + mnames.get(ni) + ",");
+                changed = true;
+            }
+            ni = ni + 1;
+        }
+    }
+}
+
+pub fn check_deterministic_fns(prog: &Program) {
+    if prog.deterministic_fn_names.length() == 0 { return; }
+    find_nondeterministic_fns(prog);
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        if str_vec_contains(&prog.deterministic_fn_names, f.name) {
+            check_deterministic_stmts(&f.body, f.name);
+        }
+        i = i + 1;
+    }
+}
+
+pub fn check_deterministic_stmts(ss: &Vec<Stmt>, fn_name: String) {
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Let { name, mutable, init, declared_type, line } => { check_deterministic_expr(&init, fn_name); }
+            ExprStmt { expr, line } => { check_deterministic_expr(&expr, fn_name); }
+            Return { value, line } => {
+                match value {
+                    Some { value: v } => { check_deterministic_expr(&v, fn_name); }
+                    None => {}
+                }
+            }
+            Throw { value, line } => { check_deterministic_expr(&value, fn_name); }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                check_deterministic_expr(&cond, fn_name);
+                check_deterministic_stmts(&then_body, fn_name);
+                match else_body {
+                    Some { value: eb } => { check_deterministic_stmts(&eb, fn_name); }
+                    None => {}
+                }
+            }
+            While { cond, body, line } => {
+                check_deterministic_expr(&cond, fn_name);
+                check_deterministic_stmts(&body, fn_name);
+            }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                check_deterministic_expr(&range_start, fn_name);
+                check_deterministic_expr(&range_end, fn_name);
+                check_deterministic_expr(&arr_expr, fn_name);
+                check_deterministic_stmts(&body, fn_name);
+            }
+            Try { try_block, catches, finally_block, line } => { check_deterministic_stmts(&try_block, fn_name); check_deterministic_stmts(&finally_block, fn_name); }
+            Match { subject, arms, line } => {
+                check_deterministic_expr(&subject, fn_name);
+                var ai = 0;
+                while ai < arms.length() {
+                    check_deterministic_stmts(&arms.get(ai).body, fn_name);
+                    ai = ai + 1;
+                }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+}
+
+pub fn check_deterministic_expr_list(es: &Vec<Expr>, fn_name: String) {
+    var i = 0;
+    while i < es.length() {
+        check_deterministic_expr(&es.get(i), fn_name);
+        i = i + 1;
+    }
+}
+
+pub fn check_deterministic_expr(e: &Expr, fn_name: String) {
+    match e {
+        Call { callee, args } => {
+            if nd_direct(callee) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '" + callee + "(...)', a known non-deterministic operation -- pass any randomness/time in as a parameter instead");
+            }
+            if nondet_fn_known(callee) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '" + callee + "(...)', which reaches a non-deterministic operation (random_new, nanoTime or currentTimeMillis) -- pass any randomness/time in as a parameter instead");
+            }
+            check_deterministic_expr_list(&args, fn_name);
+        }
+        MethodCall { recv, method, args } => {
+            if nd_direct(method) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '." + method + "(...)', a known non-deterministic operation -- pass any randomness/time in as a parameter instead");
+            }
+            if ND_GL == 2 && world_queue_call(method, args.length()) {
+                throw ParseError::new("'." + method + "(...)' queues an entity change");
+            }
+            if ND_GL == 1 && gl_type_known("." + method) {
+                throw ParseError::new("'." + method + "(...)' is a method of a '@main_thread' extern class");
+            }
+            if nondet_fn_known("." + method) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '." + method + "(...)', and every method of that name (or, for a name an interface declares, at least one implementation) reaches a non-deterministic operation (random_new, nanoTime or currentTimeMillis) -- pass any randomness/time in as a parameter instead");
+            }
+            check_deterministic_expr(&recv, fn_name);
+            check_deterministic_expr_list(&args, fn_name);
+        }
+        StaticCall { type_name, method, args } => {
+            if nd_direct(method) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '" + type_name + "::" + method + "(...)', a known non-deterministic operation -- pass any randomness/time in as a parameter instead");
+            }
+            if ND_GL == 1 && gl_type_known(type_name) {
+                throw ParseError::new("'" + type_name + "::" + method + "(...)' is an OpenGL/GLFW call");
+            }
+            if nondet_fn_known(type_name + "::" + method) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '" + type_name + "::" + method + "(...)', which reaches a non-deterministic operation (random_new, nanoTime or currentTimeMillis) -- pass any randomness/time in as a parameter instead");
+            }
+            check_deterministic_expr_list(&args, fn_name);
+        }
+        SafeCall { recv, method, args } => {
+            if nd_direct(method) {
+                throw ParseError::new("'@deterministic' fn '" + fn_name + "' calls '?." + method + "(...)', a known non-deterministic operation -- pass any randomness/time in as a parameter instead");
+            }
+            check_deterministic_expr(&recv, fn_name);
+            check_deterministic_expr_list(&args, fn_name);
+        }
+        Binary { op, left, right } => { check_deterministic_expr(&left, fn_name); check_deterministic_expr(&right, fn_name); }
+        Unary { op, expr } => { check_deterministic_expr(&expr, fn_name); }
+        FieldAccess { obj, field } => { check_deterministic_expr(&obj, fn_name); }
+        Assign { name, value } => { check_deterministic_expr(&value, fn_name); }
+        FieldAssign { obj, field, value } => { check_deterministic_expr(&obj, fn_name); check_deterministic_expr(&value, fn_name); }
+        StructLit { name, field_names, field_values, generic_base } => { check_deterministic_expr_list(&field_values, fn_name); }
+        ArrayLit { elements } => { check_deterministic_expr_list(&elements, fn_name); }
+        ArrayRepeat { value, count } => { check_deterministic_expr(&value, fn_name); check_deterministic_expr(&count, fn_name); }
+        Index { arr, index } => { check_deterministic_expr(&arr, fn_name); check_deterministic_expr(&index, fn_name); }
+        Slice { arr, start, end, inclusive } => { check_deterministic_expr(&arr, fn_name); check_deterministic_expr(&start, fn_name); check_deterministic_expr(&end, fn_name); }
+        IndexAssign { arr, index, value } => { check_deterministic_expr(&arr, fn_name); check_deterministic_expr(&index, fn_name); check_deterministic_expr(&value, fn_name); }
+        IndexFieldGet { arr_name, index, field } => { check_deterministic_expr(&index, fn_name); }
+        IndexFieldSet { arr_name, index, field, value } => { check_deterministic_expr(&index, fn_name); check_deterministic_expr(&value, fn_name); }
+        Cast { expr, target_type } => { check_deterministic_expr(&expr, fn_name); }
+        IsCheck { expr, target_type } => { check_deterministic_expr(&expr, fn_name); }
+        Lambda { params, body } => { check_deterministic_stmts(&body, fn_name); }
+        TryOp { expr } => { check_deterministic_expr(&expr, fn_name); }
+        SafeFieldAccess { recv, field } => { check_deterministic_expr(&recv, fn_name); }
+        Elvis { left, right } => { check_deterministic_expr(&left, fn_name); check_deterministic_expr(&right, fn_name); }
+        StringInterp { literals, exprs } => { check_deterministic_expr_list(&exprs, fn_name); }
+        Comprehension { result_expr, var_name, iter_expr, cond } => {
+            check_deterministic_expr(&result_expr, fn_name);
+            check_deterministic_expr(&iter_expr, fn_name);
+            match cond {
+                Some { value: c } => { check_deterministic_expr(&c, fn_name); }
+                None => {}
+            }
+        }
+        NamedArg { name, value } => { check_deterministic_expr(&value, fn_name); }
+        ArenaNew { struct_name, count } => { check_deterministic_expr(&count, fn_name); }
+        ExternStaticFieldSet { type_name, field, value } => { check_deterministic_expr(&value, fn_name); }
+        ExternStaticFieldGet { type_name, field } => {}
+        IntLit { value } => {}
+        FloatLit { text } => {}
+        DoubleLit { text } => {}
+        LongLit { text } => {}
+        CharLit { value } => {}
+        StringLit { value } => {}
+        BoolLit { value } => {}
+        Ident { name } => {}
+        NullLit => {}
+        ClassLit { binary_name } => {}
+    }
+}
+
+pub fn is_gpu_allowed_param_type(name: String) -> Bool {
+    if name == "Int" { return true; }
+    if name == "Float" { return true; }
+    if name == "Bool" { return true; }
+    if name == "Vec$Int" { return true; }
+    if name == "Vec$Float" { return true; }
+    return false;
+}
+
+pub fn is_gpu_buffer_param_type(name: String) -> Bool {
+    return name == "Vec$Int" || name == "Vec$Float";
+}
+
+pub fn check_gpu_fns(prog: &Program) {
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        if str_vec_contains(&prog.gpu_fn_names, f.name) {
+            check_gpu_fn_signature(&f);
+            check_gpu_stmts(&f.body, f.name);
+        }
+        i = i + 1;
+    }
+}
+
+pub fn check_gpu_fn_signature(f: &FnDecl) {
+    var has_buffer_param = false;
+    var pi = 0;
+    while pi < f.params.length() {
+        let p = f.params.get(pi);
+        if !is_gpu_allowed_param_type(p.type_name) {
+            throw ParseError::new("'@gpu' fn '" + f.name + "' param '" + p.name + "' has type '" + p.type_name + "' -- only Int/Float/Bool/&mut Vec<Int>/&mut Vec<Float> are supported in the v1 GPU compute subset");
+        }
+        if is_gpu_buffer_param_type(p.type_name) {
+            has_buffer_param = true;
+
+            if !p.is_mut_ref {
+                throw ParseError::new("'@gpu' fn '" + f.name + "' param '" + p.name + "' has buffer type '" + p.type_name + "' but isn't declared '&mut' -- write it as '&mut Vec<Int>'/'&mut Vec<Float>', not a plain by-value 'Vec<...>' (the kernel writes results back into it)");
+            }
+        }
+        pi = pi + 1;
+    }
+    if !has_buffer_param {
+        throw ParseError::new("'@gpu' fn '" + f.name + "' has no '&mut Vec<Int>'/'&mut Vec<Float>' param -- at least one buffer param is required in the v1 GPU compute subset (its length picks the dispatch's own thread count)");
+    }
+    match f.ret_type {
+        Some { value: rt } => {
+            if rt != "Unit" {
+                throw ParseError::new("'@gpu' fn '" + f.name + "' declares a return type ('" + rt + "') -- a v1 GPU compute fn must return nothing, write results into its own Vec<Int>/Vec<Float> params instead");
+            }
+        }
+        None => {}
+    }
+}
+
+pub fn check_gpu_stmts(ss: &Vec<Stmt>, fn_name: String) {
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Let { name, mutable, init, declared_type, line } => {
+                match declared_type {
+                    Some { value: dt } => {
+                        if dt != "Int" && dt != "Float" && dt != "Bool" {
+                            throw ParseError::new("'@gpu' fn '" + fn_name + "' declares local '" + name + "' with type '" + dt + "' -- only Int/Float/Bool locals are supported in the v1 GPU compute subset");
+                        }
+                    }
+                    None => {
+                        throw ParseError::new("'@gpu' fn '" + fn_name + "' declares local '" + name + "' with no explicit type -- every local in a v1 GPU compute fn body needs an explicit ': Int'/': Float'/': Bool' annotation (type inference isn't attempted in this subset)");
+                    }
+                }
+                check_gpu_expr(&init, fn_name);
+            }
+            ExprStmt { expr, line } => { check_gpu_expr(&expr, fn_name); }
+            Return { value, line } => {
+                match value {
+                    Some { value: v } => { throw ParseError::new("'@gpu' fn '" + fn_name + "' has a 'return' with a value -- a v1 GPU compute fn must return nothing"); }
+                    None => {}
+                }
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                check_gpu_expr(&cond, fn_name);
+                check_gpu_stmts(&then_body, fn_name);
+                match else_body {
+                    Some { value: eb } => { check_gpu_stmts(&eb, fn_name); }
+                    None => {}
+                }
+            }
+            While { cond, body, line } => {
+                check_gpu_expr(&cond, fn_name);
+                check_gpu_stmts(&body, fn_name);
+            }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                if !is_range {
+                    throw ParseError::new("'@gpu' fn '" + fn_name + "' has a for-each loop over an array/Vec -- only a range 'for i in a..b' is supported in the v1 GPU compute subset");
+                }
+                check_gpu_expr(&range_start, fn_name);
+                check_gpu_expr(&range_end, fn_name);
+                check_gpu_stmts(&body, fn_name);
+            }
+            _ => {
+                throw ParseError::new("'@gpu' fn '" + fn_name + "' uses a statement kind not supported in the v1 GPU compute subset (only 'let'/plain expression statements/'if'/'while'/range-'for'/a valueless 'return')");
+            }
+        }
+        i = i + 1;
+    }
+}
+
+pub fn is_gpu_allowed_method(method: String, argc: Int) -> Bool {
+    if method == "get" && argc == 1 { return true; }
+    if method == "set" && argc == 2 { return true; }
+    return false;
+}
+
+pub fn check_gpu_expr_list(es: &Vec<Expr>, fn_name: String) {
+    var i = 0;
+    while i < es.length() {
+        check_gpu_expr(&es.get(i), fn_name);
+        i = i + 1;
+    }
+}
+
+pub fn check_gpu_expr(e: &Expr, fn_name: String) {
+    match e {
+        IntLit { value } => {}
+        FloatLit { text } => {}
+        BoolLit { value } => {}
+        Ident { name } => {}
+        Binary { op, left, right } => { check_gpu_expr(&left, fn_name); check_gpu_expr(&right, fn_name); }
+        Unary { op, expr } => { check_gpu_expr(&expr, fn_name); }
+        Assign { name, value } => { check_gpu_expr(&value, fn_name); }
+        MethodCall { recv, method, args } => {
+            if !is_gpu_allowed_method(method, args.length()) {
+                throw ParseError::new("'@gpu' fn '" + fn_name + "' calls '." + method + "(...)' -- only '.get(i)'/'.set(i, v)' on a 'Vec<Int>'/'Vec<Float>' param are supported in the v1 GPU compute subset");
+            }
+            check_gpu_expr(&recv, fn_name);
+            check_gpu_expr_list(&args, fn_name);
+        }
+        Call { callee, args } => {
+            if callee == "gpu_thread_id" {
+                if args.length() != 0 {
+                    throw ParseError::new("'@gpu' fn '" + fn_name + "' calls 'gpu_thread_id(...)' with arguments -- it takes none");
+                }
+                return;
+            }
+            throw ParseError::new("'@gpu' fn '" + fn_name + "' calls '" + callee + "(...)' -- calling another fn isn't supported in the v1 GPU compute subset (the only built-in is 'gpu_thread_id()')");
+        }
+        _ => {
+            throw ParseError::new("'@gpu' fn '" + fn_name + "' uses an expression kind not supported in the v1 GPU compute subset");
+        }
+    }
+}
+
+pub fn gpu_glsl_type(hc_type: String) -> String {
+    if hc_type == "Int" { return "int"; }
+    if hc_type == "Float" { return "float"; }
+    if hc_type == "Bool" { return "bool"; }
+    if hc_type == "Vec$Int" { return "int"; }
+    if hc_type == "Vec$Float" { return "float"; }
+    return "float";
+}
+
+pub fn gen_gpu_glsl(f: &FnDecl) -> String {
+    var src = "#version 430\n";
+    src = src + "layout(local_size_x = 256) in;\n\n";
+    var binding = 0;
+    var pi = 0;
+    while pi < f.params.length() {
+        let p = f.params.get(pi);
+        if is_gpu_buffer_param_type(p.type_name) {
+            src = src + "layout(std430, binding = " + JString4::valueOf(binding) + ") buffer " + p.name + "Block \{ " + gpu_glsl_type(p.type_name) + " " + p.name + "[]; \};\n";
+            binding = binding + 1;
+        } else {
+            src = src + "uniform " + gpu_glsl_type(p.type_name) + " " + p.name + ";\n";
+        }
+        pi = pi + 1;
+    }
+    src = src + "\nvoid main() \{\n";
+    src = src + gpu_stmts_to_glsl(&f.body);
+    src = src + "\}\n";
+    return src;
+}
+
+pub fn gpu_stmts_to_glsl(ss: &Vec<Stmt>) -> String {
+    var out = "";
+    var i = 0;
+    while i < ss.length() {
+        out = out + gpu_one_stmt_to_glsl(ss.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn gpu_one_stmt_to_glsl(s: Stmt) -> String {
+    match s {
+        Let { name, mutable, init, declared_type, line } => {
+            var dt = "Float";
+            match declared_type {
+                Some { value: d } => { dt = d; }
+                None => {}
+            }
+            return "    " + gpu_glsl_type(dt) + " " + name + " = " + gpu_expr_to_glsl(&init) + ";\n";
+        }
+        ExprStmt { expr, line } => {
+            match expr {
+                MethodCall { recv, method, args } => {
+                    if method == "set" {
+                        return "    " + gpu_expr_to_glsl(&recv) + "[" + gpu_expr_to_glsl(&args.get(0)) + "] = " + gpu_expr_to_glsl(&args.get(1)) + ";\n";
+                    }
+                    return "    " + gpu_expr_to_glsl(&expr) + ";\n";
+                }
+                Assign { name, value } => {
+                    return "    " + name + " = " + gpu_expr_to_glsl(&value) + ";\n";
+                }
+                _ => { return "    " + gpu_expr_to_glsl(&expr) + ";\n"; }
+            }
+        }
+        If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+            var out = "    if (" + gpu_expr_to_glsl(&cond) + ") \{\n" + gpu_stmts_to_glsl(&then_body) + "    \}";
+            match else_body {
+                Some { value: eb } => { out = out + " else \{\n" + gpu_stmts_to_glsl(&eb) + "    \}\n"; }
+                None => { out = out + "\n"; }
+            }
+            return out;
+        }
+        While { cond, body, line } => {
+            return "    while (" + gpu_expr_to_glsl(&cond) + ") \{\n" + gpu_stmts_to_glsl(&body) + "    \}\n";
+        }
+        For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+            var cmp = "<";
+            if inclusive { cmp = "<="; }
+            return "    for (int " + var_name + " = " + gpu_expr_to_glsl(&range_start) + "; " + var_name + " " + cmp + " " + gpu_expr_to_glsl(&range_end) + "; " + var_name + "++) \{\n" + gpu_stmts_to_glsl(&body) + "    \}\n";
+        }
+        Return { value, line } => { return "    return;\n"; }
+        _ => { return ""; }
+    }
+}
+
+pub fn gpu_expr_to_glsl(e: &Expr) -> String {
+    match e {
+        IntLit { value } => { return JString4::valueOf(value); }
+        FloatLit { text } => { return text; }
+        BoolLit { value } => {
+            if value { return "true"; }
+            return "false";
+        }
+        Ident { name } => { return name; }
+        Binary { op, left, right } => { return "(" + gpu_expr_to_glsl(&left) + " " + op + " " + gpu_expr_to_glsl(&right) + ")"; }
+        Unary { op, expr } => { return "(" + op + gpu_expr_to_glsl(&expr) + ")"; }
+        MethodCall { recv, method, args } => {
+            if method == "get" {
+                return gpu_expr_to_glsl(&recv) + "[" + gpu_expr_to_glsl(&args.get(0)) + "]";
+            }
+
+            return gpu_expr_to_glsl(&recv) + "[" + gpu_expr_to_glsl(&args.get(0)) + "] = " + gpu_expr_to_glsl(&args.get(1));
+        }
+        Call { callee, args } => { return "int(gl_GlobalInvocationID.x)"; }
+        _ => { return "0"; }
+    }
+}
+
+pub fn rewrite_gpu_fns(prog: Program) -> Program {
+    var new_fns = empty_fn_decl_vec2();
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        if str_vec_contains(&prog.gpu_fn_names, f.name) {
+            new_fns.push(build_gpu_dispatcher_fn(f));
+        } else {
+            new_fns.push(f);
+        }
+        i = i + 1;
+    }
+    return Program { fns: new_fns, structs: prog.structs, impls: prog.impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: empty_str_vec2(), struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: prog.systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+}
+
+pub fn build_gpu_dispatcher_fn(f: FnDecl) -> FnDecl {
+    let glsl_src = gen_gpu_glsl(&f);
+    var body = empty_stmt_vec2();
+    body.push(Let { name: "__gpu_prog", mutable: false, init: Call { callee: "gpu_compile_program", args: vec_of(StringLit { value: glsl_src }) }, declared_type: none_string2(), line: 0 });
+    var buf_names = empty_str_vec2();
+    var dispatch_n_param = "";
+    var binding = 0;
+    var pi = 0;
+    while pi < f.params.length() {
+        let p = f.params.get(pi);
+        if is_gpu_buffer_param_type(p.type_name) {
+            if dispatch_n_param == "" { dispatch_n_param = p.name; }
+            let buf_name = "__gpu_buf_" + p.name;
+            var upload_fn = "gpu_upload_int_buffer";
+            if p.type_name == "Vec$Float" { upload_fn = "gpu_upload_float_buffer"; }
+            var upload_args = vec_of(IntLit { value: binding });
+            upload_args.push(Ident { name: p.name });
+            body.push(Let { name: buf_name, mutable: false, init: Call { callee: upload_fn, args: upload_args }, declared_type: none_string2(), line: 0 });
+            buf_names.push(buf_name);
+            binding = binding + 1;
+        } else {
+            var set_fn = "gpu_set_uniform_int";
+            if p.type_name == "Float" { set_fn = "gpu_set_uniform_float"; }
+            if p.type_name == "Bool" { set_fn = "gpu_set_uniform_bool"; }
+            var set_args = vec_of(Ident { name: "__gpu_prog" });
+            set_args.push(StringLit { value: p.name });
+            set_args.push(Ident { name: p.name });
+            body.push(ExprStmt { expr: Call { callee: set_fn, args: set_args }, line: 0 });
+        }
+        pi = pi + 1;
+    }
+    var dispatch_args = vec_of(Ident { name: "__gpu_prog" });
+    dispatch_args.push(MethodCall { recv: Ident { name: dispatch_n_param }, method: "length", args: empty_expr_vec_cg() });
+    body.push(ExprStmt { expr: Call { callee: "gpu_dispatch", args: dispatch_args }, line: 0 });
+    body.push(ExprStmt { expr: Call { callee: "gpu_barrier", args: empty_expr_vec_cg() }, line: 0 });
+    var bi = 0;
+    var pi2 = 0;
+    while pi2 < f.params.length() {
+        let p2 = f.params.get(pi2);
+        if is_gpu_buffer_param_type(p2.type_name) {
+            var readback_fn = "gpu_readback_int_buffer";
+            if p2.type_name == "Vec$Float" { readback_fn = "gpu_readback_float_buffer"; }
+            var readback_args = vec_of(Ident { name: buf_names.get(bi) });
+            readback_args.push(Ident { name: p2.name });
+            body.push(ExprStmt { expr: Call { callee: readback_fn, args: readback_args }, line: 0 });
+            body.push(ExprStmt { expr: Call { callee: "gpu_delete_buffer", args: vec_of(Ident { name: buf_names.get(bi) }) }, line: 0 });
+            bi = bi + 1;
+        }
+        pi2 = pi2 + 1;
+    }
+    body.push(ExprStmt { expr: Call { callee: "gpu_delete_program", args: vec_of(Ident { name: "__gpu_prog" }) }, line: 0 });
+    return FnDecl { name: f.name, params: f.params, ret_type: f.ret_type, body: body, type_param: f.type_param, type_bounds: f.type_bounds, self_is_mut: f.self_is_mut, self_consumes: f.self_consumes, type_param2: f.type_param2, type_bounds2: f.type_bounds2 };
+}

@@ -1,0 +1,413 @@
+module hc.selfhost.driver;
+
+pub fn merge_fns(a: Vec<FnDecl>, b: Vec<FnDecl>) -> Vec<FnDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_structs(a: Vec<StructDecl>, b: Vec<StructDecl>) -> Vec<StructDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_impls(a: Vec<ImplDecl>, b: Vec<ImplDecl>) -> Vec<ImplDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_component_decl_vec(a: Vec<ComponentDecl>, b: Vec<ComponentDecl>) -> Vec<ComponentDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_system_decl_vec(a: Vec<SystemDecl>, b: Vec<SystemDecl>) -> Vec<SystemDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_enums(a: Vec<EnumDecl>, b: Vec<EnumDecl>) -> Vec<EnumDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_externs(a: Vec<ExternClassDecl>, b: Vec<ExternClassDecl>) -> Vec<ExternClassDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_statics(a: Vec<StaticDecl>, b: Vec<StaticDecl>) -> Vec<StaticDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn run_bootstrap_demo(path: String) {
+    print("--- bootstrap: compiling " + path + " ---");
+    let src = read_source_file(path);
+    var lex = lexer_new(src);
+    let toks = lex.tokenize();
+    var p = parser_new(toks);
+    let real_prog = p.parse_program();
+
+    let prelude_prog = resolve_stdlib_modules(real_prog.uses, 17); 
+
+    let prog_fns = merge_fns(prelude_prog.fns, real_prog.fns);
+    let prog_structs = merge_structs(prelude_prog.structs, real_prog.structs);
+    let prog_impls = merge_impls(prelude_prog.impls, real_prog.impls);
+    let prog_enums = merge_enums(prelude_prog.enums, real_prog.enums);
+    let prog_externs = merge_externs(prelude_prog.externs, real_prog.externs);
+    let prog_statics = merge_statics(prelude_prog.statics, real_prog.statics);
+    let prog_interfaces = merge_interfaces(prelude_prog.interfaces, real_prog.interfaces);
+    let prog_struct_ann_names = merge_str_vec(prelude_prog.struct_annotation_names, real_prog.struct_annotation_names);
+    let prog_struct_ann_data = merge_annotation_vec(prelude_prog.struct_annotation_data, real_prog.struct_annotation_data);
+    let prog_fn_ann_names = merge_str_vec(prelude_prog.fn_annotation_names, real_prog.fn_annotation_names);
+    let prog_fn_ann_data = merge_annotation_vec(prelude_prog.fn_annotation_data, real_prog.fn_annotation_data);
+    let prog_method_ann_names = merge_str_vec(prelude_prog.method_annotation_names, real_prog.method_annotation_names);
+    let prog_method_ann_data = merge_annotation_vec(prelude_prog.method_annotation_data, real_prog.method_annotation_data);
+    let prog_extend_decls = merge_extend_decl_vec(prelude_prog.extend_decls, real_prog.extend_decls);
+    let prog_must_use_fn_names = merge_str_vec(prelude_prog.must_use_fn_names, real_prog.must_use_fn_names);
+    let prog_struct_doc_names = merge_str_vec(prelude_prog.struct_doc_names, real_prog.struct_doc_names);
+    let prog_struct_doc_data = merge_doc_comment_vec(prelude_prog.struct_doc_data, real_prog.struct_doc_data);
+    let prog_fn_doc_names = merge_str_vec(prelude_prog.fn_doc_names, real_prog.fn_doc_names);
+    let prog_fn_doc_data = merge_doc_comment_vec(prelude_prog.fn_doc_data, real_prog.fn_doc_data);
+
+    print("parsed " + JString4::valueOf(prog_fns.length()) + " function(s), " + JString4::valueOf(prog_structs.length()) + " struct(s), " + JString4::valueOf(prog_impls.length()) + " impl(s), " + JString4::valueOf(prog_enums.length()) + " enum(s), " + JString4::valueOf(prog_externs.length()) + " extern(s), " + JString4::valueOf(prog_statics.length()) + " static(s) (prelude included)");
+
+    var args = vec_of(3);
+    args.push(4);
+    let errors = compile_program(prog_fns, prog_structs, prog_impls, prog_enums, prog_externs, prog_statics, prog_interfaces, "SelfhostDemoProgram", "combo", args, "SelfhostDemoProgram.class", prog_struct_ann_names, prog_struct_ann_data, prog_fn_ann_names, prog_fn_ann_data, prog_method_ann_names, prog_method_ann_data, prog_extend_decls, prog_must_use_fn_names, prog_struct_doc_names, prog_struct_doc_data, prog_fn_doc_names, prog_fn_doc_data, merge_str_vec(prelude_prog.sendable_struct_names, real_prog.sendable_struct_names), merge_component_decl_vec(prelude_prog.components, real_prog.components), merge_system_decl_vec(prelude_prog.systems, real_prog.systems), 17, false, empty_str_vec4(), merge_component_decl_vec(prelude_prog.resources, real_prog.resources), false, merge_str_vec(prelude_prog.pub_struct_names, real_prog.pub_struct_names), merge_str_vec(prelude_prog.pub_enum_names, real_prog.pub_enum_names), merge_str_vec(prelude_prog.pub_interface_names, real_prog.pub_interface_names), merge_str_vec(prelude_prog.pub_fn_names, real_prog.pub_fn_names), merge_str_vec(prelude_prog.pub_static_names, real_prog.pub_static_names), ""); 
+    if report_errors(errors) {
+        print("wrote SelfhostDemoProgram.class (combo(3, 4) should print 18 when run)");
+    }
+}
+
+pub fn find_word_col(text: String, w: String) -> Int {
+    let idch = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    var from = 0;
+    while true {
+        let at = text.indexOf(w, from);
+        if at < 0 { break; }
+        var before_ok = true;
+        if at > 0 && idch.indexOf(text.substring(at - 1, at)) >= 0 { before_ok = false; }
+        var after_ok = true;
+        let end = at + w.length();
+        if end < text.length() && idch.indexOf(text.substring(end, end + 1)) >= 0 { after_ok = false; }
+        if before_ok && after_ok { return at; }
+        from = at + 1;
+    }
+    return text.indexOf(w);
+}
+
+pub fn nth_source_line(src: String, n: Int) -> String {
+    var rest = src;
+    var i = 1;
+    while i < n {
+        let k = rest.indexOf("\n");
+        if k < 0 { return ""; }
+        rest = rest.substring(k + 1);
+        i = i + 1;
+    }
+    let e = rest.indexOf("\n");
+    var line = rest;
+    if e >= 0 { line = rest.substring(0, e); }
+    return line.strip();
+}
+
+pub fn report_errors_with_source(errs: Vec<String>, path: String) -> Bool {
+    var src = "";
+    try {
+        src = read_source_file(path);
+    } catch (e: JRuntimeExceptionWatchCli) {
+        src = "";
+    }
+    var i = 0;
+    var clean = true;
+    while i < errs.length() {
+        let e = errs.get(i);
+        if e != "" {
+            print(e);
+            clean = false;
+            if e.startsWith(path + ":") {
+                let after = e.substring(path.length() + 1);
+                let c = after.indexOf(":");
+                if c > 0 {
+                    var n = 0;
+                    var ok = true;
+                    try {
+                        n = JInteger::parseInt(after.substring(0, c));
+                    } catch (pe: JRuntimeExceptionWatchCli) {
+                        ok = false;
+                    }
+                    if ok && n > 0 {
+                        let text = nth_source_line(src, n);
+                        if text != "" {
+                            print("    " + JString4::valueOf(n) + " | " + text);
+                            
+                            let q1 = after.indexOf("'");
+                            if q1 >= 0 {
+                                let q2 = after.substring(q1 + 1).indexOf("'");
+                                if q2 > 0 {
+                                    let col = find_word_col(text, after.substring(q1 + 1, q1 + 1 + q2));
+                                    if col >= 0 {
+                                        let pad = JString4::valueOf(n).length() + 7 + col;
+                                        print(" ".repeat(pad) + "^".repeat(q2));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return clean;
+}
+
+pub fn report_errors(errs: Vec<String>) -> Bool {
+    var i = 0;
+    var clean = true;
+    while i < errs.length() {
+        let e = errs.get(i);
+        if e != "" {
+            print(e);
+            clean = false;
+        }
+        i = i + 1;
+    }
+    return clean;
+}
+
+extern class JString4 = "java.lang.String" {
+    static fn valueOf(v: Int) -> String;
+}
+
+pub fn parse_source_file(path: String) -> Program {
+    let src = read_source_file(path);
+    var lex = lexer_new(src);
+    var toks = empty_token_vec_ev();
+    try {
+        toks = side_file_tokens(lex.tokenize(), path);
+    } catch (e: ParseError) {
+        throw ParseError::new(located_error(path, e.getMessage()));
+    }
+    var p = parser_new(toks);
+    try {
+        return p.parse_program();
+    } catch (e: ParseError) {
+        throw ParseError::new(located_error(path, e.getMessage()));
+    }
+}
+
+pub fn parse_source_string(src: String) -> Program {
+    var lex = lexer_new(src);
+    let toks = lex.tokenize();
+    var p = parser_new(toks);
+    return p.parse_program();
+}
+
+pub fn driver_empty_int_vec() -> Vec<Int> {
+    return Vec { data: [0; 1], len: 0 };
+}
+
+pub fn merge_interfaces(a: Vec<InterfaceDecl>, b: Vec<InterfaceDecl>) -> Vec<InterfaceDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_str_vec(a: Vec<String>, b: Vec<String>) -> Vec<String> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_expr_vec_driver(a: Vec<Expr>, b: Vec<Expr>) -> Vec<Expr> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_annotation_vec(a: Vec<Annotation>, b: Vec<Annotation>) -> Vec<Annotation> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_extend_decl_vec(a: Vec<ExtendDecl>, b: Vec<ExtendDecl>) -> Vec<ExtendDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_doc_comment_vec(a: Vec<DocComment>, b: Vec<DocComment>) -> Vec<DocComment> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_parser_sources(prog: Program) -> Program {
+    var p = prog;
+    p = merge_program(p, parse_source_file("selfhost/parser/Parser.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserOperators.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserPrimary.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserDerive.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserUnits.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserMacros.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserStatements.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserDecls.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserProgram.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserItems.hotc"));
+    return p;
+}
+
+pub fn merge_checker_sources(prog: Program) -> Program {
+    var p = prog;
+    p = merge_program(p, parse_source_file("selfhost/checker/Checker.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerExprs.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerStructs.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerRegister.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerCalls.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerMethodCalls.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerStatements.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerScopes.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerFns.hotc"));
+    return p;
+}
+
+pub fn merge_codegen_sources(prog: Program) -> Program {
+    var p = prog;
+    p = merge_program(p, parse_source_file("selfhost/codegen/Codegen.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenCalls.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenLambdas.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenExpr.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenOperators.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenStmts.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenSetup.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenProgramInfo.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenDecls.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenTypeHelpers.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenMono.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenEcs.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenProgram.hotc"));
+    return p;
+}
+
+pub fn merge_driver_sources(prog: Program) -> Program {
+    var p = prog;
+    p = merge_program(p, parse_source_file("selfhost/Driver.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverSides.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverDoc.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverSources.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverChecks.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverRewrites.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverVisibility.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverConsts.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverStdlib.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverSelfcompile.hotc"));
+    return p;
+}
+
+pub fn merge_program(a: Program, b: Program) -> Program {
+    return Program {
+        fns: merge_fns(a.fns, b.fns),
+        structs: merge_structs(a.structs, b.structs),
+        impls: merge_impls(a.impls, b.impls),
+        enums: merge_enums(a.enums, b.enums),
+        externs: merge_externs(a.externs, b.externs),
+        statics: merge_statics(a.statics, b.statics),
+        interfaces: merge_interfaces(a.interfaces, b.interfaces),
+        struct_annotation_names: merge_str_vec(a.struct_annotation_names, b.struct_annotation_names),
+        struct_annotation_data: merge_annotation_vec(a.struct_annotation_data, b.struct_annotation_data),
+        fn_annotation_names: merge_str_vec(a.fn_annotation_names, b.fn_annotation_names),
+        fn_annotation_data: merge_annotation_vec(a.fn_annotation_data, b.fn_annotation_data),
+        method_annotation_names: merge_str_vec(a.method_annotation_names, b.method_annotation_names),
+        method_annotation_data: merge_annotation_vec(a.method_annotation_data, b.method_annotation_data),
+        extend_decls: merge_extend_decl_vec(a.extend_decls, b.extend_decls),
+        must_use_fn_names: merge_str_vec(a.must_use_fn_names, b.must_use_fn_names),
+        dev_fn_names: merge_str_vec(a.dev_fn_names, b.dev_fn_names),
+        deterministic_fn_names: merge_str_vec(a.deterministic_fn_names, b.deterministic_fn_names), gpu_fn_names: merge_str_vec(a.gpu_fn_names, b.gpu_fn_names),
+        struct_doc_names: merge_str_vec(a.struct_doc_names, b.struct_doc_names),
+        struct_doc_data: merge_doc_comment_vec(a.struct_doc_data, b.struct_doc_data),
+        fn_doc_names: merge_str_vec(a.fn_doc_names, b.fn_doc_names),
+        fn_doc_data: merge_doc_comment_vec(a.fn_doc_data, b.fn_doc_data),
+        uses: merge_str_vec(a.uses, b.uses),
+        sendable_struct_names: merge_str_vec(a.sendable_struct_names, b.sendable_struct_names),
+        components: merge_component_decl_vec(a.components, b.components),
+        systems: merge_system_decl_vec(a.systems, b.systems),
+        resources: merge_component_decl_vec(a.resources, b.resources),
+        private_type_names: merge_str_vec(a.private_type_names, b.private_type_names),
+        pub_struct_names: merge_str_vec(a.pub_struct_names, b.pub_struct_names),
+        pub_enum_names: merge_str_vec(a.pub_enum_names, b.pub_enum_names),
+        pub_interface_names: merge_str_vec(a.pub_interface_names, b.pub_interface_names),
+        pub_fn_names: merge_str_vec(a.pub_fn_names, b.pub_fn_names),
+        pub_static_names: merge_str_vec(a.pub_static_names, b.pub_static_names),
+        const_fns: merge_fns(a.const_fns, b.const_fns),
+        const_names: merge_str_vec(a.const_names, b.const_names),
+        const_types: merge_str_vec(a.const_types, b.const_types),
+        const_inits: merge_expr_vec_driver(a.const_inits, b.const_inits),
+    };
+}

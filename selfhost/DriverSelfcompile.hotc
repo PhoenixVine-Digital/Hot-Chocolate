@@ -1,0 +1,166 @@
+module hc.selfhost.driver;
+
+pub fn probe_entry_source() -> String {
+    let nl = codepoint_to_string(CP_NEWLINE);
+    return "fn __selfcompile_probe_entry() -> Int \{" + nl + "return 42;" + nl + "\}" + nl;
+}
+
+pub fn run_selfcompile_probe() {
+    print("--- self-compilation probe: the self-hosted compiler compiling its OWN 6 source files ---");
+
+    var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    prog = merge_parser_sources(prog);
+    prog = merge_checker_sources(prog);
+    prog = merge_codegen_sources(prog);
+    prog = merge_program(prog, parse_source_string(probe_entry_source()));
+    prog = merge_program(resolve_stdlib_modules(prog.uses, 17), prog); 
+
+    print(
+        "parsed " + JString4::valueOf(prog.fns.length()) + " function(s), " + JString4::valueOf(prog.structs.length())
+        + " struct(s), " + JString4::valueOf(prog.impls.length()) + " impl(s), " + JString4::valueOf(prog.enums.length())
+        + " enum(s), " + JString4::valueOf(prog.externs.length()) + " extern(s), " + JString4::valueOf(prog.statics.length())
+        + " static(s) (prelude + all 6 real compiler source files)"
+    );
+
+    let empty_args = driver_empty_int_vec();
+    let errors = compile_program(
+        prog.fns, prog.structs, prog.impls, prog.enums, prog.externs, prog.statics, prog.interfaces,
+        "SelfhostSelfCompileProbe", "__selfcompile_probe_entry", empty_args, "SelfhostSelfCompileProbe.class",
+        prog.struct_annotation_names, prog.struct_annotation_data, prog.fn_annotation_names, prog.fn_annotation_data, prog.method_annotation_names, prog.method_annotation_data,
+        prog.extend_decls, prog.must_use_fn_names,
+        prog.struct_doc_names, prog.struct_doc_data, prog.fn_doc_names, prog.fn_doc_data, prog.sendable_struct_names,
+        prog.components, prog.systems, 17, false, empty_str_vec4(), prog.resources, false, 
+        prog.pub_struct_names, prog.pub_enum_names, prog.pub_interface_names, prog.pub_fn_names, prog.pub_static_names,
+        "",
+    );
+    if report_errors(errors) {
+        print("SELF-HOSTING MILESTONE: the self-hosted compiler successfully checked+compiled its own full source (ast+types+lexer+parser+checker+codegen)!");
+    }
+}
+
+pub fn stage2_entry_source() -> String {
+    let nl = codepoint_to_string(CP_NEWLINE);
+    return "pub fn main(args: [String]) \{" + nl + "run_bootstrap_demo(args[0]);" + nl + "\}" + nl;
+}
+
+pub fn run_selfcompile_stage2() {
+    print("--- self-compilation stage 2: building a real, standalone, self-hosted-COMPILED compiler executable ---");
+
+    var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    prog = merge_parser_sources(prog);
+    prog = merge_checker_sources(prog);
+    prog = merge_codegen_sources(prog);
+    prog = merge_program(prog, parse_source_file("selfhost/checker/Unused.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/Analyze.hotc"));
+    prog = merge_driver_sources(prog);
+    prog = merge_program(prog, parse_source_string(stage2_entry_source()));
+    prog = merge_program(resolve_stdlib_modules(prog.uses, 17), prog); 
+
+    print(
+        "parsed " + JString4::valueOf(prog.fns.length()) + " function(s), " + JString4::valueOf(prog.structs.length())
+        + " struct(s) for the stage-2 compiler executable"
+    );
+
+    let empty_args = driver_empty_int_vec();
+    let errors = compile_program(
+        prog.fns, prog.structs, prog.impls, prog.enums, prog.externs, prog.statics, prog.interfaces,
+        "SelfhostStage2Compiler", "__selfcompile_probe_entry", empty_args, "SelfhostStage2Compiler.class",
+        prog.struct_annotation_names, prog.struct_annotation_data, prog.fn_annotation_names, prog.fn_annotation_data, prog.method_annotation_names, prog.method_annotation_data,
+        prog.extend_decls, prog.must_use_fn_names,
+        prog.struct_doc_names, prog.struct_doc_data, prog.fn_doc_names, prog.fn_doc_data, prog.sendable_struct_names,
+        prog.components, prog.systems, 17, false, empty_str_vec4(), prog.resources, false, 
+        prog.pub_struct_names, prog.pub_enum_names, prog.pub_interface_names, prog.pub_fn_names, prog.pub_static_names,
+        "",
+    );
+    if report_errors(errors) {
+        print("wrote SelfhostStage2Compiler.class -- run it with a real target .hotc/.hcsrc path as argv[0] to test the true fixed point.");
+    }
+}
+
+pub fn stage3_entry_source() -> String {
+    let nl = codepoint_to_string(CP_NEWLINE);
+    return "pub fn main(args: [String]) \{" + nl + "run_selfcompile_stage2();" + nl + "run_selfcompile_stage3_prep();" + nl + "run_selfcompile_cli_prep();" + nl + "\}" + nl;
+}
+
+pub fn run_selfcompile_stage3_prep() {
+    print("--- self-compilation stage 3 prep: building the executable that will rebuild ITSELF with no Kotlin involved ---");
+
+    var prog = parse_source_file("selfhost/ast/Ast.hotc");
+    prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    prog = merge_parser_sources(prog);
+    prog = merge_checker_sources(prog);
+    prog = merge_codegen_sources(prog);
+    prog = merge_program(prog, parse_source_file("selfhost/checker/Unused.hotc"));
+    prog = merge_program(prog, parse_source_file("selfhost/Analyze.hotc"));
+    prog = merge_driver_sources(prog);
+    prog = merge_program(prog, parse_source_string(stage3_entry_source()));
+    prog = merge_program(resolve_stdlib_modules(prog.uses, 17), prog); 
+
+    print(
+        "parsed " + JString4::valueOf(prog.fns.length()) + " function(s), " + JString4::valueOf(prog.structs.length())
+        + " struct(s) for the self-replicating executable"
+    );
+
+    let empty_args = driver_empty_int_vec();
+    let errors = compile_program(
+        prog.fns, prog.structs, prog.impls, prog.enums, prog.externs, prog.statics, prog.interfaces,
+        "SelfhostSelfReplicator", "__selfcompile_probe_entry", empty_args, "SelfhostSelfReplicator.class",
+        prog.struct_annotation_names, prog.struct_annotation_data, prog.fn_annotation_names, prog.fn_annotation_data, prog.method_annotation_names, prog.method_annotation_data,
+        prog.extend_decls, prog.must_use_fn_names,
+        prog.struct_doc_names, prog.struct_doc_data, prog.fn_doc_names, prog.fn_doc_data, prog.sendable_struct_names,
+        prog.components, prog.systems, 17, false, empty_str_vec4(), prog.resources, false, 
+        prog.pub_struct_names, prog.pub_enum_names, prog.pub_interface_names, prog.pub_fn_names, prog.pub_static_names,
+        "",
+    );
+    if report_errors(errors) {
+        print("wrote SelfhostSelfReplicator.class -- run it standalone (no args) to rebuild SelfhostStage2Compiler.class with zero Kotlin involved.");
+    }
+}
+
+pub fn cpprobe_bool_str(b: Bool) -> String {
+    if b { return "true"; }
+    return "false";
+}
+
+pub fn cpprobe_empty_str_vec() -> Vec<String> {
+    var v = vec_of("__init__");
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn run_classpath_verify_probe() {
+    print("--- classpath-threaded reflection probe: does verify_extern_signature actually use a custom --classpath? ---");
+
+    var empty_cp = cpprobe_empty_str_vec();
+    var real_cp = vec_of("cp_test_scratch/classes");
+
+    let found_without_cp = class_exists_reflect("HcCpProbeTarget", &empty_cp);
+    let found_with_cp = class_exists_reflect("HcCpProbeTarget", &real_cp);
+    print("found without classpath (expect false): " + cpprobe_bool_str(found_without_cp));
+    print("found with classpath (expect true): " + cpprobe_bool_str(found_with_cp));
+
+    var checker = checker_new();
+    let baseline = checker.errors.length(); 
+    var correct_params = vec_of("Int");
+    checker.verify_extern_signature("HcCpProbeTarget", "HcCpProbeTarget", "triple", correct_params, "Int", true, false, &real_cp, &empty_str_vec2());
+    let after_correct = checker.errors.length() - baseline;
+    print("real errors after a CORRECT declared signature (expect 0): " + JString4::valueOf(after_correct));
+
+    var wrong_params = vec_of("String");
+    checker.verify_extern_signature("HcCpProbeTarget", "HcCpProbeTarget", "triple", wrong_params, "Int", true, false, &real_cp, &empty_str_vec2());
+    let after_wrong = checker.errors.length() - baseline;
+    print("real errors after a WRONG declared signature too (expect 1): " + JString4::valueOf(after_wrong));
+
+    if !found_without_cp && found_with_cp && after_correct == 0 && after_wrong == 1 {
+        print("CLASSPATH-THREADING PROBE PASSED: a custom --classpath entry is genuinely being consulted, not just the context classloader.");
+    } else {
+        print("CLASSPATH-THREADING PROBE FAILED");
+    }
+}

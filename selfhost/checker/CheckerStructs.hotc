@@ -1,0 +1,549 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+
+    fn check_struct_lit(&mut self, name: String, field_names: Vec<String>, field_values: Vec<Expr>, generic_base: Option<String>, expected_mono: Option<String>) -> Ty {
+        var type_name = name;
+
+        var is_qualified = false;
+        if let Some { value: base } = generic_base {
+            type_name = base;
+            is_qualified = true;
+        }
+        if !is_qualified {
+
+            var resolved = false;
+            let owner_found = self.variant_owner.get(name);
+            if let Some { value: owner } = owner_found {
+                if !is_mono_name(owner) {
+                    type_name = owner;
+                    resolved = true;
+                }
+            }
+            if !resolved {
+                let generic_owner_found = self.generic_variant_owner.get(name);
+                if let Some { value: gowner } = generic_owner_found {
+                    type_name = gowner;
+                    resolved = true;
+                }
+            }
+            if !resolved {
+                let owner_found2 = self.variant_owner.get(name);
+                if let Some { value: owner2 } = owner_found2 {
+                    type_name = owner2;
+                }
+            }
+        }
+
+        if !is_qualified {
+            var is_generic_base = false;
+            let base_is_generic_struct = self.generic_templates.get(type_name);
+            if let Some { value: bs } = base_is_generic_struct { is_generic_base = true; }
+            let base_is_generic_enum = self.generic_enum_templates.get(type_name);
+            if let Some { value: be } = base_is_generic_enum { is_generic_base = true; }
+            if is_generic_base {
+                var resolved_via_mono = false;
+                if let Some { value: mono } = expected_mono {
+                    if is_mono_name(mono) && mono_base(mono) == type_name {
+                        type_name = mono;
+                        resolved_via_mono = true;
+                    }
+                }
+
+                if !resolved_via_mono {
+                    var di = 0;
+                    while di < field_names.length() {
+                        if field_names.get(di) == "data" {
+                            let fv = field_values.get(di);
+                            match fv {
+                                FieldAccess { obj, field } => {
+                                    if field == "data" {
+                                        match obj {
+                                            Ident { name: oname } => {
+                                                let ovar = self.lookup_var(oname);
+                                                if let Some { value: oty } = ovar {
+                                                    let on = ty_name(oty);
+                                                    if is_mono_name(on) && mono_base(on) == type_name {
+                                                        type_name = on;
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        di = di + 1;
+                    }
+                }
+
+                if !is_mono_name(type_name) {
+                    let tmpl_found2 = self.generic_templates.get(type_name);
+                    if let Some { value: tmpl2 } = tmpl_found2 {
+                        var fi = 0;
+                        var inferred_arg = "";
+                        var found_arg = false;
+                        while fi < tmpl2.field_types.length() && !found_arg {
+                            if tmpl2.field_types.get(fi) == tmpl2.type_param {
+                                let want_field = tmpl2.field_names.get(fi);
+                                var li = 0;
+                                while li < field_names.length() && !found_arg {
+                                    if field_names.get(li) == want_field {
+                                        let shape_ty = self.shape_only_ty(field_values.get(li));
+                                        if shape_ty != "?" {
+                                            inferred_arg = shape_ty;
+                                            found_arg = true;
+                                        }
+                                    }
+                                    li = li + 1;
+                                }
+                            }
+                            fi = fi + 1;
+                        }
+                        if found_arg {
+                            type_name = type_name + "$" + inferred_arg;
+                        }
+                    }
+
+                    if !is_mono_name(type_name) {
+                        let etmpl_found = self.generic_enum_templates.get(type_name);
+                        if let Some { value: etmpl } = etmpl_found {
+                            var vi2 = 0;
+                            var einferred = "";
+                            var efound = false;
+                            while vi2 < etmpl.variants.length() && !efound {
+                                let ev = etmpl.variants.get(vi2);
+                                if ev.name == name {
+                                    var fj2 = 0;
+                                    while fj2 < ev.fields.length() && !efound {
+                                        let evf = ev.fields.get(fj2);
+                                        if evf.type_name == etmpl.type_param {
+                                            var li2 = 0;
+                                            while li2 < field_names.length() && !efound {
+                                                if field_names.get(li2) == evf.name {
+                                                    let eshape = self.shape_only_ty(field_values.get(li2));
+                                                    if eshape != "?" {
+                                                        einferred = eshape;
+                                                        efound = true;
+                                                    }
+                                                }
+                                                li2 = li2 + 1;
+                                            }
+                                        }
+                                        fj2 = fj2 + 1;
+                                    }
+                                }
+                                vi2 = vi2 + 1;
+                            }
+                            if efound {
+                                type_name = type_name + "$" + einferred;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.ensure_instantiated(type_name);
+        let found = self.structs.get(type_name);
+        if let Some { value: info } = found {
+
+            var field_info = info;
+            let variant_info = self.variant_field_info.get(type_name + "#" + name);
+            if let Some { value: vinfo } = variant_info {
+                field_info = vinfo;
+            }
+            var i = 0;
+            while i < field_values.length() {
+                let fname = field_names.get(i);
+
+                let expected_raw = find_field_type_raw(field_info, fname);
+                var expected = expected_raw;
+                if is_ranged_int_type_chk(expected_raw) { expected = "Int"; }
+                var fty = TyUnknown;
+                var handled_empty_array = false;
+                if expected != "?" && is_array_type_name(expected) {
+                    let fv_shape = field_values.get(i);
+                    match fv_shape {
+                        ArrayLit { elements } => {
+                            if elements.length() == 0 {
+                                fty = TyStruct { name: expected };
+                                handled_empty_array = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                var handled_nested_lit = false;
+                if !handled_empty_array && expected != "?" {
+                    let fv_shape2 = field_values.get(i);
+                    match fv_shape2 {
+                        StructLit { name: nname, field_names: nfnames, field_values: nfvals, generic_base: ngbase } => {
+                            fty = self.check_struct_lit(nname, nfnames, nfvals, ngbase, some_string3(expected));
+                            handled_nested_lit = true;
+                        }
+
+                        Ident { name: iname } => {
+                            let variant_found2 = self.variant_owner.get(iname);
+                            let generic_variant_found2 = self.generic_variant_owner.get(iname);
+                            var is_known_variant2 = false;
+                            if let Some { value: ow2 } = variant_found2 { is_known_variant2 = true; }
+                            if let Some { value: gow2 } = generic_variant_found2 { is_known_variant2 = true; }
+                            if is_known_variant2 {
+                                fty = self.check_struct_lit(iname, empty_str_vec2(), empty_expr_vec3(), none_string3(), some_string3(expected));
+                                handled_nested_lit = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !handled_empty_array && !handled_nested_lit {
+                    let fv = field_values.get(i);
+                    fty = self.check_expr(&fv);
+                }
+                let fn_ = ty_name(fty);
+
+                if expected == "?" {
+                    self.error("'" + name + "' has no field '" + fname + "'");
+                } else if is_ranged_int_type_chk(expected_raw) && fn_ == "Int" {
+                    match field_values.get(i) {
+                        IntLit { value } => {
+                            let flo = ranged_int_lo_chk(expected_raw);
+                            let fhi = ranged_int_hi_chk(expected_raw);
+                            let fincl = ranged_int_inclusive_chk(expected_raw);
+                            var fout = value < flo;
+                            if fincl {
+                                if value > fhi { fout = true; }
+                            } else {
+                                if value >= fhi { fout = true; }
+                            }
+                            if fout {
+                                self.error("field '" + fname + "' of '" + name + "' = " + JString::valueOf(value) + " is out of the declared range " + expected_raw);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if fn_ != "?" && expected != fn_ {
+                    self.error("field '" + fname + "' of '" + name + "' expects " + expected + ", got " + fn_);
+                }
+                i = i + 1;
+            }
+            return TyStruct { name: type_name };
+        } else {
+            self.error("unknown struct or enum variant '" + name + "'");
+            return TyUnknown;
+        }
+    }
+
+    fn shape_only_ty(&mut self, e: &Expr) -> String {
+        match e {
+            IntLit { value } => { return "Int"; }
+            StringLit { value } => { return "String"; }
+            BoolLit { value } => { return "Bool"; }
+            Ident { name } => {
+                let v = self.lookup_var(name);
+                if let Some { value: ty } = v { return ty_name(ty); }
+                return "?";
+            }
+
+            StructLit { name, field_names, field_values, generic_base } => { return name; }
+
+            FieldAccess { obj, field } => {
+                let ot = self.shape_only_ty(obj);
+                if ot == "?" { return "?"; }
+                let info_found = self.structs.get(ot);
+                if let Some { value: info } = info_found {
+                    return find_field_type(info, field);
+                }
+                return "?";
+            }
+            _ => { return "?"; }
+        }
+    }
+
+    fn register_struct(&mut self, name: String, type_param: Option<String>, fields: Vec<Param>, is_arena: Bool, super_class: Option<String>, type_param2: Option<String>) {
+        var names = empty_str_vec2();
+        var types = empty_str_vec2();
+        var i = 0;
+        while i < fields.length() {
+            let f = fields.get(i);
+
+            if f.is_ref {
+                self.error("struct '" + name + "' field '" + f.name + "' cannot be a reference type ('&" + f.type_name + "') -- a struct can only hold owned values");
+            }
+            names.push(f.name);
+            types.push(f.type_name);
+            i = i + 1;
+        }
+        if let Some { value: tp } = type_param {
+            self.generic_templates.register(name, GenericTemplate { type_param: tp, field_names: names, field_types: types, type_param2: type_param2 });
+        } else {
+            self.structs.register(name, StructInfo { field_names: names, field_types: types });
+        }
+        if is_arena {
+            self.arena_structs.register(name, true);
+        }
+
+        if let Some { value: sup } = super_class {
+            if fields.length() > 0 {
+                self.error("struct '" + name + "' extends '" + sup + "' but declares its own field(s) -- an extends-struct must have zero fields this phase");
+            }
+            self.struct_extends.register(name, sup);
+        }
+    }
+
+    fn warn(&mut self, msg: String) {
+        self.warnings.push(msg);
+    }
+
+    fn register_component(&mut self, name: String, fields: Vec<Param>) {
+        var names = empty_str_vec2();
+        var types = empty_str_vec2();
+        var i = 0;
+        while i < fields.length() {
+            let f = fields.get(i);
+
+            if f.is_ref {
+                self.error("component '" + name + "' field '" + f.name + "' cannot be a reference type ('&" + f.type_name + "') -- a component can only hold owned values");
+            }
+            names.push(f.name);
+            types.push(f.type_name);
+            i = i + 1;
+        }
+        self.structs.register(name, StructInfo { field_names: names, field_types: types });
+        self.components.register(name, true);
+    }
+
+    fn register_resource(&mut self, name: String, fields: Vec<Param>) {
+        var names2 = empty_str_vec2();
+        var types2 = empty_str_vec2();
+        var i2 = 0;
+        while i2 < fields.length() {
+            let f2 = fields.get(i2);
+            if f2.is_ref {
+                self.error("resource '" + name + "' field '" + f2.name + "' cannot be a reference type ('&" + f2.type_name + "') -- a resource can only hold owned values");
+            }
+            names2.push(f2.name);
+            types2.push(f2.type_name);
+            i2 = i2 + 1;
+        }
+        self.structs.register(name, StructInfo { field_names: names2, field_types: types2 });
+        self.resources.register(name, true);
+    }
+
+    fn check_systems(&mut self, systems: &Vec<SystemDecl>, fns: &Vec<FnDecl>) {
+        var names = empty_str_vec2();
+        var reads = empty_str_vec_vec_ecs();
+        var writes = empty_str_vec_vec_ecs();
+
+        var raw_after = empty_str_vec_vec_ecs();
+        var raw_before = empty_str_vec_vec_ecs();
+
+        var run_ifs = empty_str_vec2();
+
+        var main_thread = empty_bool_vec_chk();
+        var i = 0;
+        while i < systems.length() {
+            let sysd = systems.get(i);
+            names.push(sysd.name);
+            main_thread.push(sysd.has_main_thread);
+            var sys_reads = empty_str_vec2();
+            var sys_writes = empty_str_vec2();
+            var pi = 0;
+            while pi < sysd.run_params.length() {
+                let p = sysd.run_params.get(pi);
+
+                if is_mono_name(p.type_name) && mono_base(p.type_name) == "Without" {
+                    let excluded = mono_arg(p.type_name);
+                    let exc_found = self.components.get(excluded);
+                    var exc_known = false;
+                    if let Some { value: _eck } = exc_found { exc_known = true; }
+                    if !exc_known {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' names 'Without<" + excluded + ">', but '" + excluded + "' isn't a known 'component'");
+                    }
+
+                } else if is_mono_name(p.type_name) && mono_base(p.type_name) == "Changed" {
+                    let changed_of = mono_arg(p.type_name);
+                    let chg_found = self.components.get(changed_of);
+                    var chg_known = false;
+                    if let Some { value: _cck } = chg_found { chg_known = true; }
+                    if !chg_known {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' names 'Changed<" + changed_of + ">', but '" + changed_of + "' isn't a known 'component'");
+                    }
+
+                    sys_reads.push(changed_of);
+
+                } else if p.type_name == "Entity" {
+
+                    if p.is_ref {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' takes 'Entity' by value ('" + p.name + ": Entity'), not by reference");
+                    }
+                } else if resource_known_ecs(&self.resources, p.type_name) {
+
+                    if !p.is_ref {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' must borrow its resource ('&" + p.type_name + "' or '&mut " + p.type_name + "') -- a system can't take ownership of one");
+                    } else if p.is_mut_ref {
+                        sys_writes.push(p.type_name);
+                    } else {
+                        sys_reads.push(p.type_name);
+                    }
+                } else {
+                    let comp_found = self.components.get(p.type_name);
+                    var comp_known = false;
+                    if let Some { value: _ck } = comp_found { comp_known = true; }
+                    if !comp_known {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' names '" + p.type_name + "', which isn't a known 'component' or 'resource'");
+                    }
+                    if !p.is_ref {
+                        self.error("system '" + sysd.name + "' run param '" + p.name + "' must borrow its component ('&" + p.type_name + "' or '&mut " + p.type_name + "') -- a system can't take ownership of one");
+                    } else if p.is_mut_ref {
+                        sys_writes.push(p.type_name);
+                    } else {
+                        sys_reads.push(p.type_name);
+                    }
+                }
+                pi = pi + 1;
+            }
+            reads.push(sys_reads);
+            writes.push(sys_writes);
+            raw_after.push(sysd.after);
+            raw_before.push(sysd.before);
+            run_ifs.push(sysd.run_if);
+            i = i + 1;
+        }
+        var after = empty_str_vec_vec_ecs();
+        var before = empty_str_vec_vec_ecs();
+        var j = 0;
+        while j < names.length() {
+
+            var valid_after = empty_str_vec2();
+            var ai2 = 0;
+            let this_after = raw_after.get(j);
+            while ai2 < this_after.length() {
+                let an2 = this_after.get(ai2);
+                if str_vec_contains_ecs(names, an2) {
+                    valid_after.push(an2);
+                } else {
+                    self.error("system '" + names.get(j) + "' has '@after(" + an2 + ")', but no system named '" + an2 + "' exists");
+                }
+                ai2 = ai2 + 1;
+            }
+            after.push(valid_after);
+            var valid_before = empty_str_vec2();
+            var bi3 = 0;
+            let this_before = raw_before.get(j);
+            while bi3 < this_before.length() {
+                let bn2 = this_before.get(bi3);
+                if str_vec_contains_ecs(names, bn2) {
+                    valid_before.push(bn2);
+                } else {
+                    self.error("system '" + names.get(j) + "' has '@before(" + bn2 + ")', but no system named '" + bn2 + "' exists");
+                }
+                bi3 = bi3 + 1;
+            }
+            before.push(valid_before);
+            let rif = run_ifs.get(j);
+            if rif != "" {
+                var rif_found = false;
+                var fi3 = 0;
+                while fi3 < fns.length() {
+                    let fd3 = fns.get(fi3);
+                    if fd3.name == rif {
+                        rif_found = true;
+                        if fd3.params.length() != 0 {
+                            self.error("system '" + names.get(j) + "' has '@run_if(" + rif + ")', but '" + rif + "' takes " + JString::valueOf(fd3.params.length()) + " parameter(s) -- it must take none");
+                        }
+                        let rif_ret = opt_string_or2(fd3.ret_type, "Unit");
+                        if rif_ret != "Bool" {
+                            self.error("system '" + names.get(j) + "' has '@run_if(" + rif + ")', but '" + rif + "' returns " + rif_ret + ", not Bool");
+                        }
+                    }
+                    fi3 = fi3 + 1;
+                }
+                if !rif_found {
+                    self.error("system '" + names.get(j) + "' has '@run_if(" + rif + ")', but no fn named '" + rif + "' exists");
+                }
+            }
+            j = j + 1;
+        }
+        var k = 0;
+        while k < names.length() {
+            var m = k + 1;
+            while m < names.length() {
+                if systems_conflict_or_main_thread_ecs(reads.get(k), writes.get(k), main_thread.get(k), reads.get(m), writes.get(m), main_thread.get(m)) {
+                    var shared = first_shared_component_ecs(writes.get(k), reads.get(m));
+                    if shared == "" { shared = first_shared_component_ecs(writes.get(k), writes.get(m)); }
+                    if shared == "" { shared = first_shared_component_ecs(writes.get(m), reads.get(k)); }
+                    if shared == "" && main_thread.get(k) && main_thread.get(m) {
+                        self.warn("systems '" + names.get(k) + "' and '" + names.get(m) + "' are both '@main_thread' -- forced to run sequentially, can't be scheduled in parallel");
+                    } else if shared != "" {
+                        self.warn("systems '" + names.get(k) + "' and '" + names.get(m) + "' both touch component '" + shared + "' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel");
+                    }
+                    
+                }
+                m = m + 1;
+            }
+            k = k + 1;
+        }
+
+        let n = names.length();
+        var placed = bool_vec_of_len_ecs(n);
+        var order = empty_str_vec2();
+        var groups = empty_str_vec_vec_ecs();
+        var remaining = n;
+        var had_cycle = false;
+        while remaining > 0 && !had_cycle {
+            var group = empty_str_vec2();
+            var group_idx = empty_int_vec_ecs();
+            var group_reads = empty_str_vec_vec_ecs();
+            var group_writes = empty_str_vec_vec_ecs();
+            var group_main_thread = empty_bool_vec_chk();
+            var gi = 0;
+            while gi < n {
+                if !placed.get(gi) && system_ready_ecs(gi, names, after, before, placed) {
+                    var conflicts = false;
+                    var mi = 0;
+                    while mi < group.length() {
+                        if systems_conflict_or_main_thread_ecs(reads.get(gi), writes.get(gi), main_thread.get(gi), group_reads.get(mi), group_writes.get(mi), group_main_thread.get(mi)) {
+                            conflicts = true;
+                        }
+                        mi = mi + 1;
+                    }
+                    if !conflicts {
+                        group.push(names.get(gi));
+                        group_idx.push(gi);
+                        group_reads.push(reads.get(gi));
+                        group_writes.push(writes.get(gi));
+                        group_main_thread.push(main_thread.get(gi));
+                    }
+                }
+                gi = gi + 1;
+            }
+            if group.length() == 0 {
+                self.error("system scheduling has a cycle in '@after'/'@before' constraints -- can't determine a real execution order");
+                var bi2 = 0;
+                while bi2 < n {
+                    if !placed.get(bi2) {
+                        order.push(names.get(bi2));
+                        placed.set(bi2, true);
+                    }
+                    bi2 = bi2 + 1;
+                }
+                had_cycle = true;
+            } else {
+                var gj = 0;
+                while gj < group.length() {
+                    order.push(group.get(gj));
+                    placed.set(group_idx.get(gj), true);
+                    gj = gj + 1;
+                }
+                remaining = remaining - group.length();
+                groups.push(group);
+            }
+        }
+        self.system_order = order;
+        self.system_groups = groups;
+    }
+}

@@ -1,0 +1,752 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+
+    fn static_hoisted_callee(&self, type_name: String, method: String) -> String {
+        var tbase = type_name;
+        var targs = "";
+        if is_mono_name(type_name) {
+            tbase = mono_base(type_name);
+            targs = "$" + mono_arg(type_name);
+        }
+        var mbase = method;
+        var margs = "";
+        let mdollar = method.indexOf("$");
+        if mdollar > 0 {
+            mbase = method.substring(0, mdollar);
+            margs = method.substring(mdollar, method.length());
+        }
+        if let Some { value: _x } = self.externs.get(tbase) { return ""; }
+        if targs == "" && margs == "" {
+            if let Some { value: _s } = self.static_methods.get(type_name + "#" + method) { return ""; }
+        }
+        
+        if targs != "" {
+            let spec = tbase + "__" + mbase + targs;
+            if let Some { value: _ss } = self.fn_sigs.get(spec) { return spec + margs; }
+        }
+        let hoisted = tbase + "__" + mbase;
+        if let Some { value: _hs } = self.fn_sigs.get(hoisted) { return hoisted + targs + margs; }
+        if let Some { value: _hg } = self.generic_fn_templates.get(hoisted) { return hoisted + targs + margs; }
+        return "";
+    }
+
+    fn check_static_call(&mut self, type_name: String, method: String, args: Vec<Expr>) -> Ty {
+        var arg_tys = self.check_args_lambda_aware(args);
+        let key = type_name + "#" + method;
+        let cls_found = self.externs.get(type_name);
+        var cls_known = false;
+        if let Some { value: b } = cls_found { cls_known = true; }
+        if cls_known {
+
+            var arg_type_names = empty_str_vec2();
+            var ati = 0;
+            while ati < arg_tys.length() {
+                arg_type_names.push(ty_name(arg_tys.get(ati)));
+                ati = ati + 1;
+            }
+            let sig_key = type_name + "#" + method + "#" + JString::valueOf(args.length()) + "#" + join_type_names_chk(arg_type_names);
+            let extern_key = type_name + "#" + method + "#" + JString::valueOf(args.length());
+            var m_found = self.extern_methods.get(sig_key);
+            var m_known = false;
+            if let Some { value: mv1 } = m_found { m_known = true; }
+            if !m_known {
+                m_found = self.extern_methods.get(extern_key);
+            }
+            if let Some { value: m } = m_found {
+                let expected_count = m.param_types.length();
+                let got_count = arg_tys.length();
+                if expected_count != got_count {
+                    self.error("'" + method + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+                } else {
+                    self.backfill_lambda_args(&args, &m.param_types, &mut arg_tys);
+                    var i = 0;
+                    while i < got_count {
+                        let expected = m.param_types.get(i);
+                        let got = arg_tys.get(i);
+                        let gn = ty_name(got);
+                        if expected != "?" && gn != "?" && self.is_arg_type_mismatch(expected, gn) {
+                            self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + expected + ", got " + gn);
+                        }
+                        i = i + 1;
+                    }
+                }
+                if m.is_ctor { return ty_from_name(type_name); }
+                if m.ret_type == "Self" { return ty_from_name(type_name); }
+                return ty_from_name(m.ret_type);
+            } else {
+                self.error("unknown method '" + method + "' on extern class '" + type_name + "'");
+                return TyUnknown;
+            }
+        }
+
+        let sup_found = self.struct_extends.get(type_name);
+        var sup_known = false;
+        var sup_name = "";
+        if let Some { value: sup } = sup_found { sup_known = true; sup_name = sup; }
+        if sup_known {
+            if method != "new" {
+                self.error("'" + type_name + "' extends '" + sup_name + "' -- only '::new' is callable this way, not '" + method + "'");
+                return TyUnknown;
+            }
+            var sup_arg_type_names = empty_str_vec2();
+            var sati = 0;
+            while sati < arg_tys.length() {
+                sup_arg_type_names.push(ty_name(arg_tys.get(sati)));
+                sati = sati + 1;
+            }
+            let sup_sig_key = sup_name + "#new#" + JString::valueOf(args.length()) + "#" + join_type_names_chk(sup_arg_type_names);
+            let sup_key = sup_name + "#new#" + JString::valueOf(args.length());
+            var sup_m_found = self.extern_methods.get(sup_sig_key);
+            var sup_m_known = false;
+            if let Some { value: smv1 } = sup_m_found { sup_m_known = true; }
+            if !sup_m_known {
+                sup_m_found = self.extern_methods.get(sup_key);
+            }
+            if let Some { value: sm2 } = sup_m_found {
+                let sexpected_count = sm2.param_types.length();
+                let sgot_count = arg_tys.length();
+                if sexpected_count != sgot_count {
+                    self.error("'" + type_name + "::new' expects " + JString::valueOf(sexpected_count) + " args, got " + JString::valueOf(sgot_count));
+                } else {
+                    self.backfill_lambda_args(&args, &sm2.param_types, &mut arg_tys);
+                    var si2 = 0;
+                    while si2 < sgot_count {
+                        let sexpected = sm2.param_types.get(si2);
+                        let sgot = arg_tys.get(si2);
+                        let sgn = ty_name(sgot);
+                        if sexpected != "?" && sgn != "?" && self.is_arg_type_mismatch(sexpected, sgn) {
+                            self.error_at_arg(&args, si2, "argument " + JString::valueOf(si2 + 1) + " to '" + type_name + "::new' expects " + sexpected + ", got " + sgn);
+                        }
+                        si2 = si2 + 1;
+                    }
+                }
+                return ty_from_name(type_name);
+            }
+            self.error("no matching '" + sup_name + "' constructor for '" + type_name + "::new' with " + JString::valueOf(args.length()) + " arg(s)");
+            return ty_from_name(type_name);
+        }
+        
+        let sm_found = self.static_methods.get(key);
+        if let Some { value: sig } = sm_found {
+            let expected_count = sig.param_types.length();
+            let got_count = arg_tys.length();
+            if expected_count != got_count {
+                self.error("'" + method + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+            } else {
+
+                let is_ref_found3 = self.static_method_param_is_ref.get(key);
+                var is_ref_list3 = empty_bool_vec_chk();
+                if let Some { value: irl3 } = is_ref_found3 { is_ref_list3 = irl3; }
+                let is_mutref_found3 = self.static_method_param_is_mut_ref.get(key);
+                var is_mutref_list3 = empty_bool_vec_chk();
+                if let Some { value: imrl3 } = is_mutref_found3 { is_mutref_list3 = imrl3; }
+                var borrow_names3 = empty_str_vec2();
+                var borrow_is_mut3 = empty_bool_vec_chk();
+                var borrow_present3 = empty_bool_vec_chk();
+                var i = 0;
+                while i < got_count {
+                    let expected = sig.param_types.get(i);
+                    let got = arg_tys.get(i);
+                    let en = ty_name(expected);
+                    let gn = ty_name(got);
+                    if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + en + ", got " + gn);
+                    }
+                    var arg_is_ref3 = true;
+                    if i < is_ref_list3.length() { arg_is_ref3 = is_ref_list3.get(i); }
+                    if !arg_is_ref3 {
+                        let ai4 = args.get(i);
+                        self.move_check_consumed(&ai4, gn);
+                    }
+                    var arg_is_mut_ref3 = false;
+                    if i < is_mutref_list3.length() { arg_is_mut_ref3 = is_mutref_list3.get(i); }
+                    let ai5 = args.get(i);
+                    match ai5 {
+                        Ident { name } => {
+                            borrow_names3.push(name);
+                            borrow_is_mut3.push(arg_is_mut_ref3);
+                            borrow_present3.push(true);
+                        }
+                        _ => {
+                            borrow_names3.push("");
+                            borrow_is_mut3.push(false);
+                            borrow_present3.push(false);
+                        }
+                    }
+                    i = i + 1;
+                }
+                self.check_borrow_rules(borrow_names3, borrow_is_mut3, borrow_present3, "call to '" + method + "'");
+            }
+            return sig.ret_type;
+        }
+        self.error("unknown extern class or struct '" + type_name + "' (no static method '" + method + "')");
+        return TyUnknown;
+    }
+
+    fn check_extern_static_field_get(&mut self, type_name: String, field: String) -> Ty {
+        let cls_found = self.externs.get(type_name);
+        var cls_known = false;
+        if let Some { value: b } = cls_found { cls_known = true; }
+        if !cls_known {
+            self.error("unknown extern class '" + type_name + "'");
+            return TyUnknown;
+        }
+        let f_found = self.extern_fields.get(type_name + "#" + field);
+        if let Some { value: f } = f_found {
+            if !f.is_static {
+                self.error("field '" + field + "' on extern class '" + type_name + "' is not static");
+            }
+            return ty_from_name(f.type_name);
+        }
+        self.error("unknown static field '" + field + "' on extern class '" + type_name + "'");
+        return TyUnknown;
+    }
+
+    fn check_extern_static_field_set(&mut self, type_name: String, field: String, value: &Expr) -> Ty {
+        let vt = self.check_expr(value);
+        let vn = ty_name(vt);
+        let cls_found = self.externs.get(type_name);
+        var cls_known = false;
+        if let Some { value: b } = cls_found { cls_known = true; }
+        if !cls_known {
+            self.error("unknown extern class '" + type_name + "'");
+            return ty_from_name(vn);
+        }
+        let f_found = self.extern_fields.get(type_name + "#" + field);
+        if let Some { value: f } = f_found {
+            if !f.is_static {
+                self.error("field '" + field + "' on extern class '" + type_name + "' is not static");
+            } else if vn != "?" && f.type_name != "?" && self.is_arg_type_mismatch(f.type_name, vn) {
+                self.error("cannot assign " + vn + " to field '" + field + "' of type " + f.type_name);
+            }
+        } else {
+            self.error("unknown static field '" + field + "' on extern class '" + type_name + "'");
+        }
+        return ty_from_name(vn);
+    }
+
+    fn check_array_lit(&mut self, elements: Vec<Expr>) -> Ty {
+        if elements.length() == 0 {
+            self.error("empty array literal not supported (element type can't be inferred)");
+            return TyUnknown;
+        }
+        let first_ty = self.check_expr(elements.get(0));
+        let first_name = ty_name(first_ty);
+        var i = 1;
+        while i < elements.length() {
+            let t = self.check_expr(elements.get(i));
+            let n = ty_name(t);
+            if n != "?" && first_name != "?" && n != first_name {
+                self.error("array elements must all have the same type, expected " + first_name + ", got " + n);
+            }
+            i = i + 1;
+        }
+        return TyStruct { name: "[" + first_name + "]" };
+    }
+
+    fn check_array_repeat(&mut self, value: &Expr, count: &Expr) -> Ty {
+        let vt = self.check_expr(value);
+        let vn = ty_name(vt);
+        let ct = self.check_expr(count);
+        let cn = ty_name(ct);
+        if cn != "Int" && cn != "?" {
+            self.error("array repeat count must be Int, got " + cn);
+        }
+        return TyStruct { name: "[" + vn + "]" };
+    }
+
+    fn check_collection_comprehension(&mut self, callee: String, args: Vec<Expr>) -> Ty {
+        let inner = args.get(0);
+        var it = TyUnknown;
+        match inner {
+            Comprehension { result_expr, var_name, iter_expr, cond } => {
+                it = self.check_comprehension(result_expr, var_name, iter_expr, cond, "");
+            }
+            _ => {}
+        }
+        let vn = ty_name(it);
+        if vn == "?" { return TyUnknown; }
+        let elem = mono_arg(vn);
+        var helper = "";
+        if callee == "__set_of" {
+            if elem == "String" { helper = "hash_set_from_vec"; }
+            else if elem == "Int" { helper = "int_hash_set_from_vec"; }
+            else {
+                self.error("a set comprehension needs String or Int elements, got " + elem);
+                return TyUnknown;
+            }
+        } else {
+            if !is_mono_name(elem) || mono_base(elem) != "Tuple2" {
+                self.error("map comprehension needs a key: value result, got " + elem);
+                return TyUnknown;
+            }
+            let key_ty = mono_arg1_of2(elem);
+            if key_ty == "String" { helper = "hash_map_from_pairs"; }
+            else if key_ty == "Int" { helper = "int_hash_map_from_pairs"; }
+            else { helper = "hash_map2_from_pairs"; }
+            
+            if helper == "hash_map2_from_pairs" { helper = helper + "$" + key_ty + "$" + mono_arg2_of2(elem); }
+            else { helper = helper + "$" + mono_arg2_of2(elem); }
+        }
+        self.push_scope();
+        self.vars.register("__comp_tmp", ty_from_name(vn));
+        self.unmark_moved("__comp_tmp");
+        let call = Call { callee: helper, args: vec_of(Ident { name: "__comp_tmp" }) };
+        let rt = self.check_expr(&call);
+        self.pop_scope();
+        return rt;
+    }
+
+    fn check_comprehension(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, expected_type: String) -> Ty {
+        
+        let infer = expected_type == "";
+        var valid_expected = infer;
+        if is_mono_name(expected_type) {
+            if mono_base(expected_type) == "Vec" { valid_expected = true; }
+        }
+        if !valid_expected {
+            self.error("comprehension result type must be declared as Vec<T>, got " + expected_type);
+            return TyUnknown;
+        }
+        var expected_elem = "";
+        if !infer { expected_elem = mono_arg(expected_type); }
+        self.push_scope();
+        let it = self.check_expr(&iter_expr);
+        let in_ = ty_name(it);
+        var elem_ty_name = "?";
+        if in_ != "?" {
+            if is_array_type_name(in_) {
+                elem_ty_name = array_elem_type_name(in_);
+            } else if is_mono_name(in_) && mono_base(in_) == "Vec" {
+                elem_ty_name = mono_arg(in_);
+            } else {
+                self.error("comprehension source 'for " + var_name + " in ...' needs an array or Vec<T>, got " + in_);
+            }
+        }
+        self.vars.register(var_name, ty_from_name(elem_ty_name));
+        match cond {
+            Some { value: c } => {
+                let ct = self.check_expr(&c);
+                let cn = ty_name(ct);
+                if cn != "Bool" && cn != "?" {
+                    self.error("comprehension filter ('if ...') must be Bool, got " + cn);
+                }
+            }
+            None => {}
+        }
+
+        var rn = "?";
+        match result_expr {
+            Comprehension { result_expr: ir, var_name: iv, iter_expr: ii, cond: ic } => {
+                let nt = self.check_comprehension(ir, iv, ii, ic, expected_elem);
+                rn = ty_name(nt);
+            }
+            Call { callee, args } => {
+                if callee == "__flatten" {
+                    let inner = args.get(0);
+                    match inner {
+                        Comprehension { result_expr: fr, var_name: fv, iter_expr: fi, cond: fc } => {
+                            let ft = self.check_comprehension(fr, fv, fi, fc, expected_type);
+                            let fname = ty_name(ft);
+                            if infer && fname != "?" { rn = mono_arg(fname); }
+                        }
+                        _ => {}
+                    }
+                    if !infer { rn = expected_elem; }
+                } else {
+                    let ce = Call { callee: callee, args: args };
+                    let rt2 = self.check_expr(&ce);
+                    rn = ty_name(rt2);
+                }
+            }
+            _ => {
+                let rt = self.check_expr(&result_expr);
+                rn = ty_name(rt);
+            }
+        }
+        self.pop_scope();
+        if rn != "?" && expected_elem != "?" && !infer && rn != expected_elem {
+            self.error("comprehension result expects " + expected_elem + ", got " + rn);
+        }
+        var vec_name = expected_type;
+        if infer {
+            if rn == "?" { return TyUnknown; }
+            vec_name = "Vec$" + rn;
+        }
+        self.ensure_instantiated(vec_name);
+
+        self.ensure_method_instantiated(vec_name, "push");
+        return TyStruct { name: vec_name };
+    }
+
+    fn check_index(&mut self, arr: &Expr, index: &Expr) -> Ty {
+        let at = self.check_expr(arr);
+        let an = ty_name(at);
+        let it = self.check_expr(index);
+        let in_ = ty_name(it);
+        if in_ != "Int" && in_ != "?" {
+            self.error("array index must be Int, got " + in_);
+        }
+        if an == "?" { return TyUnknown; }
+
+        if is_arena_type_name_chk(an) {
+            self.error("cannot use a raw off-heap value; access a field instead, e.g. buf[i].field");
+            return TyUnknown;
+        }
+        if !is_array_type_name(an) {
+            self.error("type '" + an + "' is not an array, can't index it");
+            return TyUnknown;
+        }
+        return ty_from_name(array_elem_type_name(an));
+    }
+
+    fn check_slice(&mut self, arr: &Expr, start: &Expr, end: &Expr) -> Ty {
+        let at = self.check_expr(arr);
+        let an = ty_name(at);
+        let st = self.check_expr(start);
+        let sn = ty_name(st);
+        if sn != "Int" && sn != "?" {
+            self.error("slice start must be Int, got " + sn);
+        }
+        let et = self.check_expr(end);
+        let en = ty_name(et);
+        if en != "Int" && en != "?" {
+            self.error("slice end must be Int, got " + en);
+        }
+        if an == "?" { return TyUnknown; }
+        if is_arena_type_name_chk(an) {
+            self.error("cannot slice a raw off-heap value");
+            return TyUnknown;
+        }
+        if !is_array_type_name(an) {
+            self.error("type '" + an + "' is not an array, can't slice it");
+            return TyUnknown;
+        }
+        return ty_from_name(an);
+    }
+
+    fn check_for(&mut self, var_name: String, is_range: Bool, range_start: Expr, range_end: Expr, arr_expr: Expr, body: Vec<Stmt>) {
+        self.push_scope();
+        if is_range {
+            let st = self.check_expr(range_start);
+            let sn = ty_name(st);
+            if sn != "Int" && sn != "?" {
+                self.error("for-range start must be Int, got " + sn);
+            }
+            let et = self.check_expr(range_end);
+            let en = ty_name(et);
+            if en != "Int" && en != "?" {
+                self.error("for-range end must be Int, got " + en);
+            }
+            self.vars.register(var_name, TyInt);
+        } else {
+            let at = self.check_expr(arr_expr);
+            let an = ty_name(at);
+            if an == "?" {
+                self.vars.register(var_name, TyUnknown);
+            } else if !is_array_type_name(an) {
+                self.error("'for x in ...' needs a range (a..b) or an array, got " + an);
+                self.vars.register(var_name, TyUnknown);
+            } else {
+                self.vars.register(var_name, ty_from_name(array_elem_type_name(an)));
+            }
+        }
+        self.loop_depth = self.loop_depth + 1;
+        self.check_block(body);
+        self.loop_depth = self.loop_depth - 1;
+        self.pop_scope();
+    }
+
+    fn check_arena_new(&mut self, struct_name: String, count: &Expr) -> Ty {
+        let ct = self.check_expr(count);
+        let cn = ty_name(ct);
+        if cn != "Int" && cn != "?" {
+            self.error("arena buffer count must be Int, got " + cn);
+        }
+        let known = self.arena_structs.get(struct_name);
+        var is_known = false;
+        if let Some { value: v } = known { is_known = true; }
+        if !is_known {
+            self.error("unknown arena struct '" + struct_name + "'");
+            return TyUnknown;
+        }
+        return ty_from_name("arena " + struct_name);
+    }
+
+    fn check_string_interp(&mut self, exprs: Vec<Expr>) -> Ty {
+        var i = 0;
+        while i < exprs.length() {
+            let t = self.check_expr(exprs.get(i));
+            let n = ty_name(t);
+
+            if is_nullable_type_name(n) && strip_nullable(n) == "String" {
+                self.error("interpolated value is a possibly-null String (" + n + ") used without a null check");
+            } else if n != "Int" && n != "Long" && n != "Float" && n != "Double" && n != "Char" && n != "Byte" && n != "Bool" && n != "String" && n != "?" {
+                self.error("cannot interpolate " + n + " into a string -- only Int/Long/Float/Double/Char/Byte/Bool/String are supported");
+            }
+            i = i + 1;
+        }
+        return TyStr;
+    }
+
+    fn check_index_assign(&mut self, arr: &Expr, index: &Expr, value: &Expr) -> Ty {
+        let at = self.check_expr(arr);
+        let an = ty_name(at);
+        let it = self.check_expr(index);
+        let in_ = ty_name(it);
+        if in_ != "Int" && in_ != "?" {
+            self.error("array index must be Int, got " + in_);
+        }
+        let vt = self.check_expr(value);
+        let vn = ty_name(vt);
+        if an == "?" { return ty_from_name(vn); }
+        if !is_array_type_name(an) {
+            self.error("type '" + an + "' is not an array, can't index it");
+            return ty_from_name(vn);
+        }
+        let elem = array_elem_type_name(an);
+        if vn != "?" && elem != vn {
+            self.error("cannot assign " + vn + " to array element of type " + elem);
+        }
+        return ty_from_name(vn);
+    }
+
+    fn check_field_access(&mut self, obj: &Expr, field: String) -> Ty {
+        let ot = self.check_expr(obj);
+        let on = ty_name(ot);
+        return self.check_field_access_on_type(on, field);
+    }
+
+    fn check_field_access_on_type(&mut self, on0: String, field: String) -> Ty {
+        var on = on0;
+        if on == "?" { return TyUnknown; }
+
+        if is_nullable_type_name(on) {
+            self.error("possibly-null value of type '" + on + "' used without a null check");
+            on = strip_nullable(on);
+        }
+        return self.check_field_access_by_type(on, field);
+    }
+
+    fn check_field_access_by_type(&mut self, on: String, field: String) -> Ty {
+        if is_array_type_name(on) {
+            if field == "length" { return TyInt; }
+            self.error("array has no field '" + field + "' (only 'length')");
+            return TyUnknown;
+        }
+        self.ensure_instantiated(on);
+        let found = self.structs.get(on);
+        if let Some { value: info } = found {
+            let ft = find_field_type(info, field);
+            if ft == "?" {
+                self.error("struct '" + on + "' has no field '" + field + "'");
+                return TyUnknown;
+            }
+            return ty_from_name(ft);
+        } else {
+            let ext_found = self.externs.get(on);
+            var ext_known = false;
+            if let Some { value: b } = ext_found { ext_known = true; }
+            if ext_known {
+                let f_found = self.extern_fields.get(on + "#" + field);
+                if let Some { value: f } = f_found {
+                    return ty_from_name(f.type_name);
+                }
+
+                let cap = capitalize_first_chk(field);
+                let get_found = self.extern_methods.get(on + "#get" + cap + "#0");
+                if let Some { value: gm } = get_found {
+                    return ty_from_name(gm.ret_type);
+                }
+                let is_found = self.extern_methods.get(on + "#is" + cap + "#0");
+                if let Some { value: im } = is_found {
+                    return ty_from_name(im.ret_type);
+                }
+                self.error("unknown field '" + field + "' on extern class '" + on + "' (also tried 'get" + cap + "()'/'is" + cap + "()')");
+                return TyUnknown;
+            }
+            self.error("type '" + on + "' has no field '" + field + "'");
+            return TyUnknown;
+        }
+    }
+
+    fn check_field_assign(&mut self, obj: &Expr, field: String, value: &Expr) -> Ty {
+        let ot = self.check_expr(obj);
+        let on = ty_name(ot);
+
+        match obj {
+            Ident { name } => {
+                if !self.is_mut_capable(name) {
+                    self.error("cannot assign to field '" + field + "' through '" + name + "' -- it's not a 'var' local, an '&mut'-borrowed param, or '&mut self'");
+                }
+            }
+            _ => {}
+        }
+        return self.check_field_assign_on_type(on, field, value);
+    }
+
+    fn check_index_field_get(&mut self, arr_name: String, index: &Expr, field: String) -> Ty {
+        let at = self.check_ident(arr_name);
+        let an = ty_name(at);
+        let it = self.check_expr(index);
+        let in_ = ty_name(it);
+        if in_ != "Int" && in_ != "?" {
+            self.error("array index must be Int, got " + in_);
+        }
+        if is_arena_type_name_chk(an) {
+            let struct_name = arena_struct_name_chk(an);
+            let found = self.structs.get(struct_name);
+            if let Some { value: info } = found {
+                let ft = find_field_type(info, field);
+                if ft == "?" {
+                    self.error("arena struct '" + struct_name + "' has no field '" + field + "'");
+                    return TyUnknown;
+                }
+                return ty_from_name(ft);
+            } else {
+                self.error("unknown arena struct '" + struct_name + "'");
+                return TyUnknown;
+            }
+        } else if an == "?" {
+            return TyUnknown;
+        } else if !is_array_type_name(an) {
+            self.error("type '" + an + "' is not an array, can't index it");
+            return TyUnknown;
+        } else {
+            return self.check_field_access_on_type(array_elem_type_name(an), field);
+        }
+    }
+
+    fn check_index_field_set(&mut self, arr_name: String, index: &Expr, field: String, value: &Expr) -> Ty {
+        let at = self.check_ident(arr_name);
+        let an = ty_name(at);
+        let it = self.check_expr(index);
+        let in_ = ty_name(it);
+        if in_ != "Int" && in_ != "?" {
+            self.error("array index must be Int, got " + in_);
+        }
+        if is_arena_type_name_chk(an) {
+            let vt = self.check_expr(value);
+            let vn = ty_name(vt);
+            let struct_name = arena_struct_name_chk(an);
+            let found = self.structs.get(struct_name);
+            if let Some { value: info } = found {
+                let ft = find_field_type(info, field);
+                if ft == "?" {
+                    self.error("arena struct '" + struct_name + "' has no field '" + field + "'");
+                } else if vn != "?" && ft != vn {
+                    self.error("cannot assign " + vn + " to field '" + field + "' of type " + ft);
+                }
+            } else {
+                self.error("unknown arena struct '" + struct_name + "'");
+            }
+            return ty_from_name(vn);
+        } else {
+            var elem_ty = "?";
+            if an != "?" && is_array_type_name(an) { elem_ty = array_elem_type_name(an); }
+            if an != "?" && !is_array_type_name(an) {
+                self.error("type '" + an + "' is not an array, can't index it");
+            }
+            return self.check_field_assign_on_type(elem_ty, field, value);
+        }
+    }
+
+    fn check_field_assign_on_type(&mut self, on: String, field: String, value: &Expr) -> Ty {
+        if on == "?" {
+            let vt0 = self.check_expr(value);
+            return ty_from_name(ty_name(vt0));
+        }
+        self.ensure_instantiated(on);
+        let found = self.structs.get(on);
+        if let Some { value: info } = found {
+
+            let ft_raw = find_field_type_raw(info, field);
+            var ft = ft_raw;
+            if is_ranged_int_type_chk(ft_raw) { ft = "Int"; }
+
+            var vt = TyUnknown;
+            var handled_variant_assign = false;
+            if ft != "?" {
+                match value {
+                    StructLit { name: nname, field_names: nfnames, field_values: nfvals, generic_base: ngbase } => {
+                        vt = self.check_struct_lit(nname, nfnames, nfvals, ngbase, some_string3(ft));
+                        handled_variant_assign = true;
+                    }
+                    Ident { name: iname } => {
+                        let variant_found3 = self.variant_owner.get(iname);
+                        let generic_variant_found3 = self.generic_variant_owner.get(iname);
+                        var is_known_variant3 = false;
+                        if let Some { value: ow3 } = variant_found3 { is_known_variant3 = true; }
+                        if let Some { value: gow3 } = generic_variant_found3 { is_known_variant3 = true; }
+                        if is_known_variant3 {
+                            vt = self.check_struct_lit(iname, empty_str_vec2(), empty_expr_vec3(), none_string3(), some_string3(ft));
+                            handled_variant_assign = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !handled_variant_assign {
+                vt = self.check_expr(value);
+            }
+            let vn = ty_name(vt);
+            if ft == "?" {
+                self.error("struct '" + on + "' has no field '" + field + "'");
+            } else if is_ranged_int_type_chk(ft_raw) && vn == "Int" {
+
+                match value {
+                    IntLit { value: fav } => {
+                        let falo = ranged_int_lo_chk(ft_raw);
+                        let fahi = ranged_int_hi_chk(ft_raw);
+                        let faincl = ranged_int_inclusive_chk(ft_raw);
+                        var faout = fav < falo;
+                        if faincl {
+                            if fav > fahi { faout = true; }
+                        } else {
+                            if fav >= fahi { faout = true; }
+                        }
+                        if faout {
+                            self.error("field '" + field + "' of '" + on + "' = " + JString::valueOf(fav) + " is out of the declared range " + ft_raw);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if vn != "?" && ft != vn && self.is_arg_type_mismatch(ft, vn) {
+                self.error("cannot assign " + vn + " to field '" + field + "' of type " + ft);
+            }
+            return ty_from_name(vn);
+        } else {
+            let vt = self.check_expr(value);
+            let vn = ty_name(vt);
+            let ext_found = self.externs.get(on);
+            var ext_known = false;
+            if let Some { value: b } = ext_found { ext_known = true; }
+            if ext_known {
+                let f_found = self.extern_fields.get(on + "#" + field);
+                if let Some { value: f } = f_found {
+                    if vn != "?" && f.type_name != "?" && self.is_arg_type_mismatch(f.type_name, vn) {
+                        self.error("cannot assign " + vn + " to field '" + field + "' of type " + f.type_name);
+                    }
+                } else {
+
+                    let cap = capitalize_first_chk(field);
+                    let set_found = self.extern_methods.get(on + "#set" + cap + "#1");
+                    if let Some { value: sm } = set_found {
+                        if sm.param_types.length() == 1 {
+                            let pt = sm.param_types.get(0);
+                            if vn != "?" && pt != "?" && self.is_arg_type_mismatch(pt, vn) {
+                                self.error("cannot assign " + vn + " to field '" + field + "' via 'set" + cap + "(" + pt + ")'");
+                            }
+                        }
+                    } else {
+                        self.error("unknown field '" + field + "' on extern class '" + on + "' (also tried 'set" + cap + "(...)')");
+                    }
+                }
+            } else {
+                self.error("type '" + on + "' has no field '" + field + "'");
+            }
+            return ty_from_name(vn);
+        }
+    }
+}

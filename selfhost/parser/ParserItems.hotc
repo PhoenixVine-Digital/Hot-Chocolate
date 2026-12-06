@@ -1,0 +1,115 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn component_decl(&mut self) -> ComponentDecl {
+        self.expect(COMPONENT);
+        let name = self.expect(IDENT).text;
+        let fields = self.struct_fields();
+        return ComponentDecl { name: name, fields: fields };
+    }
+
+    fn resource_decl(&mut self) -> ComponentDecl {
+        self.expect(RESOURCE);
+        let name = self.expect(IDENT).text;
+        let fields = self.struct_fields();
+        return ComponentDecl { name: name, fields: fields };
+    }
+
+    fn system_decl(&mut self, after: Vec<String>, before: Vec<String>, has_profile: Bool, has_main_thread: Bool, run_if: String) -> SystemDecl {
+        self.expect(SYSTEM);
+        let name = self.expect(IDENT).text;
+        self.expect(LBRACE);
+        self.expect(FN);
+        let run_name = self.expect(IDENT).text;
+        if run_name != "run" {
+            throw ParseError::new("a 'system' block's only method must be named 'run', got '" + run_name + "'");
+        }
+        let run_params = self.param_list();
+
+        let run_body = self.block();
+        self.expect(RBRACE);
+        return SystemDecl { name: name, run_params: run_params, run_body: run_body, after: after, before: before, has_profile: has_profile, has_main_thread: has_main_thread, run_if: run_if };
+    }
+
+    fn directive(&mut self) -> String {
+        self.expect(AT);
+        return self.expect(IDENT).text;
+    }
+
+    fn annotation(&mut self) -> Annotation {
+        self.expect(AT);
+        let binary_name = self.expect(STRING).text;
+        var args = empty_annotation_arg_vec();
+        if self.check(LPAREN) {
+            self.advance();
+            if !self.check(RPAREN) {
+                args.push(self.annotation_arg());
+                while self.match_kind(COMMA) {
+                    if self.check(RPAREN) { break; } 
+                    args.push(self.annotation_arg());
+                }
+            }
+            self.expect(RPAREN);
+        }
+        return Annotation { binary_name: binary_name, args: args };
+    }
+
+    fn annotation_arg(&mut self) -> AnnotationArg {
+        let name = self.expect(IDENT).text;
+        self.expect(COLON);
+        let value = self.annotation_value();
+        return AnnotationArg { name: name, value: value };
+    }
+
+    fn annotation_value(&mut self) -> AnnValue {
+        if self.check(STRING) {
+            return AnnStr { value: self.advance().text };
+        }
+        if self.check(ENUM) {
+            self.advance();
+            self.expect(LPAREN);
+            let ebin = self.expect(STRING).text;
+            self.expect(COMMA);
+            let econst = self.expect(STRING).text;
+            self.expect(RPAREN);
+            return AnnEnumConst { binary_name: ebin, const_name: econst };
+        }
+        if self.check(CLASS) {
+            self.advance();
+            self.expect(LPAREN);
+            let cbin = self.expect(STRING).text;
+            self.expect(RPAREN);
+            return AnnClass { binary_name: cbin };
+        }
+        if self.check(AT) {
+            return AnnAnnotation { ann: self.annotation() };
+        }
+        if self.check(LBRACKET) {
+            self.advance();
+            var values = empty_annvalue_vec();
+            if !self.check(RBRACKET) {
+                values.push(self.annotation_value());
+                while self.match_kind(COMMA) {
+                    if self.check(RBRACKET) { break; }
+                    values.push(self.annotation_value());
+                }
+            }
+            self.expect(RBRACKET);
+            return AnnArray { values: values };
+        }
+        let t = self.peek();
+        throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": expected an annotation value (string, enum(...), class(...), @\"...\"(...), or [...]), got '" + t.text + "'");
+    }
+
+    fn static_decl(&mut self) -> StaticDecl {
+        self.expect(STATIC);
+        let name = self.expect(IDENT).text;
+        self.expect(COLON);
+        let type_name = self.type_name_ref();
+        self.expect(EQ);
+        let value = self.expression();
+        self.expect(SEMI);
+        return StaticDecl { name: name, type_name: type_name, value: value };
+    }
+}

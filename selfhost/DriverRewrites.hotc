@@ -1,0 +1,607 @@
+module hc.selfhost.driver;
+
+fn numeric_literal_type_name(e: &Expr) -> String {
+    match e {
+        IntLit { value } => { return "Int"; }
+        LongLit { text } => { return "Long"; }
+        FloatLit { text } => { return "Float"; }
+        DoubleLit { text } => { return "Double"; }
+        _ => { return ""; }
+    }
+}
+
+fn fn_takes_one_matching_param(fn_names: &Vec<String>, fn_param_types: &Vec<String>, field: String, lit_kind: String) -> Bool {
+    var i = 0;
+    while i < fn_names.length() {
+        if fn_names.get(i) == field && fn_param_types.get(i) == lit_kind {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn rewrite_unit_expr(e: Expr, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Expr {
+    let before_span = span_lookup(&e);
+    let rewritten = rewrite_unit_expr_inner(e, fn_names, fn_param_types);
+    span_copy_to(before_span, &rewritten);
+    return rewritten;
+}
+
+fn rewrite_unit_expr_inner(e: Expr, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Expr {
+    match e {
+        IntLit { value } => { return IntLit { value: value }; }
+        FloatLit { text } => { return FloatLit { text: text }; }
+        DoubleLit { text } => { return DoubleLit { text: text }; }
+        LongLit { text } => { return LongLit { text: text }; }
+        CharLit { value } => { return CharLit { value: value }; }
+        StringLit { value } => { return StringLit { value: value }; }
+        StringInterp { literals, exprs } => { return StringInterp { literals: literals, exprs: rewrite_unit_expr_list(exprs, fn_names, fn_param_types) }; }
+        BoolLit { value } => { return BoolLit { value: value }; }
+        Ident { name } => { return Ident { name: name }; }
+        Binary { op, left, right } => { return Binary { op: op, left: rewrite_unit_expr(left, fn_names, fn_param_types), right: rewrite_unit_expr(right, fn_names, fn_param_types) }; }
+        Unary { op, expr } => { return Unary { op: op, expr: rewrite_unit_expr(expr, fn_names, fn_param_types) }; }
+        Call { callee, args } => { return Call { callee: callee, args: rewrite_unit_expr_list(args, fn_names, fn_param_types) }; }
+        FieldAccess { obj, field } => {
+            let folded_obj = rewrite_unit_expr(obj, fn_names, fn_param_types);
+            let lit_kind = numeric_literal_type_name(&folded_obj);
+            if lit_kind != "" && fn_takes_one_matching_param(fn_names, fn_param_types, field, lit_kind) {
+                var call_args = empty_expr_vec_cg();
+                call_args.push(folded_obj);
+                return Call { callee: field, args: call_args };
+            }
+            return FieldAccess { obj: folded_obj, field: field };
+        }
+        MethodCall { recv, method, args } => { return MethodCall { recv: rewrite_unit_expr(recv, fn_names, fn_param_types), method: method, args: rewrite_unit_expr_list(args, fn_names, fn_param_types) }; }
+        Assign { name, value } => { return Assign { name: name, value: rewrite_unit_expr(value, fn_names, fn_param_types) }; }
+        FieldAssign { obj, field, value } => { return FieldAssign { obj: rewrite_unit_expr(obj, fn_names, fn_param_types), field: field, value: rewrite_unit_expr(value, fn_names, fn_param_types) }; }
+        StructLit { name, field_names, field_values, generic_base } => { return StructLit { name: name, field_names: field_names, field_values: rewrite_unit_expr_list(field_values, fn_names, fn_param_types), generic_base: generic_base }; }
+        ArrayLit { elements } => { return ArrayLit { elements: rewrite_unit_expr_list(elements, fn_names, fn_param_types) }; }
+        ArrayRepeat { value, count } => { return ArrayRepeat { value: rewrite_unit_expr(value, fn_names, fn_param_types), count: rewrite_unit_expr(count, fn_names, fn_param_types) }; }
+        ArenaNew { struct_name, count } => { return ArenaNew { struct_name: struct_name, count: rewrite_unit_expr(count, fn_names, fn_param_types) }; }
+        Index { arr, index } => { return Index { arr: rewrite_unit_expr(arr, fn_names, fn_param_types), index: rewrite_unit_expr(index, fn_names, fn_param_types) }; }
+        IndexAssign { arr, index, value } => { return IndexAssign { arr: rewrite_unit_expr(arr, fn_names, fn_param_types), index: rewrite_unit_expr(index, fn_names, fn_param_types), value: rewrite_unit_expr(value, fn_names, fn_param_types) }; }
+        Slice { arr, start, end, inclusive } => { return Slice { arr: rewrite_unit_expr(arr, fn_names, fn_param_types), start: rewrite_unit_expr(start, fn_names, fn_param_types), end: rewrite_unit_expr(end, fn_names, fn_param_types), inclusive: inclusive }; }
+        IndexFieldGet { arr_name, index, field } => { return IndexFieldGet { arr_name: arr_name, index: rewrite_unit_expr(index, fn_names, fn_param_types), field: field }; }
+        IndexFieldSet { arr_name, index, field, value } => { return IndexFieldSet { arr_name: arr_name, index: rewrite_unit_expr(index, fn_names, fn_param_types), field: field, value: rewrite_unit_expr(value, fn_names, fn_param_types) }; }
+        StaticCall { type_name, method, args } => { return StaticCall { type_name: type_name, method: method, args: rewrite_unit_expr_list(args, fn_names, fn_param_types) }; }
+        ExternStaticFieldGet { type_name, field } => { return ExternStaticFieldGet { type_name: type_name, field: field }; }
+        ExternStaticFieldSet { type_name, field, value } => { return ExternStaticFieldSet { type_name: type_name, field: field, value: rewrite_unit_expr(value, fn_names, fn_param_types) }; }
+        Cast { expr, target_type } => { return Cast { expr: rewrite_unit_expr(expr, fn_names, fn_param_types), target_type: target_type }; }
+        IsCheck { expr, target_type } => { return IsCheck { expr: rewrite_unit_expr(expr, fn_names, fn_param_types), target_type: target_type }; }
+        Lambda { params, body } => { return Lambda { params: params, body: rewrite_unit_stmt_list(body, fn_names, fn_param_types) }; }
+        TryOp { expr } => { return TryOp { expr: rewrite_unit_expr(expr, fn_names, fn_param_types) }; }
+        NamedArg { name, value } => { return NamedArg { name: name, value: rewrite_unit_expr(value, fn_names, fn_param_types) }; }
+        NullLit => { return NullLit; }
+        ClassLit { binary_name } => { return ClassLit { binary_name: binary_name }; }
+        SafeCall { recv, method, args } => { return SafeCall { recv: rewrite_unit_expr(recv, fn_names, fn_param_types), method: method, args: rewrite_unit_expr_list(args, fn_names, fn_param_types) }; }
+        SafeFieldAccess { recv, field } => { return SafeFieldAccess { recv: rewrite_unit_expr(recv, fn_names, fn_param_types), field: field }; }
+        Elvis { left, right } => { return Elvis { left: rewrite_unit_expr(left, fn_names, fn_param_types), right: rewrite_unit_expr(right, fn_names, fn_param_types) }; }
+        Comprehension { result_expr, var_name, iter_expr, cond } => {
+            var new_cond = none_expr_cg();
+            match cond {
+                Some { value: c } => { new_cond = some_expr_cg(rewrite_unit_expr(c, fn_names, fn_param_types)); }
+                None => {}
+            }
+            return Comprehension { result_expr: rewrite_unit_expr(result_expr, fn_names, fn_param_types), var_name: var_name, iter_expr: rewrite_unit_expr(iter_expr, fn_names, fn_param_types), cond: new_cond };
+        }
+    }
+}
+
+fn rewrite_unit_expr_list(es: Vec<Expr>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<Expr> {
+    var out = empty_expr_vec_cg();
+    var i = 0;
+    while i < es.length() {
+        out.push(rewrite_unit_expr(es.get(i), fn_names, fn_param_types));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn rewrite_unit_stmt(s: Stmt, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Stmt {
+    match s {
+        Let { name, mutable, init, declared_type, line } => { return Let { name: name, mutable: mutable, init: rewrite_unit_expr(init, fn_names, fn_param_types), declared_type: declared_type, line: line }; }
+        ExprStmt { expr, line } => { return ExprStmt { expr: rewrite_unit_expr(expr, fn_names, fn_param_types), line: line }; }
+        Return { value, line } => {
+            var new_val = none_expr_cg();
+            match value {
+                Some { value: v } => { new_val = some_expr_cg(rewrite_unit_expr(v, fn_names, fn_param_types)); }
+                None => {}
+            }
+            return Return { value: new_val, line: line };
+        }
+        If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+            var new_else = none_stmt_list_cg();
+            match else_body {
+                Some { value: eb } => { new_else = some_stmt_list_cg(rewrite_unit_stmt_list(eb, fn_names, fn_param_types)); }
+                None => {}
+            }
+            return If { cond: rewrite_unit_expr(cond, fn_names, fn_param_types), then_body: rewrite_unit_stmt_list(then_body, fn_names, fn_param_types), else_body: new_else, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+        }
+        While { cond, body, line } => { return While { cond: rewrite_unit_expr(cond, fn_names, fn_param_types), body: rewrite_unit_stmt_list(body, fn_names, fn_param_types), line: line }; }
+        For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+            return For { var_name: var_name, is_range: is_range, range_start: rewrite_unit_expr(range_start, fn_names, fn_param_types), range_end: rewrite_unit_expr(range_end, fn_names, fn_param_types), inclusive: inclusive, arr_expr: rewrite_unit_expr(arr_expr, fn_names, fn_param_types), body: rewrite_unit_stmt_list(body, fn_names, fn_param_types), line: line };
+        }
+        Match { subject, arms, line } => { return Match { subject: rewrite_unit_expr(subject, fn_names, fn_param_types), arms: rewrite_unit_arm_list(arms, fn_names, fn_param_types), line: line }; }
+        Throw { value, line } => { return Throw { value: rewrite_unit_expr(value, fn_names, fn_param_types), line: line }; }
+        Break { line } => { return Break { line: line }; }
+        Continue { line } => { return Continue { line: line }; }
+        Try { try_block, catches, finally_block, line } => { return Try { try_block: rewrite_unit_stmt_list(try_block, fn_names, fn_param_types), catches: rewrite_unit_catches(catches, fn_names, fn_param_types), finally_block: rewrite_unit_stmt_list(finally_block, fn_names, fn_param_types), line: line }; }
+        Defer { expr, line } => { return Defer { expr: rewrite_unit_expr(expr, fn_names, fn_param_types), line: line }; }
+    }
+}
+
+fn rewrite_unit_stmt_list(ss: Vec<Stmt>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var i = 0;
+    while i < ss.length() {
+        out.push(rewrite_unit_stmt(ss.get(i), fn_names, fn_param_types));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn rewrite_unit_catches(cs: Vec<CatchClause>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<CatchClause> {
+    var out = empty_catchclause_vec_driver();
+    var i = 0;
+    while i < cs.length() {
+        let c = cs.get(i);
+        out.push(CatchClause { catch_var: c.catch_var, catch_type: c.catch_type, catch_block: rewrite_unit_stmt_list(c.catch_block, fn_names, fn_param_types) });
+        i = i + 1;
+    }
+    return out;
+}
+
+fn rewrite_unit_arm_list(arms: Vec<MatchArm>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<MatchArm> {
+    var out = empty_matcharm_vec_driver();
+    var i = 0;
+    while i < arms.length() {
+        let a = arms.get(i);
+        out.push(MatchArm { variant_name: a.variant_name, field_names: a.field_names, bind_names: a.bind_names, body: rewrite_unit_stmt_list(a.body, fn_names, fn_param_types), is_literal: a.is_literal, literal: rewrite_unit_expr(a.literal, fn_names, fn_param_types), is_positional: a.is_positional });
+        i = i + 1;
+    }
+    return out;
+}
+
+fn rewrite_unit_fns(fns: Vec<FnDecl>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<FnDecl> {
+    var out = empty_fn_decl_vec2();
+    var i = 0;
+    while i < fns.length() {
+        let f = fns.get(i);
+        out.push(FnDecl { name: f.name, params: f.params, ret_type: f.ret_type, body: rewrite_unit_stmt_list(f.body, fn_names, fn_param_types), type_param: f.type_param, type_bounds: f.type_bounds, self_is_mut: f.self_is_mut, self_consumes: f.self_consumes, type_param2: f.type_param2, type_bounds2: f.type_bounds2 });
+        i = i + 1;
+    }
+    return out;
+}
+
+fn rewrite_unit_impls(impls: Vec<ImplDecl>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<ImplDecl> {
+    var out = empty_impl_decl_vec_driver();
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        out.push(ImplDecl { struct_name: im.struct_name, methods: rewrite_unit_fns(im.methods, fn_names, fn_param_types), static_methods: rewrite_unit_fns(im.static_methods, fn_names, fn_param_types), interface_name: im.interface_name, delegate_field: im.delegate_field });
+        i = i + 1;
+    }
+    return out;
+}
+
+fn rewrite_unit_extend_decls(ds: Vec<ExtendDecl>, fn_names: &Vec<String>, fn_param_types: &Vec<String>) -> Vec<ExtendDecl> {
+    var out = empty_extend_decl_vec_driver();
+    var i = 0;
+    while i < ds.length() {
+        let d = ds.get(i);
+        out.push(ExtendDecl { target: d.target, methods: rewrite_unit_fns(d.methods, fn_names, fn_param_types) });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn rewrite_unit_literals(prog: Program) -> Program {
+    var fn_names = empty_str_vec2();
+    var fn_param_types = empty_str_vec2();
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        if f.params.length() == 1 {
+            fn_names.push(f.name);
+            fn_param_types.push(f.params.get(0).type_name);
+        }
+        i = i + 1;
+    }
+    if fn_names.length() == 0 { return prog; }
+    return Program { fns: rewrite_unit_fns(prog.fns, &fn_names, &fn_param_types), structs: prog.structs, impls: rewrite_unit_impls(prog.impls, &fn_names, &fn_param_types), enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: rewrite_unit_extend_decls(prog.extend_decls, &fn_names, &fn_param_types), must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: prog.gpu_fn_names, struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: prog.systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+}
+
+pub fn check_defer_placement(prog: &Program) {
+    var i = 0;
+    while i < prog.fns.length() {
+        check_defer_forbidden_in_nested(&prog.fns.get(i).body, prog.fns.get(i).name);
+        i = i + 1;
+    }
+    var j = 0;
+    while j < prog.impls.length() {
+        let impl_decl = prog.impls.get(j);
+        var mi = 0;
+        while mi < impl_decl.methods.length() {
+            check_defer_forbidden_in_nested(&impl_decl.methods.get(mi).body, impl_decl.methods.get(mi).name);
+            mi = mi + 1;
+        }
+        var smi = 0;
+        while smi < impl_decl.static_methods.length() {
+            check_defer_forbidden_in_nested(&impl_decl.static_methods.get(smi).body, impl_decl.static_methods.get(smi).name);
+            smi = smi + 1;
+        }
+        j = j + 1;
+    }
+}
+
+fn check_defer_forbidden_in_nested(ss: &Vec<Stmt>, fn_name: String) {
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                check_defer_forbidden_in(&then_body, fn_name);
+                match else_body {
+                    Some { value: eb } => { check_defer_forbidden_in(&eb, fn_name); }
+                    None => {}
+                }
+            }
+            While { cond, body, line } => { check_defer_forbidden_in(&body, fn_name); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => { check_defer_forbidden_in(&body, fn_name); }
+            Match { subject, arms, line } => {
+                var ai = 0;
+                while ai < arms.length() {
+                    check_defer_forbidden_in(&arms.get(ai).body, fn_name);
+                    ai = ai + 1;
+                }
+            }
+            Try { try_block, catches, finally_block, line } => {
+                check_defer_forbidden_in(&try_block, fn_name);
+                var ci = 0;
+                while ci < catches.length() {
+                    check_defer_forbidden_in(&catches.get(ci).catch_block, fn_name);
+                    ci = ci + 1;
+                }
+                check_defer_forbidden_in(&finally_block, fn_name);
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+}
+
+fn check_defer_forbidden_in(ss: &Vec<Stmt>, fn_name: String) {
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Defer { expr, line } => {
+                throw ParseError::new("'defer' at line " + JString4::valueOf(line) + " in '" + fn_name + "' must be a direct top-level statement of the fn body -- not nested inside 'if'/'while'/'for'/'match'/'try' (the now-removed IDEAS.md's \"'defer'/'using' for resource cleanup\" entry)");
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                check_defer_forbidden_in(&then_body, fn_name);
+                match else_body {
+                    Some { value: eb } => { check_defer_forbidden_in(&eb, fn_name); }
+                    None => {}
+                }
+            }
+            While { cond, body, line } => { check_defer_forbidden_in(&body, fn_name); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => { check_defer_forbidden_in(&body, fn_name); }
+            Match { subject, arms, line } => {
+                var ai = 0;
+                while ai < arms.length() {
+                    check_defer_forbidden_in(&arms.get(ai).body, fn_name);
+                    ai = ai + 1;
+                }
+            }
+            Try { try_block, catches, finally_block, line } => {
+                check_defer_forbidden_in(&try_block, fn_name);
+                var ci = 0;
+                while ci < catches.length() {
+                    check_defer_forbidden_in(&catches.get(ci).catch_block, fn_name);
+                    ci = ci + 1;
+                }
+                check_defer_forbidden_in(&finally_block, fn_name);
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+}
+
+fn desugar_defers_stmts(ss: Vec<Stmt>) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var pending = empty_expr_vec_cg();
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Defer { expr, line } => { pending.push(expr); }
+
+            Return { value, line } => {
+                push_reversed_defer_flush(&mut out, &pending);
+                out.push(Return { value: value, line: line });
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                var new_else3 = none_stmt_list_cg();
+                match else_body {
+                    Some { value: eb } => { new_else3 = some_stmt_list_cg(flush_defers_before_exits(eb, &pending)); }
+                    None => {}
+                }
+                out.push(If { cond: cond, then_body: flush_defers_before_exits(then_body, &pending), else_body: new_else3, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq });
+            }
+            While { cond, body, line } => {
+                out.push(While { cond: cond, body: flush_defers_before_exits(body, &pending), line: line });
+            }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                out.push(For { var_name: var_name, is_range: is_range, range_start: range_start, range_end: range_end, inclusive: inclusive, arr_expr: arr_expr, body: flush_defers_before_exits(body, &pending), line: line });
+            }
+            Match { subject, arms, line } => {
+                var new_arms = empty_matcharm_vec3();
+                var ai2 = 0;
+                while ai2 < arms.length() {
+                    let a2 = arms.get(ai2);
+                    new_arms.push(MatchArm { variant_name: a2.variant_name, field_names: a2.field_names, bind_names: a2.bind_names, body: flush_defers_before_exits(a2.body, &pending), is_literal: a2.is_literal, literal: a2.literal, is_positional: a2.is_positional });
+                    ai2 = ai2 + 1;
+                }
+                out.push(Match { subject: subject, arms: new_arms, line: line });
+            }
+            Try { try_block, catches, finally_block, line } => {
+                var new_catches = empty_catchclause_vec3();
+                var ci2 = 0;
+                while ci2 < catches.length() {
+                    let c3 = catches.get(ci2);
+                    new_catches.push(CatchClause { catch_var: c3.catch_var, catch_type: c3.catch_type, catch_block: flush_defers_before_exits(c3.catch_block, &pending) });
+                    ci2 = ci2 + 1;
+                }
+                out.push(Try { try_block: flush_defers_before_exits(try_block, &pending), catches: new_catches, finally_block: flush_defers_before_exits(finally_block, &pending), line: line });
+            }
+            _ => { out.push(ss.get(i)); }
+        }
+        i = i + 1;
+    }
+    
+    push_reversed_defer_flush(&mut out, &pending);
+    return out;
+}
+
+fn push_reversed_defer_flush(out: &mut Vec<Stmt>, pending: &Vec<Expr>) {
+    var k = pending.length() - 1;
+    while k >= 0 {
+        out.push(ExprStmt { expr: pending.get(k), line: 0 });
+        k = k - 1;
+    }
+}
+
+fn flush_defers_before_exits(ss: Vec<Stmt>, pending: &Vec<Expr>) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+
+            Return { value, line } => {
+                push_reversed_defer_flush(&mut out, pending);
+                out.push(Return { value: value, line: line });
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                var new_else4 = none_stmt_list_cg();
+                match else_body {
+                    Some { value: eb2 } => { new_else4 = some_stmt_list_cg(flush_defers_before_exits(eb2, pending)); }
+                    None => {}
+                }
+                out.push(If { cond: cond, then_body: flush_defers_before_exits(then_body, pending), else_body: new_else4, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq });
+            }
+            While { cond, body, line } => { out.push(While { cond: cond, body: flush_defers_before_exits(body, pending), line: line }); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                out.push(For { var_name: var_name, is_range: is_range, range_start: range_start, range_end: range_end, inclusive: inclusive, arr_expr: arr_expr, body: flush_defers_before_exits(body, pending), line: line });
+            }
+            Match { subject, arms, line } => {
+                var new_arms2 = empty_matcharm_vec3();
+                var ai3 = 0;
+                while ai3 < arms.length() {
+                    let a3 = arms.get(ai3);
+                    new_arms2.push(MatchArm { variant_name: a3.variant_name, field_names: a3.field_names, bind_names: a3.bind_names, body: flush_defers_before_exits(a3.body, pending), is_literal: a3.is_literal, literal: a3.literal, is_positional: a3.is_positional });
+                    ai3 = ai3 + 1;
+                }
+                out.push(Match { subject: subject, arms: new_arms2, line: line });
+            }
+            Try { try_block, catches, finally_block, line } => {
+                var new_catches2 = empty_catchclause_vec3();
+                var ci3 = 0;
+                while ci3 < catches.length() {
+                    let c4 = catches.get(ci3);
+                    new_catches2.push(CatchClause { catch_var: c4.catch_var, catch_type: c4.catch_type, catch_block: flush_defers_before_exits(c4.catch_block, pending) });
+                    ci3 = ci3 + 1;
+                }
+                out.push(Try { try_block: flush_defers_before_exits(try_block, pending), catches: new_catches2, finally_block: flush_defers_before_exits(finally_block, pending), line: line });
+            }
+            _ => { out.push(ss.get(i)); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn inline_finally_before_exits(ss: Vec<Stmt>, finally_stmts: &Vec<Stmt>) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            Return { value, line } => {
+                push_finally_copy(&mut out, finally_stmts);
+                out.push(Return { value: value, line: line });
+            }
+            Break { line } => {
+                push_finally_copy(&mut out, finally_stmts);
+                out.push(Break { line: line });
+            }
+            Continue { line } => {
+                push_finally_copy(&mut out, finally_stmts);
+                out.push(Continue { line: line });
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                var new_else = none_stmt_list_cg();
+                match else_body {
+                    Some { value: eb } => { new_else = some_stmt_list_cg(inline_finally_before_exits(eb, finally_stmts)); }
+                    None => {}
+                }
+                out.push(If { cond: cond, then_body: inline_finally_before_exits(then_body, finally_stmts), else_body: new_else, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq });
+            }
+            While { cond, body, line } => { out.push(While { cond: cond, body: inline_finally_before_exits(body, finally_stmts), line: line }); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                out.push(For { var_name: var_name, is_range: is_range, range_start: range_start, range_end: range_end, inclusive: inclusive, arr_expr: arr_expr, body: inline_finally_before_exits(body, finally_stmts), line: line });
+            }
+            Match { subject, arms, line } => {
+                var new_arms = empty_matcharm_vec3();
+                var ai = 0;
+                while ai < arms.length() {
+                    let a = arms.get(ai);
+                    new_arms.push(MatchArm { variant_name: a.variant_name, field_names: a.field_names, bind_names: a.bind_names, body: inline_finally_before_exits(a.body, finally_stmts), is_literal: a.is_literal, literal: a.literal, is_positional: a.is_positional });
+                    ai = ai + 1;
+                }
+                out.push(Match { subject: subject, arms: new_arms, line: line });
+            }
+            Try { try_block, catches, finally_block, line } => {
+                var new_catches = empty_catchclause_vec3();
+                var ci = 0;
+                while ci < catches.length() {
+                    let c = catches.get(ci);
+                    new_catches.push(CatchClause { catch_var: c.catch_var, catch_type: c.catch_type, catch_block: inline_finally_before_exits(c.catch_block, finally_stmts) });
+                    ci = ci + 1;
+                }
+                out.push(Try { try_block: inline_finally_before_exits(try_block, finally_stmts), catches: new_catches, finally_block: finally_block, line: line });
+            }
+            _ => { out.push(ss.get(i)); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn push_finally_copy(out: &mut Vec<Stmt>, finally_stmts: &Vec<Stmt>) {
+    var k = 0;
+    while k < finally_stmts.length() {
+        out.push(finally_stmts.get(k));
+        k = k + 1;
+    }
+}
+
+fn inline_finally_stmts(ss: Vec<Stmt>) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var i = 0;
+    while i < ss.length() {
+        match ss.get(i) {
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                var new_else = none_stmt_list_cg();
+                match else_body {
+                    Some { value: eb } => { new_else = some_stmt_list_cg(inline_finally_stmts(eb)); }
+                    None => {}
+                }
+                out.push(If { cond: cond, then_body: inline_finally_stmts(then_body), else_body: new_else, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq });
+            }
+            While { cond, body, line } => { out.push(While { cond: cond, body: inline_finally_stmts(body), line: line }); }
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                out.push(For { var_name: var_name, is_range: is_range, range_start: range_start, range_end: range_end, inclusive: inclusive, arr_expr: arr_expr, body: inline_finally_stmts(body), line: line });
+            }
+            Match { subject, arms, line } => {
+                var new_arms = empty_matcharm_vec3();
+                var ai = 0;
+                while ai < arms.length() {
+                    let a = arms.get(ai);
+                    new_arms.push(MatchArm { variant_name: a.variant_name, field_names: a.field_names, bind_names: a.bind_names, body: inline_finally_stmts(a.body), is_literal: a.is_literal, literal: a.literal, is_positional: a.is_positional });
+                    ai = ai + 1;
+                }
+                out.push(Match { subject: subject, arms: new_arms, line: line });
+            }
+            Try { try_block, catches, finally_block, line } => {
+
+                var rec_finally_block = inline_finally_stmts(finally_block);
+                var rec_try_block = inline_finally_stmts(try_block);
+                var new_catches = empty_catchclause_vec3();
+                var ci = 0;
+                while ci < catches.length() {
+                    let c = catches.get(ci);
+                    new_catches.push(CatchClause { catch_var: c.catch_var, catch_type: c.catch_type, catch_block: inline_finally_stmts(c.catch_block) });
+                    ci = ci + 1;
+                }
+                if rec_finally_block.length() > 0 {
+                    rec_try_block = inline_finally_before_exits(rec_try_block, &rec_finally_block);
+                    var new_catches2 = empty_catchclause_vec3();
+                    var fi = 0;
+                    while fi < new_catches.length() {
+                        let cc = new_catches.get(fi);
+                        new_catches2.push(CatchClause { catch_var: cc.catch_var, catch_type: cc.catch_type, catch_block: inline_finally_before_exits(cc.catch_block, &rec_finally_block) });
+                        fi = fi + 1;
+                    }
+                    new_catches = new_catches2;
+                }
+                out.push(Try { try_block: rec_try_block, catches: new_catches, finally_block: rec_finally_block, line: line });
+            }
+            _ => { out.push(ss.get(i)); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn inline_finally_in_program(prog: Program) -> Program {
+    var new_fns = empty_fn_decl_vec2();
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        new_fns.push(FnDecl { name: f.name, params: f.params, ret_type: f.ret_type, body: inline_finally_stmts(f.body), type_param: f.type_param, type_bounds: f.type_bounds, self_is_mut: f.self_is_mut, self_consumes: f.self_consumes, type_param2: f.type_param2, type_bounds2: f.type_bounds2 });
+        i = i + 1;
+    }
+    var new_impls = empty_impl_decl_vec();
+    var j = 0;
+    while j < prog.impls.length() {
+        let impl_decl = prog.impls.get(j);
+        var new_methods = empty_fn_decl_vec2();
+        var mi = 0;
+        while mi < impl_decl.methods.length() {
+            let m = impl_decl.methods.get(mi);
+            new_methods.push(FnDecl { name: m.name, params: m.params, ret_type: m.ret_type, body: inline_finally_stmts(m.body), type_param: m.type_param, type_bounds: m.type_bounds, self_is_mut: m.self_is_mut, self_consumes: m.self_consumes, type_param2: m.type_param2, type_bounds2: m.type_bounds2 });
+            mi = mi + 1;
+        }
+        var new_static_methods = empty_fn_decl_vec2();
+        var smi = 0;
+        while smi < impl_decl.static_methods.length() {
+            let sm = impl_decl.static_methods.get(smi);
+            new_static_methods.push(FnDecl { name: sm.name, params: sm.params, ret_type: sm.ret_type, body: inline_finally_stmts(sm.body), type_param: sm.type_param, type_bounds: sm.type_bounds, self_is_mut: sm.self_is_mut, self_consumes: sm.self_consumes, type_param2: sm.type_param2, type_bounds2: sm.type_bounds2 });
+            smi = smi + 1;
+        }
+        new_impls.push(ImplDecl { struct_name: impl_decl.struct_name, methods: new_methods, static_methods: new_static_methods, interface_name: impl_decl.interface_name, delegate_field: impl_decl.delegate_field });
+        j = j + 1;
+    }
+    return Program { fns: new_fns, structs: prog.structs, impls: new_impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: prog.gpu_fn_names, struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: prog.systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+}
+
+pub fn desugar_defers_in_program(prog: Program) -> Program {
+    var new_fns = empty_fn_decl_vec2();
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        new_fns.push(FnDecl { name: f.name, params: f.params, ret_type: f.ret_type, body: desugar_defers_stmts(f.body), type_param: f.type_param, type_bounds: f.type_bounds, self_is_mut: f.self_is_mut, self_consumes: f.self_consumes, type_param2: f.type_param2, type_bounds2: f.type_bounds2 });
+        i = i + 1;
+    }
+    var new_impls = empty_impl_decl_vec();
+    var j = 0;
+    while j < prog.impls.length() {
+        let impl_decl = prog.impls.get(j);
+        var new_methods = empty_fn_decl_vec2();
+        var mi = 0;
+        while mi < impl_decl.methods.length() {
+            let m = impl_decl.methods.get(mi);
+            new_methods.push(FnDecl { name: m.name, params: m.params, ret_type: m.ret_type, body: desugar_defers_stmts(m.body), type_param: m.type_param, type_bounds: m.type_bounds, self_is_mut: m.self_is_mut, self_consumes: m.self_consumes, type_param2: m.type_param2, type_bounds2: m.type_bounds2 });
+            mi = mi + 1;
+        }
+        var new_static_methods = empty_fn_decl_vec2();
+        var smi = 0;
+        while smi < impl_decl.static_methods.length() {
+            let sm = impl_decl.static_methods.get(smi);
+            new_static_methods.push(FnDecl { name: sm.name, params: sm.params, ret_type: sm.ret_type, body: desugar_defers_stmts(sm.body), type_param: sm.type_param, type_bounds: sm.type_bounds, self_is_mut: sm.self_is_mut, self_consumes: sm.self_consumes, type_param2: sm.type_param2, type_bounds2: sm.type_bounds2 });
+            smi = smi + 1;
+        }
+        new_impls.push(ImplDecl { struct_name: impl_decl.struct_name, methods: new_methods, static_methods: new_static_methods, interface_name: impl_decl.interface_name, delegate_field: impl_decl.delegate_field });
+        j = j + 1;
+    }
+    return Program { fns: new_fns, structs: prog.structs, impls: new_impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: prog.gpu_fn_names, struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: prog.systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+}

@@ -1,0 +1,400 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn one_arg(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.one_arg_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn one_arg_raw(&mut self) -> Expr {
+        if self.check(IDENT) && self.tokens.get(self.pos + 1).kind == COLON {
+            let name = self.advance().text;
+            self.advance(); 
+            let value = self.expression();
+            return NamedArg { name: name, value: value };
+        }
+        return self.expression();
+    }
+
+    fn arg_list(&mut self) -> Vec<Expr> {
+        if self.check(RPAREN) {
+            self.advance();
+            return empty_expr_vec();
+        }
+        var args = vec_of(self.one_arg());
+        while self.match_kind(COMMA) {
+            if self.check(RPAREN) { break; }
+            args.push(self.one_arg());
+        }
+        self.expect(RPAREN);
+        return args;
+    }
+
+    fn lambda_lit(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.lambda_lit_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn lambda_lit_raw(&mut self) -> Expr {
+        let start_line = self.peek().line;
+        var params = empty_str_vec();
+        if self.check(PIPEPIPE) {
+            self.advance();
+        } else {
+            self.expect(PIPE);
+            if !self.check(PIPE) {
+                params.push(self.expect(IDENT).text);
+                while self.match_kind(COMMA) {
+                    params.push(self.expect(IDENT).text);
+                }
+            }
+            self.expect(PIPE);
+        }
+
+        if self.check(LBRACE) {
+            let block_body = self.block();
+            return Lambda { params: params, body: block_body };
+        }
+        let body = self.expression();
+        var body_stmts = empty_stmt_vec();
+        body_stmts.push(Return { value: some_expr(body), line: start_line });
+        return Lambda { params: params, body: body_stmts };
+    }
+
+    fn primary(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.primary_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn primary_raw(&mut self) -> Expr {
+        if self.check(PIPE) || self.check(PIPEPIPE) {
+            return self.lambda_lit();
+        }
+
+        if self.check(DEV) {
+            self.advance();
+            return Ident { name: "dev" };
+        }
+
+        if self.check(FLOAT) {
+            let t = self.advance();
+            return FloatLit { text: t.text };
+        }
+        if self.check(DOUBLE) {
+            let t = self.advance();
+            return DoubleLit { text: t.text };
+        }
+        if self.check(INT) {
+            let t = self.advance();
+            if !int_literal_fits(t.text) {
+                throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": the whole number " + t.text + " is too big for an Int (up to 2147483647); write " + t.text + "L to make it a Long");
+            }
+            return IntLit { value: parse_int(t.text) };
+        }
+
+        if self.check(LONG) {
+            let t2 = self.advance();
+            return LongLit { text: t2.text };
+        }
+
+        if self.check(CHAR) {
+            let t3 = self.advance();
+            return CharLit { value: parse_int(t3.text) };
+        }
+        
+        if self.check(ARENA) {
+            self.advance();
+            let name = self.expect(IDENT).text;
+            self.expect(LBRACKET);
+            let count = self.expression();
+            self.expect(RBRACKET);
+            return ArenaNew { struct_name: name, count: count };
+        }
+        if self.check(STRING) {
+            let t = self.advance();
+            return StringLit { value: t.text };
+        }
+        if self.check(ISTRING_BEGIN) {
+            return self.istring_expr();
+        }
+        if self.check(TRUE) {
+            self.advance();
+            return BoolLit { value: true };
+        }
+        if self.check(FALSE) {
+            self.advance();
+            return BoolLit { value: false };
+        }
+        if self.check(NULL) {
+            self.advance();
+            return NullLit;
+        }
+
+        if self.check(CLASS) {
+            self.advance();
+            self.expect(LPAREN);
+            let cbin2 = self.expect(STRING).text;
+            self.expect(RPAREN);
+            return ClassLit { binary_name: cbin2 };
+        }
+        if self.check(LPAREN) {
+            self.advance();
+            let inner = self.expression();
+            self.expect(RPAREN);
+            return inner;
+        }
+        if self.check(IDENT) {
+            let t = self.advance();
+
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_generic_lit() {
+                self.advance(); 
+                let type_arg = self.expect(IDENT).text;
+                self.expect(GT);
+                return self.struct_lit(t.text + "$" + type_arg, none_string());
+            }
+
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_generic_lit2() {
+                self.advance(); 
+                let type_arg1 = self.expect(IDENT).text;
+                self.expect(COMMA);
+                let type_arg2 = self.expect(IDENT).text;
+                self.expect(GT);
+                return self.struct_lit(t.text + "$" + type_arg1 + "$" + type_arg2, none_string());
+            }
+
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_nested_generic_lit() {
+                self.advance(); 
+                let type_arg = self.type_name_ref();
+                self.expect(GT);
+                return self.struct_lit(t.text + "$" + type_arg, none_string());
+            }
+            
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_generic_lit_general() {
+                self.advance(); 
+                return self.struct_lit(t.text + self.type_args_rest(), none_string());
+            }
+
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_generic_variant() {
+                self.advance(); 
+                let type_arg = self.expect(IDENT).text;
+                self.expect(GT);
+                self.expect(COLONCOLON);
+                let variant_name = self.expect(IDENT).text;
+                return self.struct_lit(variant_name, some_string(t.text + "$" + type_arg));
+            }
+
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_generic_variant2() {
+                self.advance(); 
+                let type_arg1 = self.expect(IDENT).text;
+                self.expect(COMMA);
+                let type_arg2 = self.expect(IDENT).text;
+                self.expect(GT);
+                self.expect(COLONCOLON);
+                let variant_name2 = self.expect(IDENT).text;
+                return self.struct_lit(variant_name2, some_string(t.text + "$" + type_arg1 + "$" + type_arg2));
+            }
+            
+            if self.check(LT) && self.looks_like_generic_static_call() {
+                self.advance(); 
+                let static_type_args = self.type_args_rest();
+                self.expect(COLONCOLON);
+                let static_method = self.extern_method_name();
+                self.expect(LPAREN);
+                let static_args = self.arg_list();
+                return StaticCall { type_name: t.text + static_type_args, method: static_method, args: static_args };
+            }
+            
+            if self.check(LT) && !self.no_struct_lit && self.looks_like_generic_variant_general() {
+                self.advance(); 
+                let type_args = self.type_args_rest();
+                self.expect(COLONCOLON);
+                let general_variant = self.expect(IDENT).text;
+                return self.struct_lit(general_variant, some_string(t.text + type_args));
+            }
+            if self.check(LBRACE) && !self.no_struct_lit {
+                return self.struct_lit(t.text, none_string());
+            }
+            
+            if self.check(COLONCOLON) && self.pos + 1 < self.tokens.length() && self.tokens.get(self.pos + 1).kind == LT {
+                self.advance(); 
+                self.advance(); 
+                let explicit = self.type_args_rest();
+                
+                if self.check(COLONCOLON) && self.pos + 1 < self.tokens.length() && self.tokens.get(self.pos + 1).kind != LT {
+                    self.advance(); 
+                    var smethod = self.extern_method_name();
+                    if self.check(COLONCOLON) && self.pos + 1 < self.tokens.length() && self.tokens.get(self.pos + 1).kind == LT {
+                        self.advance(); 
+                        self.advance(); 
+                        smethod = smethod + self.type_args_rest();
+                    }
+                    self.expect(LPAREN);
+                    let sargs = self.arg_list();
+                    return StaticCall { type_name: t.text + explicit, method: smethod, args: sargs };
+                }
+                return Ident { name: t.text + explicit };
+            }
+            if self.check(COLONCOLON) {
+                self.advance();
+
+                var method = self.extern_method_name();
+                
+                if self.check(COLONCOLON) && self.pos + 1 < self.tokens.length() && self.tokens.get(self.pos + 1).kind == LT {
+                    self.advance(); 
+                    self.advance(); 
+                    method = method + self.type_args_rest();
+                }
+                if self.check(LPAREN) {
+                    self.advance();
+                    let args = self.arg_list();
+                    return StaticCall { type_name: t.text, method: method, args: args };
+                }
+                return ExternStaticFieldGet { type_name: t.text, field: method };
+            }
+
+            if self.check(BANG) && self.pos + 1 < self.tokens.length() && self.tokens.get(self.pos + 1).kind == LPAREN {
+                self.advance(); 
+                self.advance(); 
+                let margs = self.arg_list();
+                return self.expand_macro(t.text, margs);
+            }
+            return Ident { name: t.text };
+        }
+        if self.check(LBRACKET) {
+            return self.array_lit();
+        }
+        if self.check(LBRACE) {
+            return self.brace_comprehension();
+        }
+        let t = self.peek();
+        throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": unexpected token '" + t.text + "'");
+    }
+
+    fn istring_expr(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.istring_expr_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn istring_expr_raw(&mut self) -> Expr {
+        self.expect(ISTRING_BEGIN);
+        var literals = vec_of(self.expect(ISTRING_PART).text);
+        var exprs = empty_expr_vec();
+        while !self.check(ISTRING_END) {
+            exprs.push(self.expression());
+            literals.push(self.expect(ISTRING_PART).text);
+        }
+        self.expect(ISTRING_END);
+        return StringInterp { literals: literals, exprs: exprs };
+    }
+
+    fn array_lit(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.array_lit_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn comprehension_clauses(&mut self, result: Expr) -> Expr {
+        let var_name = self.expect(IDENT).text;
+        self.expect(IN);
+        let iter_expr = self.expression();
+        var cond = none_expr();
+        if self.match_kind(IF) {
+            cond = some_expr(self.expression());
+        }
+        if self.check(FOR) {
+            self.advance();
+            let inner = self.comprehension_clauses(result);
+            return Comprehension { result_expr: Call { callee: "__flatten", args: vec_of(inner) }, var_name: var_name, iter_expr: iter_expr, cond: cond };
+        }
+        return Comprehension { result_expr: result, var_name: var_name, iter_expr: iter_expr, cond: cond };
+    }
+
+    fn brace_comprehension(&mut self) -> Expr {
+        self.expect(LBRACE);
+        self.needs_collections = true;
+        let first = self.expression();
+        var is_map = false;
+        var result = first;
+        if self.check(COLON) {
+            self.advance();
+            let value = self.expression();
+            is_map = true;
+            var pair_args = vec_of(result);
+            pair_args.push(value);
+            result = Call { callee: "tuple2", args: pair_args };
+        }
+        if !self.check(FOR) {
+            let t = self.peek();
+            throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": expected 'for' in a set or map comprehension, got '" + t.text + "'");
+        }
+        self.advance();
+        let comp = self.comprehension_clauses(result);
+        self.expect(RBRACE);
+        var marker = "__set_of";
+        if is_map { marker = "__map_of"; }
+        return Call { callee: marker, args: vec_of(comp) };
+    }
+
+    fn array_lit_raw(&mut self) -> Expr {
+        self.expect(LBRACKET);
+        if self.check(RBRACKET) {
+            self.advance();
+            return ArrayLit { elements: empty_expr_vec() };
+        }
+        let first = self.expression();
+
+        if self.check(SEMI) {
+            self.advance();
+            let count = self.expression();
+            self.expect(RBRACKET);
+            return ArrayRepeat { value: first, count: count };
+        } else if self.check(FOR) {
+            self.advance();
+            let comp = self.comprehension_clauses(first);
+            self.expect(RBRACKET);
+            return comp;
+        } else {
+            var elements = vec_of(first);
+            while self.match_kind(COMMA) {
+                if self.check(RBRACKET) { break; }
+                elements.push(self.expression());
+            }
+            self.expect(RBRACKET);
+            return ArrayLit { elements: elements };
+        }
+    }
+
+    fn struct_lit(&mut self, name: String, generic_base: Option<String>) -> Expr {
+        self.expect(LBRACE);
+        var field_names = empty_str_vec();
+        var field_values = empty_expr_vec();
+        if !self.check(RBRACE) {
+            let fname0 = self.expect(IDENT).text;
+            self.expect(COLON);
+            let fval0 = self.expression();
+            field_names.push(fname0);
+            field_values.push(fval0);
+            while self.match_kind(COMMA) {
+                if self.check(RBRACE) { break; }
+                let fname = self.expect(IDENT).text;
+                self.expect(COLON);
+                let fval = self.expression();
+                field_names.push(fname);
+                field_values.push(fval);
+            }
+        }
+        self.expect(RBRACE);
+        return StructLit { name: name, field_names: field_names, field_values: field_values, generic_base: generic_base };
+    }
+
+}

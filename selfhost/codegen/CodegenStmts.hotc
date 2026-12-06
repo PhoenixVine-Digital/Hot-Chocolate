@@ -1,0 +1,714 @@
+module hc.selfhost.codegen;
+
+impl CodeGen {
+
+    fn gen_comprehension(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, declared_type: String) -> String {
+
+        let result_slot = self.next_slot;
+        self.next_slot = self.next_slot + 1;
+        if declared_type != "" {
+            self.gen_expr(self.comp_empty_lit(declared_type));
+            self.mv.visitVarInsn(58, result_slot); 
+        } else {
+            self.mv.visitInsn(1); 
+            self.mv.visitVarInsn(58, result_slot); 
+        }
+        let vt = self.gen_comprehension_loop(result_expr, var_name, iter_expr, cond, declared_type, result_slot);
+        if declared_type == "" {
+            var made = Label::new();
+            self.mv.visitVarInsn(25, result_slot); 
+            self.mv.visitJumpInsn(199, &made); 
+            self.gen_expr(self.comp_empty_lit(vt));
+            self.mv.visitVarInsn(58, result_slot); 
+            self.mv.visitLabel(&made);
+        }
+        
+        self.mv.visitVarInsn(25, result_slot); 
+        return vt;
+    }
+
+    fn gen_collection_comprehension(&mut self, callee: String, args: Vec<Expr>) -> String {
+        let inner = args.get(0);
+        var vt = "";
+        match inner {
+            Comprehension { result_expr, var_name, iter_expr, cond } => {
+                vt = self.gen_comprehension(result_expr, var_name, iter_expr, cond, "");
+            }
+            _ => {}
+        }
+        let elem = mono_arg_cg(vt);
+        var helper = "";
+        if callee == "__set_of" {
+            if elem == "String" { helper = "hash_set_from_vec"; } else { helper = "int_hash_set_from_vec"; }
+        } else {
+            let key_ty = mono_arg1_of2_cg(elem);
+            if key_ty == "String" { helper = "hash_map_from_pairs"; }
+            else if key_ty == "Int" { helper = "int_hash_map_from_pairs"; }
+            else { helper = "hash_map2_from_pairs"; }
+            if helper == "hash_map2_from_pairs" { helper = helper + "$" + key_ty + "$" + mono_arg2_of2_cg(elem); }
+            else { helper = helper + "$" + mono_arg2_of2_cg(elem); }
+        }
+        self.push_var_scope();
+        let slot = self.alloc_slot("__comp_tmp", vt);
+        self.var_types.register("__comp_tmp", vt);
+        self.mv.visitVarInsn(58, slot); 
+        let ty = self.gen_expr(Call { callee: helper, args: vec_of(Ident { name: "__comp_tmp" }) });
+        self.pop_var_scope();
+        return ty;
+    }
+
+    fn comp_empty_lit(&mut self, vec_type: String) -> Expr {
+        var empty_fnames = vec_of("data");
+        empty_fnames.push("len");
+        var empty_fvals = vec_of(ArrayLit { elements: empty_expr_vec_cg() });
+        empty_fvals.push(IntLit { value: 0 });
+        return StructLit { name: vec_type, field_names: empty_fnames, field_values: empty_fvals, generic_base: none_string2() };
+    }
+
+    fn comp_push_top(&mut self, declared_type: String, result_slot: Int, value_ty: String) -> String {
+        var vt = declared_type;
+        if vt == "" { vt = "Vec$" + value_ty; }
+        let tmp = self.next_slot;
+        if value_ty == "Long" || value_ty == "Double" { self.next_slot = tmp + 2; } else { self.next_slot = tmp + 1; }
+        self.mv.visitVarInsn(store_opcode(value_ty), tmp);
+        if declared_type == "" {
+            var have = Label::new();
+            self.mv.visitVarInsn(25, result_slot); 
+            self.mv.visitJumpInsn(199, &have); 
+            self.gen_expr(self.comp_empty_lit(vt));
+            self.mv.visitVarInsn(58, result_slot); 
+            self.mv.visitLabel(&have);
+        }
+        self.mv.visitVarInsn(25, result_slot); 
+        self.mv.visitVarInsn(load_opcode(value_ty), tmp);
+        var pdesc = self.resolve_descriptor(value_ty);
+        if value_ty == "Bool" { pdesc = "Z"; } 
+        let push_desc = "(" + pdesc + ")V";
+        self.mv.visitMethodInsn(182, self.qualify(vt), "push", push_desc, false); 
+        return vt;
+    }
+
+    fn gen_comprehension_loop(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, declared_type: String, result_slot: Int) -> String {
+        var vec_ty = declared_type;
+
+        self.push_var_scope();
+        let src_ty = self.gen_expr(iter_expr);
+        let src_slot = self.next_slot;
+        self.next_slot = self.next_slot + 1;
+        self.mv.visitVarInsn(58, src_slot); 
+        let idx_slot = self.next_slot;
+        self.next_slot = self.next_slot + 1;
+        self.mv.visitInsn(3); 
+        self.mv.visitVarInsn(54, idx_slot); 
+
+        var is_vec_source = false;
+        var elem_ty = "";
+        if is_array_type_name_cg(src_ty) {
+            elem_ty = array_elem_type_name_cg(src_ty);
+        } else {
+            is_vec_source = true;
+            elem_ty = mono_arg_cg(src_ty);
+        }
+
+        let len_slot = self.next_slot;
+        self.next_slot = self.next_slot + 1;
+        self.mv.visitVarInsn(25, src_slot); 
+        if is_vec_source {
+            self.mv.visitMethodInsn(182, self.qualify(src_ty), "length", "()I", false); 
+        } else {
+            self.mv.visitInsn(190); 
+        }
+        self.mv.visitVarInsn(54, len_slot); 
+
+        let var_slot = self.alloc_slot(var_name, elem_ty);
+        self.var_types.register(var_name, elem_ty);
+
+        var loop_start = Label::new();
+        var loop_end = Label::new();
+        self.mv.visitLabel(&loop_start);
+        self.mv.visitVarInsn(21, idx_slot); 
+        self.mv.visitVarInsn(21, len_slot); 
+        self.mv.visitJumpInsn(162, &loop_end); 
+
+        if is_vec_source {
+            self.mv.visitVarInsn(25, src_slot); 
+            self.mv.visitVarInsn(21, idx_slot); 
+            let get_desc = "(I)" + self.resolve_descriptor(elem_ty);
+            self.mv.visitMethodInsn(182, self.qualify(src_ty), "get", get_desc, false); 
+            self.mv.visitVarInsn(store_opcode(elem_ty), var_slot);
+        } else {
+            self.mv.visitVarInsn(25, src_slot); 
+            self.mv.visitVarInsn(21, idx_slot); 
+            self.mv.visitInsn(array_load_opcode_cg(elem_ty));
+            self.mv.visitVarInsn(store_opcode(elem_ty), var_slot);
+        }
+
+        var skip_label = Label::new();
+        match cond {
+            Some { value: c } => {
+                self.gen_expr(c);
+                self.mv.visitJumpInsn(153, &skip_label); 
+            }
+            None => {}
+        }
+
+        match result_expr {
+            Comprehension { result_expr: ir, var_name: iv, iter_expr: ii, cond: ic } => {
+                var inner_decl = "";
+                if declared_type != "" { inner_decl = mono_arg_cg(declared_type); }
+                let inner_ty = self.gen_comprehension(ir, iv, ii, ic, inner_decl);
+                vec_ty = self.comp_push_top(declared_type, result_slot, inner_ty);
+            }
+            Call { callee, args } => {
+                if callee == "__flatten" {
+                    let inner = args.get(0);
+                    match inner {
+                        Comprehension { result_expr: fr, var_name: fv, iter_expr: fi, cond: fc } => {
+                            vec_ty = self.gen_comprehension_loop(fr, fv, fi, fc, declared_type, result_slot);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let vty = self.gen_expr(Call { callee: callee, args: args });
+                    vec_ty = self.comp_push_top(declared_type, result_slot, vty);
+                }
+            }
+            _ => {
+                let vty = self.gen_expr(result_expr);
+                vec_ty = self.comp_push_top(declared_type, result_slot, vty);
+            }
+        }
+
+        self.mv.visitLabel(&skip_label);
+        self.mv.visitVarInsn(21, idx_slot); 
+        self.mv.visitIntInsn(17, 1); 
+        self.mv.visitInsn(96); 
+        self.mv.visitVarInsn(54, idx_slot); 
+        self.mv.visitJumpInsn(167, &loop_start); 
+        self.mv.visitLabel(&loop_end);
+        self.pop_var_scope();
+        return vec_ty;
+    }
+
+    fn emit_ranged_int_check(&mut self, dt_str: String, var_name: String) {
+        let rlo = ranged_int_lo_cg(dt_str);
+        let rhi = ranged_int_hi_cg(dt_str);
+        let rincl = ranged_int_inclusive_cg(dt_str);
+        var fail_label = Label::new();
+        var ok_label = Label::new();
+        self.mv.visitInsn(89); 
+        self.gen_expr(IntLit { value: rlo });
+        self.mv.visitJumpInsn(161, &fail_label); 
+        self.mv.visitInsn(89); 
+        self.gen_expr(IntLit { value: rhi });
+        if rincl {
+            self.mv.visitJumpInsn(163, &fail_label); 
+        } else {
+            self.mv.visitJumpInsn(162, &fail_label); 
+        }
+        self.mv.visitJumpInsn(167, &ok_label); 
+        self.mv.visitLabel(&fail_label);
+        self.mv.visitTypeInsn(187, "java/lang/RuntimeException"); 
+        self.mv.visitInsn(89); 
+        let msg = "range check failed: '" + var_name + "' must be within declared type " + dt_str;
+        self.mv.visitLdcInsn(msg as JObject4);
+        self.mv.visitMethodInsn(183, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false); 
+        self.mv.visitInsn(191); 
+        self.mv.visitLabel(&ok_label);
+    }
+
+    fn gen_stmt(&mut self, s: Stmt) {
+        match s {
+            Let { name, mutable, init, declared_type, line } => {
+                self.mark_line(line);
+
+                var dt_str = "";
+                var has_dt = false;
+                if let Some { value: dt0 } = declared_type { dt_str = dt0; has_dt = true; }
+
+                var ty = "?";
+                match init {
+                    Comprehension { result_expr, var_name, iter_expr, cond } => {
+                        ty = self.gen_comprehension(result_expr, var_name, iter_expr, cond, dt_str);
+                    }
+                    _ => {
+
+                        if has_dt {
+                            let saved_ret_ty_for_let = self.ret_ty;
+                            self.ret_ty = dt_str;
+                            ty = self.gen_expr(init);
+                            self.ret_ty = saved_ret_ty_for_let;
+                        } else {
+                            ty = self.gen_expr(init);
+                        }
+
+                        if has_dt && is_dyn_type_name_cg(dt_str) {
+                            ty = dt_str;
+                        }
+                    }
+                }
+
+                if has_dt && is_ranged_int_type_name_cg(dt_str) {
+                    self.emit_ranged_int_check(dt_str, name);
+                }
+                let slot = self.alloc_slot(name, ty);
+                self.var_types.register(name, ty);
+                self.mv.visitVarInsn(store_opcode(ty), slot);
+            }
+            ExprStmt { expr, line } => {
+                self.mark_line(line);
+                let ety = self.gen_expr(expr);
+
+                if ety == "Unit" {
+                    
+                } else if ety == "Long" || ety == "Double" {
+                    self.mv.visitInsn(88); 
+                } else {
+                    self.mv.visitInsn(87); 
+                }
+            }
+            Return { value, line } => {
+                self.mark_line(line);
+                if let Some { value: v } = value {
+                    match v {
+                        Comprehension { result_expr, var_name, iter_expr, cond } => {
+                            self.gen_comprehension(result_expr, var_name, iter_expr, cond, self.ret_ty);
+                        }
+                        _ => { self.gen_expr(v); }
+                    }
+
+                    if is_ranged_int_type_name_cg(self.ret_ty) {
+                        self.emit_ranged_int_check(self.ret_ty, "return value");
+                    }
+                    if self.ret_ty == "Long" { self.mv.visitInsn(173); } 
+                    else if self.ret_ty == "Float" { self.mv.visitInsn(174); } 
+                    else if self.ret_ty == "Double" { self.mv.visitInsn(175); } 
+                    else if is_ref_type(self.ret_ty) { self.mv.visitInsn(176); } 
+                    else { self.mv.visitInsn(172); } 
+                } else {
+                    self.mv.visitInsn(177); 
+                }
+            }
+            If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                self.mark_line(line);
+                self.gen_expr(cond);
+
+                var do_narrow = false;
+                var narrow_orig_type = "";
+                if narrow_name != "" {
+                    let vfound = self.lookup_type(narrow_name);
+                    if let Some { value: vty } = vfound {
+                        if is_nullable_type_name_cg(vty) {
+                            do_narrow = true;
+                            narrow_orig_type = vty;
+                        }
+                    }
+                }
+                var else_label = Label::new();
+                var end_label = Label::new();
+                self.mv.visitJumpInsn(153, &else_label); 
+                var then_diverges = false;
+                if do_narrow && narrow_is_eq && then_body.length() > 0 {
+                    let last = then_body.get(then_body.length() - 1);
+                    match last {
+                        Return { value, line } => { then_diverges = true; }
+                        Throw { value, line } => { then_diverges = true; }
+                        _ => {}
+                    }
+                }
+                if do_narrow && !narrow_is_eq {
+                    self.var_types.register(narrow_name, strip_nullable_cg(narrow_orig_type));
+                }
+                self.gen_block(then_body);
+                if do_narrow && !narrow_is_eq {
+                    self.var_types.register(narrow_name, narrow_orig_type);
+                }
+                self.mv.visitJumpInsn(167, &end_label); 
+                self.mv.visitLabel(&else_label);
+                if let Some { value: eb } = else_body {
+                    if do_narrow && narrow_is_eq {
+                        self.var_types.register(narrow_name, strip_nullable_cg(narrow_orig_type));
+                        self.gen_block(eb);
+                        self.var_types.register(narrow_name, narrow_orig_type);
+                    } else {
+                        self.gen_block(eb);
+                    }
+                }
+                if do_narrow && narrow_is_eq && then_diverges {
+                    self.var_types.register(narrow_name, strip_nullable_cg(narrow_orig_type));
+                }
+                self.mv.visitLabel(&end_label);
+            }
+            While { cond, body, line } => {
+                var start_label = Label::new();
+                var end_label = Label::new();
+                self.mv.visitLabel(&start_label);
+
+                self.mark_line(line);
+                self.gen_expr(cond);
+                self.mv.visitJumpInsn(153, &end_label); 
+
+                let outer_start = self.cur_loop_start;
+                let outer_end = self.cur_loop_end;
+                self.cur_loop_start = start_label;
+                self.cur_loop_end = end_label;
+                self.gen_block(body);
+
+                let my_start = self.cur_loop_start;
+                let my_end = self.cur_loop_end;
+                self.cur_loop_start = outer_start;
+                self.cur_loop_end = outer_end;
+                self.mv.visitJumpInsn(167, &my_start); 
+                self.mv.visitLabel(&my_end);
+            }
+
+            For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                self.mark_line(line);
+
+                self.push_var_scope();
+                if is_range {
+                    self.gen_expr(range_start);
+                    let var_slot = self.alloc_slot(var_name, "Int");
+                    self.var_types.register(var_name, "Int");
+                    self.mv.visitVarInsn(54, var_slot); 
+                    self.gen_expr(range_end);
+                    let end_slot = self.next_slot;
+                    self.next_slot = self.next_slot + 1;
+                    self.mv.visitVarInsn(54, end_slot); 
+
+                    var loop_start = Label::new();
+                    var loop_continue = Label::new();
+                    var loop_end = Label::new();
+                    self.mv.visitLabel(&loop_start);
+                    self.mv.visitVarInsn(21, var_slot); 
+                    self.mv.visitVarInsn(21, end_slot); 
+                    if inclusive {
+                        self.mv.visitJumpInsn(163, &loop_end); 
+                    } else {
+                        self.mv.visitJumpInsn(162, &loop_end); 
+                    }
+                    let outer_start = self.cur_loop_start;
+                    let outer_end = self.cur_loop_end;
+                    self.cur_loop_start = loop_continue;
+                    self.cur_loop_end = loop_end;
+                    self.gen_block(body);
+                    let my_continue = self.cur_loop_start;
+                    let my_end = self.cur_loop_end;
+                    self.cur_loop_start = outer_start;
+                    self.cur_loop_end = outer_end;
+                    self.mv.visitLabel(&my_continue);
+                    self.mv.visitVarInsn(21, var_slot); 
+                    self.mv.visitIntInsn(17, 1); 
+                    self.mv.visitInsn(96); 
+                    self.mv.visitVarInsn(54, var_slot); 
+                    self.mv.visitJumpInsn(167, &loop_start); 
+                    self.mv.visitLabel(&my_end);
+                } else {
+                    let arr_ty = self.gen_expr(arr_expr);
+                    let arr_slot = self.next_slot;
+                    self.next_slot = self.next_slot + 1;
+                    self.mv.visitVarInsn(58, arr_slot); 
+                    let idx_slot = self.next_slot;
+                    self.next_slot = self.next_slot + 1;
+                    self.mv.visitInsn(3); 
+                    self.mv.visitVarInsn(54, idx_slot); 
+                    let len_slot = self.next_slot;
+                    self.next_slot = self.next_slot + 1;
+                    self.mv.visitVarInsn(25, arr_slot); 
+                    self.mv.visitInsn(190); 
+                    self.mv.visitVarInsn(54, len_slot); 
+
+                    let elem_ty = array_elem_type_name_cg(arr_ty);
+                    let var_slot = self.alloc_slot(var_name, elem_ty);
+                    self.var_types.register(var_name, elem_ty);
+
+                    var loop_start = Label::new();
+                    var loop_continue = Label::new();
+                    var loop_end = Label::new();
+                    self.mv.visitLabel(&loop_start);
+                    self.mv.visitVarInsn(21, idx_slot); 
+                    self.mv.visitVarInsn(21, len_slot); 
+                    self.mv.visitJumpInsn(162, &loop_end); 
+                    self.mv.visitVarInsn(25, arr_slot); 
+                    self.mv.visitVarInsn(21, idx_slot); 
+                    self.mv.visitInsn(array_load_opcode_cg(elem_ty));
+                    self.mv.visitVarInsn(store_opcode(elem_ty), var_slot);
+
+                    let outer_start = self.cur_loop_start;
+                    let outer_end = self.cur_loop_end;
+                    self.cur_loop_start = loop_continue;
+                    self.cur_loop_end = loop_end;
+                    self.gen_block(body);
+                    let my_continue = self.cur_loop_start;
+                    let my_end = self.cur_loop_end;
+                    self.cur_loop_start = outer_start;
+                    self.cur_loop_end = outer_end;
+                    self.mv.visitLabel(&my_continue);
+                    self.mv.visitVarInsn(21, idx_slot); 
+                    self.mv.visitIntInsn(17, 1); 
+                    self.mv.visitInsn(96); 
+                    self.mv.visitVarInsn(54, idx_slot); 
+                    self.mv.visitJumpInsn(167, &loop_start); 
+                    self.mv.visitLabel(&my_end);
+                }
+                self.pop_var_scope();
+            }
+            Match { subject, arms, line } => {
+                self.mark_line(line);
+                let sty = self.gen_expr(subject);
+
+                let subj_slot = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                if is_ref_type(sty) { self.mv.visitVarInsn(58, subj_slot); } else { self.mv.visitVarInsn(54, subj_slot); } 
+                var end_label = Label::new();
+
+                if is_dyn_type_name_cg(sty) {
+                    var i2 = 0;
+                    while i2 < arms.length() {
+                        let arm2 = arms.get(i2);
+                        if arm2.variant_name == "_" {
+                            self.gen_block(arm2.body);
+                            self.mv.visitJumpInsn(167, &end_label); 
+                        } else {
+                            var next_label2 = Label::new();
+                            let struct_name = arm2.variant_name;
+                            self.mv.visitVarInsn(25, subj_slot); 
+                            self.mv.visitTypeInsn(193, self.qualify(struct_name)); 
+                            self.mv.visitJumpInsn(153, &next_label2); 
+                            self.mv.visitVarInsn(25, subj_slot); 
+                            self.mv.visitTypeInsn(192, self.qualify(struct_name)); 
+                            let cast_slot = self.alloc_slot(struct_name + "$cast", struct_name);
+                            self.mv.visitVarInsn(58, cast_slot); 
+
+                            self.push_var_scope();
+                            var fj2 = 0;
+                            while fj2 < arm2.field_names.length() {
+                                let fname2 = arm2.field_names.get(fj2);
+                                let bname2 = arm2.bind_names.get(fj2);
+                                let fty2 = self.field_type_of(struct_name, fname2);
+                                let fslot2 = self.alloc_slot(bname2, fty2);
+                                self.var_types.register(bname2, fty2);
+                                self.mv.visitVarInsn(25, cast_slot); 
+                                self.mv.visitFieldInsn(180, self.qualify(struct_name), fname2, self.resolve_descriptor(fty2)); 
+                                self.mv.visitVarInsn(store_opcode(fty2), fslot2);
+                                fj2 = fj2 + 1;
+                            }
+                            self.gen_block(arm2.body);
+                            self.pop_var_scope();
+                            self.mv.visitJumpInsn(167, &end_label); 
+                            self.mv.visitLabel(&next_label2);
+                        }
+                        i2 = i2 + 1;
+                    }
+                    self.mv.visitLabel(&end_label);
+                } else {
+                var i = 0;
+                while i < arms.length() {
+                    let arm = arms.get(i);
+                    if arm.is_literal {
+
+                        var next_label3 = Label::new();
+                        let synth_name = "$match_subject";
+                        self.slots.register(synth_name, subj_slot);
+                        self.var_types.register(synth_name, sty);
+                        self.gen_binary("==", Ident { name: synth_name }, arm.literal);
+                        self.mv.visitJumpInsn(153, &next_label3); 
+                        self.gen_block(arm.body);
+                        self.mv.visitJumpInsn(167, &end_label); 
+                        self.mv.visitLabel(&next_label3);
+                    } else if arm.variant_name == "_" {
+                        self.gen_block(arm.body);
+                        self.mv.visitJumpInsn(167, &end_label); 
+                    } else {
+                        var next_label = Label::new();
+                        let tag_key = sty + "#" + arm.variant_name;
+                        var vtag = -1;
+                        let vtag_found = self.variant_tags.get(tag_key);
+                        if let Some { value: t } = vtag_found {
+                            vtag = t;
+                        }
+                        if is_ref_type(sty) { self.mv.visitVarInsn(25, subj_slot); } else { self.mv.visitVarInsn(21, subj_slot); }
+                        self.mv.visitFieldInsn(180, self.qualify(sty), "tag", "I"); 
+                        self.mv.visitIntInsn(17, vtag); 
+                        self.mv.visitJumpInsn(160, &next_label); 
+
+                        let vfn_key = sty + "#" + arm.variant_name;
+                        let vfn_found = self.variant_field_names.get(vfn_key);
+                        let vft_found = self.variant_field_types.get(vfn_key);
+                        var variant_fnames = empty_str_vec4();
+                        var variant_ftypes = empty_str_vec4();
+                        var has_variant_fields = false;
+                        if let Some { value: vfn } = vfn_found {
+                            if let Some { value: vft } = vft_found {
+                                variant_fnames = vfn;
+                                variant_ftypes = vft;
+                                has_variant_fields = true;
+                            }
+                        }
+
+                        self.push_var_scope();
+                        var fj = 0;
+
+                        while fj < arm.bind_names.length() {
+
+                            var fname = "";
+                            if arm.is_positional {
+                                if has_variant_fields && fj < variant_fnames.length() {
+                                    fname = variant_fnames.get(fj);
+                                }
+                            } else {
+                                fname = arm.field_names.get(fj);
+                            }
+                            let bname = arm.bind_names.get(fj);
+                            var fty = self.field_type_of(sty, fname);
+                            if has_variant_fields {
+                                var vfi2 = 0;
+                                while vfi2 < variant_fnames.length() {
+                                    if variant_fnames.get(vfi2) == fname {
+                                        fty = variant_ftypes.get(vfi2);
+
+                                        if is_ranged_int_type_name_cg(fty) { fty = "Int"; }
+                                    }
+                                    vfi2 = vfi2 + 1;
+                                }
+                            }
+                            let fslot = self.alloc_slot(bname, fty);
+                            self.var_types.register(bname, fty);
+                            if is_ref_type(sty) { self.mv.visitVarInsn(25, subj_slot); } else { self.mv.visitVarInsn(21, subj_slot); }
+                            self.mv.visitFieldInsn(180, self.qualify(sty), arm.variant_name + "$" + fname, self.resolve_descriptor(fty)); 
+                            self.mv.visitVarInsn(store_opcode(fty), fslot);
+                            fj = fj + 1;
+                        }
+                        self.gen_block(arm.body);
+                        self.pop_var_scope();
+                        self.mv.visitJumpInsn(167, &end_label); 
+                        self.mv.visitLabel(&next_label);
+                    }
+                    i = i + 1;
+                }
+                self.mv.visitLabel(&end_label);
+                }
+            }
+
+            Throw { value, line } => {
+                self.mark_line(line);
+                let vty = self.gen_expr(value);
+                let tmp_slot = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                if is_ref_type(vty) { self.mv.visitVarInsn(58, tmp_slot); } else { self.mv.visitVarInsn(54, tmp_slot); } 
+                if vty == "String" {
+                    self.mv.visitTypeInsn(187, "java/lang/RuntimeException"); 
+                    self.mv.visitInsn(89); 
+                    self.mv.visitVarInsn(25, tmp_slot); 
+                    self.mv.visitMethodInsn(183, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false); 
+                    self.mv.visitInsn(191); 
+                } else {
+                    self.mv.visitVarInsn(25, tmp_slot); 
+                    self.mv.visitInsn(191); 
+                }
+            }
+
+            Break { line } => {
+                self.mark_line(line);
+                let target = self.cur_loop_end;
+                self.mv.visitJumpInsn(167, &target); 
+            }
+            Continue { line } => {
+                self.mark_line(line);
+                let target = self.cur_loop_start;
+                self.mv.visitJumpInsn(167, &target); 
+            }
+
+            Try { try_block, catches, finally_block, line } => {
+                self.mark_line(line);
+                var try_start = Label::new();
+                var try_end = Label::new();
+                var end_label = Label::new();
+                var handlers = empty_label_vec_cg();
+                var ci = 0;
+                while ci < catches.length() {
+                    handlers.push(Label::new());
+                    ci = ci + 1;
+                }
+                let has_finally = finally_block.length() > 0;
+                var finally_handler = Label::new();
+                var handler_region_end = Label::new();
+
+                self.mv.visitLabel(&try_start);
+                self.gen_block(try_block);
+                self.mv.visitLabel(&try_end);
+                if has_finally { self.gen_block_ref(&finally_block); }
+                self.mv.visitJumpInsn(167, &end_label); 
+                var ri = 0;
+                while ri < catches.length() {
+                    let cr = catches.get(ri);
+                    var binary_name = cr.catch_type;
+                    let bin_found = self.extern_binary.get(cr.catch_type);
+                    if let Some { value: b } = bin_found { binary_name = b; }
+                    self.mv.visitTryCatchBlock(&try_start, &try_end, &handlers.get(ri), binary_name);
+                    ri = ri + 1;
+                }
+                var hi = 0;
+                while hi < catches.length() {
+                    let c2 = catches.get(hi);
+                    let this_handler = handlers.get(hi);
+                    self.mv.visitLabel(&this_handler);
+                    
+                    self.push_var_scope();
+                    let catch_slot = self.alloc_slot(c2.catch_var, c2.catch_type);
+                    self.var_types.register(c2.catch_var, c2.catch_type);
+                    self.mv.visitVarInsn(58, catch_slot); 
+                    self.gen_block(c2.catch_block);
+                    self.pop_var_scope();
+                    if has_finally { self.gen_block_ref(&finally_block); }
+                    self.mv.visitJumpInsn(167, &end_label); 
+                    hi = hi + 1;
+                }
+                if has_finally {
+                    self.mv.visitLabel(&handler_region_end);
+
+                    self.mv.visitTryCatchBlock(&try_start, &handler_region_end, &finally_handler, null);
+                    self.mv.visitLabel(&finally_handler);
+                    let exc_slot = self.next_slot;
+                    self.next_slot = self.next_slot + 1;
+                    self.mv.visitVarInsn(58, exc_slot); 
+                    self.gen_block_ref(&finally_block);
+                    self.mv.visitVarInsn(25, exc_slot); 
+                    self.mv.visitInsn(191); 
+                }
+                self.mv.visitLabel(&end_label);
+            }
+
+            Defer { expr, line } => {
+                self.mark_line(line);
+                let dty = self.gen_expr(expr);
+                if dty == "Unit" {
+                } else if dty == "Long" || dty == "Double" {
+                    self.mv.visitInsn(88); 
+                } else {
+                    self.mv.visitInsn(87); 
+                }
+            }
+        }
+    }
+
+    fn gen_block(&mut self, stmts: Vec<Stmt>) {
+        self.push_var_scope();
+        var i = 0;
+        while i < stmts.length() {
+            self.gen_stmt(stmts.get(i));
+            i = i + 1;
+        }
+        self.pop_var_scope();
+    }
+
+    fn gen_block_ref(&mut self, stmts: &Vec<Stmt>) {
+        self.push_var_scope();
+        var i = 0;
+        while i < stmts.length() {
+            self.gen_stmt(stmts.get(i));
+            i = i + 1;
+        }
+        self.pop_var_scope();
+    }
+}

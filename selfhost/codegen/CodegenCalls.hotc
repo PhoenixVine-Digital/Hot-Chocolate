@@ -1,0 +1,634 @@
+module hc.selfhost.codegen;
+
+impl CodeGen {
+    fn finish_method_call(&mut self, rt0: String, method: String, args: Vec<Expr>) -> String {
+        
+        var rt = rt0;
+        var has_direct = false;
+        let direct_found = self.struct_methods.get(rt0 + "#" + method);
+        if let Some { value: dd } = direct_found { has_direct = true; }
+        if !has_direct {
+            let via_dyn_found = self.struct_methods.get("dyn " + rt0 + "#" + method);
+            if let Some { value: vd } = via_dyn_found { rt = "dyn " + rt0; }
+        }
+
+        if rt == "World" && method == "set_resource" {
+            self.mv.visitInsn(87); 
+            let arg0 = args.get(0);
+            var res_name = "";
+            match arg0 {
+                StructLit { name, field_names, field_values, generic_base } => { res_name = name; }
+                _ => {}
+            }
+            let arg0_2 = args.get(0); 
+            self.gen_expr(arg0_2);
+            self.mv.visitFieldInsn(179, self.owner, resource_field_name_ecs(res_name), self.resolve_descriptor(res_name)); 
+            return "Unit";
+        }
+
+        if rt == "World" && method == "spawn" {
+
+            self.mv.visitInsn(87); 
+            var sig = empty_str_vec4();
+            var ai = 0;
+            while ai < args.length() {
+                match args.get(ai) {
+                    StructLit { name, field_names, field_values, generic_base } => { sig.push(name); }
+                    _ => { throw CodegenError::new("codegen: 'world.spawn(...)' argument " + JString::valueOf(ai + 1) + " isn't a component struct literal -- Checker.hotc should have already rejected this"); }
+                }
+                ai = ai + 1;
+            }
+            let struct_name = archetype_struct_name_ecs(&sig);
+            let static_name = archetype_static_name_ecs(&sig);
+            let struct_desc = "L" + self.qualify(struct_name) + ";";
+
+            self.mv.visitFieldInsn(178, self.owner, "__next_entity_id", "I"); 
+            let eid_slot = self.next_slot;
+            self.next_slot = self.next_slot + 1;
+            self.mv.visitVarInsn(store_opcode("Int"), eid_slot); 
+            
+            self.mv.visitFieldInsn(178, self.owner, static_name, struct_desc); 
+            self.mv.visitFieldInsn(180, self.qualify(struct_name), "entities", self.resolve_descriptor("Vec$Int")); 
+            self.mv.visitVarInsn(load_opcode("Int"), eid_slot); 
+            self.gen_vec_push_ecs("Int");
+
+            var ci = 0;
+            while ci < sig.length() {
+                let comp_type = sig.get(ci);
+                let field_name = archetype_field_name_ecs(ci);
+                self.mv.visitFieldInsn(178, self.owner, static_name, struct_desc); 
+                self.mv.visitFieldInsn(180, self.qualify(struct_name), field_name, self.resolve_descriptor("Vec$" + comp_type)); 
+                self.gen_expr(args.get(ci));
+                self.gen_vec_push_ecs(comp_type);
+                self.mv.visitFieldInsn(178, self.owner, static_name, struct_desc); 
+                self.mv.visitFieldInsn(180, self.qualify(struct_name), archetype_field_changed_name_ecs(ci), self.resolve_descriptor("Vec$Bool")); 
+                self.mv.visitInsn(4); 
+                self.gen_vec_push_ecs("Bool");
+                ci = ci + 1;
+            }
+            
+            self.mv.visitVarInsn(load_opcode("Int"), eid_slot); 
+            self.mv.visitIntInsn(17, 1); 
+            self.mv.visitInsn(96); 
+            self.mv.visitFieldInsn(179, self.owner, "__next_entity_id", "I"); 
+
+            self.mv.visitFieldInsn(178, self.owner, "__entity_archetype_id", self.resolve_descriptor("Vec$Int")); 
+            self.mv.visitFieldInsn(178, self.owner, static_name, struct_desc); 
+            self.mv.visitFieldInsn(180, self.qualify(struct_name), "__id", "I"); 
+            self.gen_vec_push_ecs("Int");
+
+            self.mv.visitFieldInsn(178, self.owner, "__entity_row", self.resolve_descriptor("Vec$Int")); 
+            self.mv.visitFieldInsn(178, self.owner, static_name, struct_desc); 
+            self.mv.visitFieldInsn(180, self.qualify(struct_name), "entities", self.resolve_descriptor("Vec$Int")); 
+            self.gen_vec_length_ecs("Int");
+            self.mv.visitIntInsn(17, 1); 
+            self.mv.visitInsn(100); 
+            self.gen_vec_push_ecs("Int");
+            self.mv.visitVarInsn(load_opcode("Int"), eid_slot); 
+            return "Int";
+        }
+
+        if rt == "World" && method == "run_all" {
+            self.mv.visitInsn(87); 
+            let rdesc_found = self.fn_descs.get("__world_run_all");
+            var rdesc = "";
+            if let Some { value: rd } = rdesc_found { rdesc = rd; }
+            self.mv.visitMethodInsn(184, self.owner, "__world_run_all", rdesc, false); 
+            return "Unit";
+        }
+
+        if rt == "World" && method == "clear" {
+            self.mv.visitInsn(87); 
+            let cdesc_found = self.fn_descs.get("__world_clear");
+            var cdesc = "";
+            if let Some { value: cd } = cdesc_found { cdesc = cd; }
+            self.mv.visitMethodInsn(184, self.owner, "__world_clear", cdesc, false); 
+            return "Unit";
+        }
+        
+        if rt == "World" && (method == "count" || method == "ids") {
+            self.mv.visitInsn(87); 
+            var wq_op = method;
+            if args.length() == 1 {
+                match args.get(0) {
+                    Ident { name } => { wq_op = method + ":" + name; }
+                    _ => { throw CodegenError::new("codegen: 'world." + method + "(...)' argument isn't a bare component type name -- Checker.hotc should have already rejected this"); }
+                }
+            }
+            let wq_target = world_query_fn_name_ecs(wq_op);
+            let wq_desc_found = self.fn_descs.get(wq_target);
+            var wq_desc = "";
+            if let Some { value: wqd } = wq_desc_found { wq_desc = wqd; }
+            self.mv.visitMethodInsn(184, self.owner, wq_target, wq_desc, false); 
+            if method == "count" { return "Int"; }
+            return "Vec$Int";
+        }
+        
+        if rt == "World" && (method == "despawn" || method == "alive") {
+            self.mv.visitInsn(87); 
+            self.gen_expr(args.get(0)); 
+            let wo_target = "__world_" + method;
+            let wo_desc_found = self.fn_descs.get(wo_target);
+            var wo_desc = "";
+            if let Some { value: wd } = wo_desc_found { wo_desc = wd; }
+            self.mv.visitMethodInsn(184, self.owner, wo_target, wo_desc, false); 
+            if method == "alive" { return "Bool"; }
+            return "Unit";
+        }
+        if rt == "World" && method == "shutdown" {
+            self.mv.visitInsn(87); 
+            let sdesc_found = self.fn_descs.get("__world_shutdown");
+            var sdesc = "";
+            if let Some { value: sd } = sdesc_found { sdesc = sd; }
+            self.mv.visitMethodInsn(184, self.owner, "__world_shutdown", sdesc, false); 
+            return "Unit";
+        }
+
+        if rt == "World" && method == "add" {
+            self.mv.visitInsn(87); 
+            var add_comp_type = "";
+            match args.get(1) {
+                StructLit { name, field_names, field_values, generic_base } => { add_comp_type = name; }
+                _ => { throw CodegenError::new("codegen: 'world.add(...)' argument 2 isn't a component struct literal -- Checker.hotc should have already rejected this"); }
+            }
+            self.gen_expr(args.get(0)); 
+            self.gen_expr(args.get(1)); 
+            let add_target = "__world_add_" + add_comp_type;
+            let add_desc_found = self.fn_descs.get(add_target);
+            var add_desc = "";
+            if let Some { value: ad } = add_desc_found { add_desc = ad; }
+            self.mv.visitMethodInsn(184, self.owner, add_target, add_desc, false); 
+            return "Unit";
+        }
+        if rt == "World" && method == "remove" {
+            self.mv.visitInsn(87); 
+            var remove_comp_type = "";
+            match args.get(1) {
+                Ident { name } => { remove_comp_type = name; }
+                _ => { throw CodegenError::new("codegen: 'world.remove(...)' argument 2 isn't a bare component type name -- Checker.hotc should have already rejected this"); }
+            }
+            self.gen_expr(args.get(0)); 
+            let remove_target = "__world_remove_" + remove_comp_type;
+            let remove_desc_found = self.fn_descs.get(remove_target);
+            var remove_desc = "";
+            if let Some { value: rd2 } = remove_desc_found { remove_desc = rd2; }
+            self.mv.visitMethodInsn(184, self.owner, remove_target, remove_desc, false); 
+            return "Unit";
+        }
+
+        if rt == "World" && method == "get" {
+            self.mv.visitInsn(87); 
+            let get_t = option_inner_type_cg(self.ret_ty);
+            self.gen_expr(args.get(0)); 
+            let get_target = world_get_fn_name_ecs(get_t);
+            let get_desc_found = self.fn_descs.get(get_target);
+            var get_desc = "";
+            if let Some { value: gd } = get_desc_found { get_desc = gd; }
+            self.mv.visitMethodInsn(184, self.owner, get_target, get_desc, false); 
+            return "Option$" + get_t;
+        }
+        let mkey = rt + "#" + method;
+        let mdesc_found = self.struct_methods.get(mkey);
+        if let Some { value: mdesc } = mdesc_found {
+
+            var raw_struct_param_types = empty_str_vec4();
+            let rspt_found = self.struct_method_param_types.get(mkey);
+            if let Some { value: rspt } = rspt_found { raw_struct_param_types = rspt; }
+            var mi = 0;
+            while mi < args.length() {
+                let a2 = args.get(mi);
+                match a2 {
+                    Lambda { params, body } => {
+                        var starget_ty = "";
+                        if mi < raw_struct_param_types.length() { starget_ty = raw_struct_param_types.get(mi); }
+
+                        if is_dyn_type_name_cg(starget_ty) && is_phoenix_background_iface_cg(dyn_interface_name_cg(starget_ty)) {
+                            var captured = empty_str_vec4();
+                            self.collect_lambda_captures_stmts(&body, &params, &mut captured);
+                            var cci = 0;
+                            while cci < captured.length() {
+                                let cname = captured.get(cci);
+                                let cty_found = self.lookup_type(cname);
+                                if let Some { value: cty } = cty_found {
+                                    if !is_sendable_type_cg(cty, &self.sendable_structs) {
+                                        throw CodegenError::new("capturing '" + cname + "' (type " + cty + ") into a background task isn't allowed -- background tasks can only capture Int/Bool/Long/Float/Double/String or a struct marked '@sendable' (see README's own \"Compile-time concurrency safety\" section)");
+                                    }
+                                }
+                                cci = cci + 1;
+                            }
+                        }
+                        self.gen_lambda(params, body, starget_ty);
+                    }
+                    ExternStaticFieldGet { type_name, field } => {
+                        if self.is_method_ref_candidate_cg(type_name, field) {
+                            var starget_tyb = "";
+                            if mi < raw_struct_param_types.length() { starget_tyb = raw_struct_param_types.get(mi); }
+                            self.gen_method_ref(type_name, field, starget_tyb);
+                        } else {
+                            self.gen_expr(a2);
+                        }
+                    }
+                    _ => { self.gen_expr(a2); }
+                }
+                mi = mi + 1;
+            }
+
+            if is_dyn_type_name_cg(rt) {
+
+                var iface_owner = dyn_interface_name_cg(rt);
+                let extern_iface_owner_found = self.extern_binary.get(iface_owner);
+                if let Some { value: eio } = extern_iface_owner_found {
+                    iface_owner = eio;
+                } else {
+                    iface_owner = self.qualify(iface_owner);
+                }
+                self.mv.visitMethodInsn(185, iface_owner, method, mdesc, true); 
+            } else {
+                self.mv.visitMethodInsn(182, self.qualify(rt), method, mdesc, false); 
+            }
+            let mret_found = self.struct_method_rettys.get(mkey);
+            if let Some { value: mret } = mret_found {
+                return mret;
+            }
+            return "Int";
+        }
+        let ebinary_found = self.extern_binary.get(rt);
+        if let Some { value: ebinary } = ebinary_found {
+
+            let emkey0 = rt + "#" + method + "#" + arity_str_cg(args.length());
+            var earg_types = empty_str_vec4();
+            if args_has_lambda_cg(&args) {
+
+                var raw_param_types = empty_str_vec4();
+                let rpt_found = self.extern_method_param_types.get(emkey0);
+                if let Some { value: rpt } = rpt_found { raw_param_types = rpt; }
+                var ei = 0;
+                while ei < args.length() {
+                    let a = args.get(ei);
+                    var at = "";
+                    match a {
+                        Lambda { params, body } => {
+                            var target_ty = "";
+                            if ei < raw_param_types.length() { target_ty = raw_param_types.get(ei); }
+
+                            if is_dyn_type_name_cg(target_ty) && is_phoenix_background_iface_cg(dyn_interface_name_cg(target_ty)) {
+                                var captured2 = empty_str_vec4();
+                                self.collect_lambda_captures_stmts(&body, &params, &mut captured2);
+                                var cci2 = 0;
+                                while cci2 < captured2.length() {
+                                    let cname2 = captured2.get(cci2);
+                                    let cty_found2 = self.lookup_type(cname2);
+                                    if let Some { value: cty2 } = cty_found2 {
+                                        if !is_sendable_type_cg(cty2, &self.sendable_structs) {
+                                            throw CodegenError::new("capturing '" + cname2 + "' (type " + cty2 + ") into a background task isn't allowed -- background tasks can only capture Int/Bool/Long/Float/Double/String or a struct marked '@sendable' (see README's own \"Compile-time concurrency safety\" section)");
+                                        }
+                                    }
+                                    cci2 = cci2 + 1;
+                                }
+                            }
+                            at = self.gen_lambda(params, body, target_ty);
+                        }
+                        ExternStaticFieldGet { type_name, field } => {
+                            if self.is_method_ref_candidate_cg(type_name, field) {
+                                var target_tyb = "";
+                                if ei < raw_param_types.length() { target_tyb = raw_param_types.get(ei); }
+                                at = self.gen_method_ref(type_name, field, target_tyb);
+                            } else {
+                                at = self.gen_expr(a);
+                            }
+                        }
+                        _ => { at = self.gen_expr(a); }
+                    }
+                    earg_types.push(at);
+                    ei = ei + 1;
+                }
+            } else {
+                var ei = 0;
+                while ei < args.length() {
+                    let at = self.gen_expr(args.get(ei));
+                    earg_types.push(at);
+                    ei = ei + 1;
+                }
+            }
+            let emkey = emkey0;
+            let sig_emkey = emkey + "#" + join_type_names_cg(earg_types);
+            var edesc_found = self.extern_method_descs.get(sig_emkey);
+            var e_known = false;
+            var lookup_key = sig_emkey;
+            if let Some { value: d1 } = edesc_found { e_known = true; }
+            if !e_known {
+                edesc_found = self.extern_method_descs.get(emkey);
+                lookup_key = emkey;
+            }
+            var edesc = "";
+            if let Some { value: d } = edesc_found {
+                edesc = d;
+                e_known = true;
+            }
+            if !e_known {
+                throw CodegenError::new("codegen: unknown method '" + method + "' on extern class '" + rt + "'");
+            }
+
+            var rt_is_iface = 0;
+            let iface_found = self.extern_is_interface.get(rt);
+            if let Some { value: ifv } = iface_found { rt_is_iface = ifv; }
+            if rt_is_iface == 1 {
+                self.mv.visitMethodInsn(185, ebinary, method, edesc, true); 
+            } else {
+                self.mv.visitMethodInsn(182, ebinary, method, edesc, false); 
+            }
+            let ert_found = self.extern_method_rettys.get(lookup_key);
+            if let Some { value: ert } = ert_found {
+                return ert;
+            }
+            return "Int";
+        }
+        if rt != "String" {
+
+            let ext_desc_found = self.fn_descs.get(method);
+            var ext_known = false;
+            if let Some { value: extd } = ext_desc_found { ext_known = true; }
+            if ext_known {
+                var ext_param_types = empty_str_vec4();
+                let ext_pt_found = self.fn_param_types.get(method);
+                if let Some { value: extpt } = ext_pt_found { ext_param_types = extpt; }
+                if ext_param_types.length() == args.length() + 1 {
+                    var exi = 0;
+                    while exi < args.length() {
+                        self.gen_expr(args.get(exi));
+                        exi = exi + 1;
+                    }
+                    let ext_desc = self.fn_descs.get(method);
+                    var ext_desc_str = "";
+                    if let Some { value: eds } = ext_desc { ext_desc_str = eds; }
+                    self.mv.visitMethodInsn(184, self.owner, method, ext_desc_str, false); 
+                    let ext_rt_found = self.fn_ret_tys.get(method);
+                    if let Some { value: ext_rt } = ext_rt_found {
+                        return ext_rt;
+                    }
+                    return "Int";
+                }
+            }
+            throw CodegenError::new("codegen for 'MethodCall' to '" + method + "' not implemented this phase (receiver was " + rt + ", not String, and no user-defined method by that name exists on it)");
+        }
+        let argc = args.length();
+        if method == "length" {
+            if argc != 0 { throw CodegenError::new("'length' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "length", "()I", false);
+            return "Int";
+        } else if method == "toUpperCase" {
+            if argc != 0 { throw CodegenError::new("'toUpperCase' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "toUpperCase", "()Ljava/lang/String;", false);
+            return "String";
+        } else if method == "toLowerCase" {
+            if argc != 0 { throw CodegenError::new("'toLowerCase' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "toLowerCase", "()Ljava/lang/String;", false);
+            return "String";
+        } else if method == "trim" {
+            if argc != 0 { throw CodegenError::new("'trim' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "trim", "()Ljava/lang/String;", false);
+            return "String";
+        } else if method == "contains" {
+            if argc != 1 { throw CodegenError::new("'contains' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "contains", "(Ljava/lang/CharSequence;)Z", false);
+            return "Bool";
+        } else if method == "indexOf" {
+            if argc != 1 && argc != 2 { throw CodegenError::new("'indexOf' takes one argument (the text) or two (the text and where to start)"); }
+            self.gen_expr(args.get(0));
+            if argc == 2 {
+                self.gen_expr(args.get(1));
+                self.mv.visitMethodInsn(182, "java/lang/String", "indexOf", "(Ljava/lang/String;I)I", false);
+                return "Int";
+            }
+            self.mv.visitMethodInsn(182, "java/lang/String", "indexOf", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "codePointAt" {
+            if argc != 1 { throw CodegenError::new("'codePointAt' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "codePointAt", "(I)I", false);
+            return "Int";
+        } else if method == "substring" {
+            if argc != 1 && argc != 2 { throw CodegenError::new("'substring' takes one argument (the start, to the end of the string) or two (the start and the end)"); }
+            self.gen_expr(args.get(0));
+            if argc == 1 {
+                self.mv.visitMethodInsn(182, "java/lang/String", "substring", "(I)Ljava/lang/String;", false);
+                return "String";
+            }
+            self.gen_expr(args.get(1));
+            self.mv.visitMethodInsn(182, "java/lang/String", "substring", "(II)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "split" {
+            if argc != 1 { throw CodegenError::new("'split' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "split", "(Ljava/lang/String;)[Ljava/lang/String;", false);
+            return "[String]";
+        } else if method == "compareTo" {
+            if argc != 1 { throw CodegenError::new("'compareTo' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "compareTo", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "compareToIgnoreCase" {
+            if argc != 1 { throw CodegenError::new("'compareToIgnoreCase' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "compareToIgnoreCase", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "equalsIgnoreCase" {
+            if argc != 1 { throw CodegenError::new("'equalsIgnoreCase' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "equalsIgnoreCase", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "startsWith" {
+            if argc != 1 && argc != 2 { throw CodegenError::new("'startsWith' takes one argument (the prefix) or two (the prefix and the offset to look at)"); }
+            self.gen_expr(args.get(0));
+            if argc == 2 {
+                self.gen_expr(args.get(1));
+                self.mv.visitMethodInsn(182, "java/lang/String", "startsWith", "(Ljava/lang/String;I)Z", false);
+                return "Bool";
+            }
+            self.mv.visitMethodInsn(182, "java/lang/String", "startsWith", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "endsWith" {
+            if argc != 1 { throw CodegenError::new("'endsWith' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "endsWith", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "lastIndexOf" {
+            if argc != 1 && argc != 2 { throw CodegenError::new("'lastIndexOf' takes one argument (the text) or two (the text and where to start searching backwards)"); }
+            self.gen_expr(args.get(0));
+            if argc == 2 {
+                self.gen_expr(args.get(1));
+                self.mv.visitMethodInsn(182, "java/lang/String", "lastIndexOf", "(Ljava/lang/String;I)I", false);
+                return "Int";
+            }
+            self.mv.visitMethodInsn(182, "java/lang/String", "lastIndexOf", "(Ljava/lang/String;)I", false);
+            return "Int";
+        } else if method == "repeat" {
+            if argc != 1 { throw CodegenError::new("'repeat' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "repeat", "(I)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "replace" {
+            if argc != 2 { throw CodegenError::new("'replace' takes exactly two arguments"); }
+            self.gen_expr(args.get(0));
+            self.gen_expr(args.get(1));
+            self.mv.visitMethodInsn(182, "java/lang/String", "replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "isEmpty" {
+            if argc != 0 { throw CodegenError::new("'isEmpty' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "isEmpty", "()Z", false);
+            return "Bool";
+        } else if method == "matches" {
+            if argc != 1 { throw CodegenError::new("'matches' takes exactly one argument (a regular expression the whole string must fit)"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "matches", "(Ljava/lang/String;)Z", false);
+            return "Bool";
+        } else if method == "replaceAll" || method == "replaceFirst" {
+            if argc != 2 { throw CodegenError::new("'" + method + "' takes exactly two arguments (a regular expression and what to put instead)"); }
+            self.gen_expr(args.get(0));
+            self.gen_expr(args.get(1));
+            self.mv.visitMethodInsn(182, "java/lang/String", method, "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "strip" || method == "stripLeading" || method == "stripTrailing" {
+            if argc != 0 { throw CodegenError::new("'" + method + "' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", method, "()Ljava/lang/String;", false);
+            return "String";
+        } else if method == "isBlank" {
+            if argc != 0 { throw CodegenError::new("'isBlank' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "isBlank", "()Z", false);
+            return "Bool";
+        } else if method == "concat" {
+            if argc != 1 { throw CodegenError::new("'concat' takes exactly one argument"); }
+            self.gen_expr(args.get(0));
+            self.mv.visitMethodInsn(182, "java/lang/String", "concat", "(Ljava/lang/String;)Ljava/lang/String;", false);
+            return "String";
+        } else if method == "hashCode" {
+            if argc != 0 { throw CodegenError::new("'hashCode' takes no arguments"); }
+            self.mv.visitMethodInsn(182, "java/lang/String", "hashCode", "()I", false);
+            return "Int";
+        } else {
+            throw CodegenError::new("codegen for String method '" + method + "' not implemented this phase");
+        }
+    }
+
+    fn gen_safe_call(&mut self, recv: &Expr, method: String, args: Vec<Expr>) -> String {
+        let rt = self.gen_expr(recv);
+        self.mv.visitInsn(89); 
+        var null_label = Label::new();
+        var end_label = Label::new();
+        self.mv.visitJumpInsn(198, &null_label); 
+        var base = rt;
+        if is_nullable_type_name_cg(rt) { base = strip_nullable_cg(rt); }
+        let result_ty = self.finish_method_call(base, method, args);
+        self.mv.visitJumpInsn(167, &end_label); 
+        self.mv.visitLabel(&null_label);
+
+        self.mv.visitInsn(87); 
+        self.mv.visitInsn(1); 
+        self.mv.visitLabel(&end_label);
+        if is_nullable_type_name_cg(result_ty) { return result_ty; }
+        return result_ty + "?";
+    }
+
+    fn gen_safe_field_access(&mut self, recv: &Expr, field: String) -> String {
+        let rt = self.gen_expr(recv);
+        self.mv.visitInsn(89); 
+        var null_label = Label::new();
+        var end_label = Label::new();
+        self.mv.visitJumpInsn(198, &null_label); 
+        var base = rt;
+        if is_nullable_type_name_cg(rt) { base = strip_nullable_cg(rt); }
+        let result_ty = self.finish_field_access(base, field);
+        self.mv.visitJumpInsn(167, &end_label); 
+        self.mv.visitLabel(&null_label);
+
+        self.mv.visitInsn(87); 
+        self.mv.visitInsn(1); 
+        self.mv.visitLabel(&end_label);
+        if is_nullable_type_name_cg(result_ty) { return result_ty; }
+        return result_ty + "?";
+    }
+
+    fn gen_elvis(&mut self, left: &Expr, right: &Expr) -> String {
+        let lt = self.gen_expr(left);
+        self.mv.visitInsn(89); 
+        var null_label = Label::new();
+        var end_label = Label::new();
+        self.mv.visitJumpInsn(198, &null_label); 
+        self.mv.visitJumpInsn(167, &end_label); 
+        self.mv.visitLabel(&null_label);
+        self.mv.visitInsn(87); 
+        let rt = self.gen_expr(right);
+        self.mv.visitLabel(&end_label);
+        return rt;
+    }
+
+    fn is_enum_type(&mut self, type_name: String) -> Bool {
+        let found = self.enum_names.get(type_name);
+        if let Some { value: v } = found {
+            return true;
+        }
+        return false;
+    }
+
+    fn resolve_descriptor(&mut self, name0: String) -> String {
+
+        var name = name0;
+        if is_nullable_type_name_cg(name) { name = strip_nullable_cg(name); }
+        if name == "String" { return "Ljava/lang/String;"; }
+        if name == "Unit" { return "V"; }
+        if name == "Int" { return "I"; }
+
+        if is_ranged_int_type_name_cg(name) { return "I"; }
+
+        if name == "Bool" { return "I"; }
+        if name == "Long" { return "J"; } 
+        if name == "Float" { return "F"; }
+        if name == "Double" { return "D"; }
+        if name == "Char" { return "C"; }
+        if name == "Byte" { return "B"; }
+        if is_array_type_name_cg(name) {
+            let inner = array_elem_type_name_cg(name);
+            return "[" + self.resolve_descriptor(inner);
+        }
+        if is_dyn_type_name_cg(name) {
+
+            let bare = dyn_interface_name_cg(name);
+            let extern_iface_found = self.extern_binary.get(bare);
+            if let Some { value: eb } = extern_iface_found {
+                return "L" + eb + ";";
+            }
+            return "L" + self.qualify(bare) + ";";
+        }
+        if is_arena_type_name_cg(name) {
+            return "Ljava/lang/foreign/MemorySegment;"; 
+        }
+        let found = self.extern_binary.get(name);
+        if let Some { value: b } = found {
+            return "L" + b + ";";
+        }
+        return "L" + self.qualify(name) + ";";
+    }
+
+    fn resolve_elem_class_name(&mut self, ty: String) -> String {
+        if ty == "String" { return "java/lang/String"; }
+        if is_array_type_name_cg(ty) { return self.resolve_descriptor(ty); }
+        
+        if is_dyn_type_name_cg(ty) { return self.resolve_elem_class_name(dyn_interface_name_cg(ty)); }
+        let found = self.extern_binary.get(ty);
+        if let Some { value: b } = found {
+            return b;
+        }
+        return self.qualify(ty);
+    }
+
+    fn qualify(&mut self, name: String) -> String {
+        var base = name;
+        if is_mono_name_cg(name) { base = mono_base_cg(name); }
+        let found = self.module_of.get(base);
+        if let Some { value: m } = found {
+            return dot_to_slash_cg(m) + "/" + name;
+        }
+        return name;
+    }
+}

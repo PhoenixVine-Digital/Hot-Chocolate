@@ -1,0 +1,492 @@
+module hc.selfhost.codegen;
+
+impl CodeGen {
+
+    fn gen_cast(&mut self, expr: &Expr, target_type: String) -> String {
+        
+        if is_array_type_name_cg(target_type) {
+            var is_empty_literal = false;
+            match expr {
+                ArrayLit { elements } => { if elements.length() == 0 { is_empty_literal = true; } }
+                _ => {}
+            }
+            if is_empty_literal {
+                let cast_elem_ty = array_elem_type_name_cg(target_type);
+                self.mv.visitIntInsn(17, 0); 
+                let cast_atype = newarray_atype_cg(cast_elem_ty);
+                if cast_atype >= 0 {
+                    self.mv.visitIntInsn(188, cast_atype); 
+                } else {
+                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(cast_elem_ty)); 
+                }
+                return target_type;
+            }
+        }
+        let inner_ty = self.gen_expr(expr);
+        if inner_ty == target_type { return target_type; }
+        if inner_ty == "Int" && target_type == "Long" { self.mv.visitInsn(133); return "Long"; } 
+        if inner_ty == "Int" && target_type == "Float" { self.mv.visitInsn(134); return "Float"; } 
+        if inner_ty == "Int" && target_type == "Double" { self.mv.visitInsn(135); return "Double"; } 
+        if inner_ty == "Long" && target_type == "Int" { self.mv.visitInsn(136); return "Int"; } 
+        if inner_ty == "Long" && target_type == "Float" { self.mv.visitInsn(137); return "Float"; } 
+        if inner_ty == "Long" && target_type == "Double" { self.mv.visitInsn(138); return "Double"; } 
+        if inner_ty == "Float" && target_type == "Int" { self.mv.visitInsn(139); return "Int"; } 
+        if inner_ty == "Float" && target_type == "Long" { self.mv.visitInsn(140); return "Long"; } 
+        if inner_ty == "Float" && target_type == "Double" { self.mv.visitInsn(141); return "Double"; } 
+        if inner_ty == "Double" && target_type == "Int" { self.mv.visitInsn(142); return "Int"; } 
+        if inner_ty == "Double" && target_type == "Long" { self.mv.visitInsn(143); return "Long"; } 
+        if inner_ty == "Double" && target_type == "Float" { self.mv.visitInsn(144); return "Float"; } 
+
+        if inner_ty == "Int" && target_type == "Char" { self.mv.visitInsn(146); return "Char"; } 
+        if inner_ty == "Int" && target_type == "Byte" { self.mv.visitInsn(145); return "Byte"; } 
+        if inner_ty == "Char" && target_type == "Int" { return "Int"; }
+        if inner_ty == "Byte" && target_type == "Int" { return "Int"; }
+
+        if inner_ty == "Char" && target_type == "Byte" { self.mv.visitInsn(145); return "Byte"; } 
+        if inner_ty == "Byte" && target_type == "Char" { self.mv.visitInsn(146); return "Char"; } 
+
+        if !is_ref_type(inner_ty) && is_ref_type(target_type) {
+            self.mv.visitMethodInsn(184, box_class_for(inner_ty), "valueOf", box_desc_for(inner_ty), false); 
+            return target_type;
+        }
+        if is_ref_type(inner_ty) && !is_ref_type(target_type) {
+            let box_cls = box_class_for(target_type);
+            self.mv.visitTypeInsn(192, box_cls); 
+            self.mv.visitMethodInsn(182, box_cls, unbox_method_for(target_type), unbox_desc_for(target_type), false); 
+            return target_type;
+        }
+
+        if is_ref_type(target_type) {
+            self.mv.visitTypeInsn(192, self.resolve_elem_class_name(target_type)); 
+        }
+        return target_type;
+    }
+
+    fn gen_is(&mut self, expr: &Expr, target_type: String) -> String {
+        self.gen_expr(expr);
+        self.mv.visitTypeInsn(193, self.resolve_elem_class_name(target_type)); 
+        return "Bool";
+    }
+
+    fn gen_try_op(&mut self, expr: &Expr) -> String {
+        let sty = self.gen_expr(expr);
+        let subj_slot = self.next_slot;
+        self.next_slot = self.next_slot + 1;
+        self.mv.visitVarInsn(58, subj_slot); 
+
+        var ok_tag = 0;
+        let ok_tag_found = self.variant_tags.get(sty + "#Ok");
+        if let Some { value: t } = ok_tag_found { ok_tag = t; }
+
+        var ok_label = Label::new();
+        self.mv.visitVarInsn(25, subj_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(sty), "tag", "I"); 
+        self.mv.visitIntInsn(17, ok_tag); 
+        self.mv.visitJumpInsn(159, &ok_label); 
+
+        var err_ftype = self.field_type_of(sty, "error");
+        let vfn_err = self.variant_field_names.get(sty + "#Err");
+        let vft_err = self.variant_field_types.get(sty + "#Err");
+        if let Some { value: vfnames } = vfn_err {
+            if let Some { value: vftypes } = vft_err {
+                var vi = 0;
+                while vi < vfnames.length() {
+                    if vfnames.get(vi) == "error" { err_ftype = vftypes.get(vi); }
+                    vi = vi + 1;
+                }
+            }
+        }
+        self.mv.visitVarInsn(25, subj_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(sty), "Err$error", self.resolve_descriptor(err_ftype)); 
+        let err_slot = self.alloc_slot("$try_err", err_ftype);
+        self.var_types.register("$try_err", err_ftype);
+        self.mv.visitVarInsn(store_opcode(err_ftype), err_slot);
+        var err_field_names = vec_of("error");
+        var err_field_values = vec_of(Ident { name: "$try_err" });
+        self.gen_variant_construct(self.ret_ty, "Err", err_field_names, err_field_values);
+        self.mv.visitInsn(176); 
+
+        self.mv.visitLabel(&ok_label);
+        var ok_ftype = self.field_type_of(sty, "value");
+        let vfn_ok = self.variant_field_names.get(sty + "#Ok");
+        let vft_ok = self.variant_field_types.get(sty + "#Ok");
+        if let Some { value: vfnames2 } = vfn_ok {
+            if let Some { value: vftypes2 } = vft_ok {
+                var vi2 = 0;
+                while vi2 < vfnames2.length() {
+                    if vfnames2.get(vi2) == "value" { ok_ftype = vftypes2.get(vi2); }
+                    vi2 = vi2 + 1;
+                }
+            }
+        }
+        self.mv.visitVarInsn(25, subj_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(sty), "Ok$value", self.resolve_descriptor(ok_ftype)); 
+        return ok_ftype;
+    }
+
+    fn gen_numeric_convert(&mut self, from: String, to: String) {
+        if from == "Int" && to == "Float" { self.mv.visitInsn(134); return; } 
+        if from == "Int" && to == "Double" { self.mv.visitInsn(135); return; } 
+        if from == "Long" && to == "Float" { self.mv.visitInsn(137); return; } 
+        if from == "Long" && to == "Double" { self.mv.visitInsn(138); return; } 
+        if from == "Float" && to == "Double" { self.mv.visitInsn(141); return; } 
+    }
+
+    fn gen_widen_numeric_pair(&mut self, lt: String, rt: String) -> String {
+        if lt == rt { return lt; }
+        let widened = numeric_widen_result_cg(lt, rt);
+        if widened == "" { return lt; }
+        if rt != widened {
+            self.gen_numeric_convert(rt, widened);
+        }
+        let right_slot = self.next_slot;
+        if widened == "Long" || widened == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
+        self.mv.visitVarInsn(store_opcode(widened), right_slot);
+        if lt != widened {
+            self.gen_numeric_convert(lt, widened);
+        }
+        self.mv.visitVarInsn(load_opcode(widened), right_slot);
+        return widened;
+    }
+
+    fn try_gen_operator_overload(&mut self, op: String, lt: String, rt: String) -> Option<String> {
+        let opm = operator_method_name_cg(op);
+        if opm == "" { return none_string2(); }
+        var mkey = lt + "#" + opm;
+        var jvm_name = opm;
+        
+        let mixed_key = lt + "#" + opm + "$" + rt;
+        let mixed_found = self.struct_methods.get(mixed_key);
+        if let Some { value: mixed_desc } = mixed_found {
+            mkey = mixed_key;
+            jvm_name = opm + "$" + rt;
+        }
+        let mdesc_found = self.struct_methods.get(mkey);
+        if let Some { value: mdesc } = mdesc_found {
+            self.mv.visitMethodInsn(182, self.qualify(lt), jvm_name, mdesc, false); 
+            if op == "!=" {
+                self.mv.visitIntInsn(17, 1);
+                self.mv.visitInsn(130); 
+            }
+            if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" { return some_string2("Bool"); }
+            let mret_found = self.struct_method_rettys.get(mkey);
+            if let Some { value: mret } = mret_found { return some_string2(mret); }
+            return some_string2("Int");
+        }
+        return none_string2();
+    }
+
+    fn gen_binary(&mut self, op: String, left: &Expr, right: &Expr) -> String {
+        if op == "+" {
+            let lt = self.gen_expr(left);
+            let rt = self.gen_expr(right);
+            if lt == "String" || rt == "String" {
+
+                self.mv.visitMethodInsn(182, "java/lang/String", "concat", "(Ljava/lang/String;)Ljava/lang/String;", false); 
+                return "String";
+            }
+            let overload = self.try_gen_operator_overload(op, lt, rt);
+            if let Some { value: ort } = overload { return ort; }
+
+            let widened = self.gen_widen_numeric_pair(lt, rt);
+            if widened == "Long" { self.mv.visitInsn(97); return "Long"; } 
+            if widened == "Float" { self.mv.visitInsn(98); return "Float"; } 
+            if widened == "Double" { self.mv.visitInsn(99); return "Double"; } 
+            self.mv.visitInsn(96); 
+
+            return widened;
+        } else if op == "-" {
+            let lt2 = self.gen_expr(left); let rt2 = self.gen_expr(right);
+            let overload2 = self.try_gen_operator_overload(op, lt2, rt2);
+            if let Some { value: ort2 } = overload2 { return ort2; }
+            let widened2 = self.gen_widen_numeric_pair(lt2, rt2);
+            if widened2 == "Long" { self.mv.visitInsn(101); return "Long"; } 
+            if widened2 == "Float" { self.mv.visitInsn(102); return "Float"; } 
+            if widened2 == "Double" { self.mv.visitInsn(103); return "Double"; } 
+            self.mv.visitInsn(100); return widened2; 
+        } else if op == "*" {
+            let lt3 = self.gen_expr(left); let rt3 = self.gen_expr(right);
+            let overload3 = self.try_gen_operator_overload(op, lt3, rt3);
+            if let Some { value: ort3 } = overload3 { return ort3; }
+            let widened3 = self.gen_widen_numeric_pair(lt3, rt3);
+            if widened3 == "Long" { self.mv.visitInsn(105); return "Long"; } 
+            if widened3 == "Float" { self.mv.visitInsn(106); return "Float"; } 
+            if widened3 == "Double" { self.mv.visitInsn(107); return "Double"; } 
+            self.mv.visitInsn(104); return widened3; 
+        } else if op == "/" {
+            let lt4 = self.gen_expr(left); let rt4 = self.gen_expr(right);
+            let overload4 = self.try_gen_operator_overload(op, lt4, rt4);
+            if let Some { value: ort4 } = overload4 { return ort4; }
+            let widened4 = self.gen_widen_numeric_pair(lt4, rt4);
+            if widened4 == "Long" { self.mv.visitInsn(109); return "Long"; } 
+            if widened4 == "Float" { self.mv.visitInsn(110); return "Float"; } 
+            if widened4 == "Double" { self.mv.visitInsn(111); return "Double"; } 
+            self.mv.visitInsn(108); return widened4; 
+        } else if op == "%" {
+            let lt5 = self.gen_expr(left); let rt5 = self.gen_expr(right);
+            let overload5 = self.try_gen_operator_overload(op, lt5, rt5);
+            if let Some { value: ort5 } = overload5 { return ort5; }
+            let widened5 = self.gen_widen_numeric_pair(lt5, rt5);
+            if widened5 == "Long" { self.mv.visitInsn(113); return "Long"; } 
+            if widened5 == "Float" { self.mv.visitInsn(114); return "Float"; } 
+            if widened5 == "Double" { self.mv.visitInsn(115); return "Double"; } 
+            self.mv.visitInsn(112); return widened5; 
+        } else if op == "&" || op == "|" || op == "^" {
+
+            let lt6 = self.gen_expr(left);
+            let rt6 = self.gen_expr(right);
+            if lt6 == "Long" && rt6 == "Long" {
+                if op == "&" { self.mv.visitInsn(127); } else if op == "|" { self.mv.visitInsn(129); } else { self.mv.visitInsn(131); } 
+                return "Long";
+            }
+            if op == "&" { self.mv.visitInsn(126); } else if op == "|" { self.mv.visitInsn(128); } else { self.mv.visitInsn(130); } 
+            return lt6;
+        } else if op == "<<" || op == ">>" || op == ">>>" {
+
+            let lts = self.gen_expr(left);
+            let rts = self.gen_expr(right);
+            if lts == "Long" {
+                if op == "<<" { self.mv.visitInsn(121); } else if op == ">>" { self.mv.visitInsn(123); } else { self.mv.visitInsn(125); } 
+                return "Long";
+            }
+            if op == "<<" { self.mv.visitInsn(120); } else if op == ">>" { self.mv.visitInsn(122); } else { self.mv.visitInsn(124); } 
+            return lts;
+        } else if op == "&&" {
+            
+            self.gen_expr(left);
+            var false_label = Label::new();
+            var end_label = Label::new();
+            self.mv.visitJumpInsn(153, &false_label); 
+            self.gen_expr(right);
+            self.mv.visitJumpInsn(167, &end_label); 
+            self.mv.visitLabel(&false_label);
+            self.mv.visitInsn(3); 
+            self.mv.visitLabel(&end_label);
+            return "Bool";
+        } else if op == "||" {
+            
+            self.gen_expr(left);
+            var true_label = Label::new();
+            var end_label = Label::new();
+            self.mv.visitJumpInsn(154, &true_label); 
+            self.gen_expr(right);
+            self.mv.visitJumpInsn(167, &end_label); 
+            self.mv.visitLabel(&true_label);
+            self.mv.visitInsn(4); 
+            self.mv.visitLabel(&end_label);
+            return "Bool";
+        } else {
+            let lt = self.gen_expr(left);
+            let rt = self.gen_expr(right);
+            if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+                let overload6 = self.try_gen_operator_overload(op, lt, rt);
+                if let Some { value: ort6 } = overload6 { return ort6; }
+            }
+
+            var lt_str_base = lt;
+            if is_nullable_type_name_cg(lt) { lt_str_base = strip_nullable_cg(lt); }
+            var rt_str_base = rt;
+            if is_nullable_type_name_cg(rt) { rt_str_base = strip_nullable_cg(rt); }
+            if (op == "==" || op == "!=") && (lt_str_base == "String" || rt_str_base == "String") {
+
+                self.mv.visitMethodInsn(184, "java/util/Objects", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z", false); 
+                if op == "!=" {
+                    self.mv.visitIntInsn(17, 1);
+                    self.mv.visitInsn(130); 
+                }
+                return "Bool";
+            }
+
+            if (op == "<" || op == "<=" || op == ">" || op == ">=") && lt_str_base == "String" && rt_str_base == "String" {
+                self.mv.visitMethodInsn(182, "java/lang/String", "compareTo", "(Ljava/lang/String;)I", false); 
+                var true_label_s = Label::new();
+                var end_label_s = Label::new();
+                self.mv.visitJumpInsn(single_cmp_opcode(op), &true_label_s);
+                self.mv.visitInsn(3); 
+                self.mv.visitJumpInsn(167, &end_label_s); 
+                self.mv.visitLabel(&true_label_s);
+                self.mv.visitInsn(4); 
+                self.mv.visitLabel(&end_label_s);
+                return "Bool";
+            }
+            var lt6 = lt;
+            var rt6 = rt;
+            if op == "<" || op == "<=" || op == ">" || op == ">=" {
+                let widened6 = self.gen_widen_numeric_pair(lt, rt);
+                lt6 = widened6;
+                rt6 = widened6;
+            }
+            if lt6 == "Long" && rt6 == "Long" {
+
+                self.mv.visitInsn(148); 
+                var true_label4 = Label::new();
+                var end_label4 = Label::new();
+                let scmp = single_cmp_opcode(op);
+                self.mv.visitJumpInsn(scmp, &true_label4);
+                self.mv.visitInsn(3); 
+                self.mv.visitJumpInsn(167, &end_label4); 
+                self.mv.visitLabel(&true_label4);
+                self.mv.visitInsn(4); 
+                self.mv.visitLabel(&end_label4);
+                return "Bool";
+            }
+            if (lt6 == "Float" && rt6 == "Float") || (lt6 == "Double" && rt6 == "Double") {
+
+                let is_float = lt6 == "Float";
+                let use_g = op == "<" || op == "<=";
+                var cmp_op = 149; 
+                if is_float && use_g { cmp_op = 150; } 
+                if !is_float && !use_g { cmp_op = 151; } 
+                if !is_float && use_g { cmp_op = 152; } 
+                self.mv.visitInsn(cmp_op);
+                var true_label6 = Label::new();
+                var end_label6 = Label::new();
+                let scmp2 = single_cmp_opcode(op);
+                self.mv.visitJumpInsn(scmp2, &true_label6);
+                self.mv.visitInsn(3); 
+                self.mv.visitJumpInsn(167, &end_label6); 
+                self.mv.visitLabel(&true_label6);
+                self.mv.visitInsn(4); 
+                self.mv.visitLabel(&end_label6);
+                return "Bool";
+            }
+
+            if (op == "==" || op == "!=") && (is_ref_type(lt) || is_ref_type(rt)) && self.is_enum_type(lt) {
+
+                let right_slot9 = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                self.mv.visitVarInsn(58, right_slot9); 
+                let left_slot9 = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                self.mv.visitVarInsn(58, left_slot9); 
+
+                var false_label9 = Label::new();
+                var done_label9 = Label::new();
+
+                self.mv.visitVarInsn(25, left_slot9); 
+                self.mv.visitFieldInsn(180, self.qualify(lt), "tag", "I"); 
+                self.mv.visitVarInsn(25, right_slot9); 
+                self.mv.visitFieldInsn(180, self.qualify(rt), "tag", "I"); 
+                self.mv.visitJumpInsn(160, &false_label9); 
+
+                var variants9 = empty_str_vec4();
+                let variants9_found = self.enum_variant_names.get(lt);
+                if let Some { value: vn9 } = variants9_found { variants9 = vn9; }
+
+                var vi9 = 0;
+                while vi9 < variants9.length() {
+                    let vname9 = variants9.get(vi9);
+                    var next_label9 = Label::new();
+                    self.mv.visitVarInsn(25, left_slot9); 
+                    self.mv.visitFieldInsn(180, self.qualify(lt), "tag", "I"); 
+                    self.mv.visitIntInsn(17, vi9); 
+                    self.mv.visitJumpInsn(160, &next_label9); 
+
+                    let vfkey9 = lt + "#" + vname9;
+                    var vfn9 = empty_str_vec4();
+                    var vft9 = empty_str_vec4();
+                    let vfn9_found = self.variant_field_names.get(vfkey9);
+                    let vft9_found = self.variant_field_types.get(vfkey9);
+                    if let Some { value: x9 } = vfn9_found { vfn9 = x9; }
+                    if let Some { value: y9 } = vft9_found { vft9 = y9; }
+
+                    var fj9 = 0;
+                    while fj9 < vfn9.length() {
+                        let fname9 = vfn9.get(fj9);
+                        let fty9 = vft9.get(fj9);
+
+                        let mangled9 = vname9 + "$" + fname9;
+                        self.gen_enum_field_eq_or_jump(lt, mangled9, fty9, left_slot9, right_slot9, &false_label9);
+                        fj9 = fj9 + 1;
+                    }
+                    
+                    self.mv.visitInsn(4); 
+                    self.mv.visitJumpInsn(167, &done_label9); 
+                    self.mv.visitLabel(&next_label9);
+                    vi9 = vi9 + 1;
+                }
+
+                self.mv.visitInsn(4); 
+                self.mv.visitJumpInsn(167, &done_label9); 
+                self.mv.visitLabel(&false_label9);
+                self.mv.visitInsn(3); 
+                self.mv.visitLabel(&done_label9);
+                if op == "!=" {
+                    self.mv.visitIntInsn(17, 1);
+                    self.mv.visitInsn(130); 
+                }
+                return "Bool";
+            }
+            if (op == "==" || op == "!=") && (is_ref_type(lt) || is_ref_type(rt)) {
+
+                var true_label2 = Label::new();
+                var end_label2 = Label::new();
+                let acmp = ref_cmp_opcode(op);
+                self.mv.visitJumpInsn(acmp, &true_label2);
+                self.mv.visitInsn(3); 
+                self.mv.visitJumpInsn(167, &end_label2); 
+                self.mv.visitLabel(&true_label2);
+                self.mv.visitInsn(4); 
+                self.mv.visitLabel(&end_label2);
+                return "Bool";
+            }
+            var true_label = Label::new();
+            var end_label = Label::new();
+            let cmp_opcode = comparison_opcode(op);
+            self.mv.visitJumpInsn(cmp_opcode, &true_label);
+            self.mv.visitInsn(3); 
+            self.mv.visitJumpInsn(167, &end_label); 
+            self.mv.visitLabel(&true_label);
+            self.mv.visitInsn(4); 
+            self.mv.visitLabel(&end_label);
+            return "Bool";
+        }
+    }
+
+    fn gen_enum_field_eq_or_jump(&mut self, ety: String, mangled: String, fty: String, left_slot: Int, right_slot: Int, fail_label: &Label) {
+        self.mv.visitVarInsn(25, left_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(ety), mangled, self.resolve_descriptor(fty)); 
+        let lv_slot = self.next_slot;
+        if fty == "Long" || fty == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
+        self.mv.visitVarInsn(store_opcode(fty), lv_slot);
+
+        self.mv.visitVarInsn(25, right_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(ety), mangled, self.resolve_descriptor(fty)); 
+        let rv_slot = self.next_slot;
+        if fty == "Long" || fty == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
+        self.mv.visitVarInsn(store_opcode(fty), rv_slot);
+
+        self.slots.register("$enumeq_l", lv_slot);
+        self.slots.register("$enumeq_r", rv_slot);
+        self.var_types.register("$enumeq_l", fty);
+        self.var_types.register("$enumeq_r", fty);
+        self.gen_binary("==", Ident { name: "$enumeq_l" }, Ident { name: "$enumeq_r" });
+        self.mv.visitJumpInsn(153, fail_label); 
+    }
+
+    fn gen_unary(&mut self, op: String, inner: &Expr) -> String {
+        let ity = self.gen_expr(inner);
+        if op == "!" {
+            self.mv.visitIntInsn(17, 1);
+            self.mv.visitInsn(130); 
+            return "Bool";
+        } else {
+
+            if ity == "Long" { self.mv.visitInsn(117); return "Long"; } 
+            if ity == "Float" { self.mv.visitInsn(118); return "Float"; } 
+            if ity == "Double" { self.mv.visitInsn(119); return "Double"; } 
+
+            let neg_key = ity + "#neg";
+            let neg_desc_found = self.struct_methods.get(neg_key);
+            if let Some { value: neg_desc } = neg_desc_found {
+                self.mv.visitMethodInsn(182, self.qualify(ity), "neg", neg_desc, false); 
+                let neg_rt_found = self.struct_method_rettys.get(neg_key);
+                if let Some { value: neg_rt } = neg_rt_found { return neg_rt; }
+                return "Int";
+            }
+            self.mv.visitInsn(116); 
+
+            return ity;
+        }
+    }
+}

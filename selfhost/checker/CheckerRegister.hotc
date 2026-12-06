@@ -1,0 +1,508 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+
+    fn register_extern(&mut self, name: String, binary_name: String, methods: Vec<ExternMethod>, fields: Vec<ExternField>) {
+        self.externs.register(name, binary_name);
+        var fi = 0;
+        while fi < fields.length() {
+            let f = fields.get(fi);
+            self.extern_fields.register(name + "#" + f.name, ExternFieldInfo { type_name: f.type_name, is_static: f.is_static });
+            fi = fi + 1;
+        }
+        var i = 0;
+        while i < methods.length() {
+            let m = methods.get(i);
+
+            let ptypes = param_type_names_of4(m.params);
+            let key = name + "#" + m.name + "#" + JString::valueOf(m.params.length());
+            self.extern_methods.register(key, ExternMethodInfo { param_types: ptypes, ret_type: m.ret_type, is_static: m.is_static, is_ctor: m.is_ctor });
+            let sig_key = name + "#" + m.name + "#" + JString::valueOf(m.params.length()) + "#" + join_type_names_chk(ptypes);
+            self.extern_methods.register(sig_key, ExternMethodInfo { param_types: ptypes, ret_type: m.ret_type, is_static: m.is_static, is_ctor: m.is_ctor });
+            i = i + 1;
+        }
+    }
+
+    fn register_interface(&mut self, name: String, is_sealed: Bool, parents: Vec<String>, all_interfaces: &Vec<InterfaceDecl>) {
+        if self.extends_reaches(name, name, &all_interfaces, 0) {
+            self.error("interface inheritance cycle involving '" + name + "'");
+        }
+        var si = 0;
+        while si < parents.length() {
+            let sup = parents.get(si);
+            if !self.interface_exists(sup, &all_interfaces) {
+                self.error("interface '" + name + "' extends unknown interface '" + sup + "'");
+            }
+            si = si + 1;
+        }
+        let flattened = flatten_interface_methods(&all_interfaces, name);
+        self.interfaces.register(name, flattened);
+        let supertraits = transitive_supertraits(&all_interfaces, name, 0);
+        self.interface_supertraits.register(name, supertraits);
+        if is_sealed {
+            self.sealed_interfaces.register(name, true);
+        }
+    }
+
+    fn interface_exists(&mut self, name: String, all_interfaces: &Vec<InterfaceDecl>) -> Bool {
+        var i = 0;
+        while i < all_interfaces.length() {
+            if all_interfaces.get(i).name == name {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn extends_reaches(&mut self, from: String, target: String, all_interfaces: &Vec<InterfaceDecl>, depth: Int) -> Bool {
+        if depth > 20 {
+            return false;
+        }
+        var i = 0;
+        while i < all_interfaces.length() {
+            let ifd = all_interfaces.get(i);
+            if ifd.name == from {
+                var si = 0;
+                while si < ifd.parents.length() {
+                    let sup = ifd.parents.get(si);
+                    if sup == target {
+                        return true;
+                    }
+                    if self.extends_reaches(sup, target, &all_interfaces, depth + 1) {
+                        return true;
+                    }
+                    si = si + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn register_static_decl(&mut self, s: &StaticDecl) {
+        self.statics.register(s.name, ty_from_name(s.type_name));
+    }
+
+    fn ensure_instantiated(&mut self, name: String) {
+        if !is_mono_name(name) { return; }
+        let already = self.structs.get(name);
+        var exists = false;
+        if let Some { value: x } = already { exists = true; }
+        if exists { return; }
+        let base = mono_base(name);
+        let arg = mono_arg(name);
+        let tmpl_found = self.generic_templates.get(base);
+        if let Some { value: tmpl } = tmpl_found {
+
+            var has_tp2s = false;
+            var tp2s = "";
+            if let Some { value: tp2sv } = tmpl.type_param2 { has_tp2s = true; tp2s = tp2sv; }
+            var arg2s = "";
+            var real_args = arg;
+            if has_tp2s {
+                real_args = mono_arg1_of2(name);
+                arg2s = mono_arg2_of2(name);
+            }
+            var fields = empty_param_vec3();
+            var i = 0;
+            while i < tmpl.field_names.length() {
+                var ftype = substitute_field_type(tmpl.field_types.get(i), tmpl.type_param, real_args);
+                if has_tp2s {
+                    ftype = substitute_field_type(ftype, tp2s, arg2s);
+                }
+                let ctarget = cascade_target(ftype);
+                if is_mono_name(ctarget) {
+                    self.ensure_instantiated(ctarget);
+                }
+                fields.push(Param { name: tmpl.field_names.get(i), type_name: ftype, is_ref: false, is_mut_ref: false });
+                i = i + 1;
+            }
+            self.register_struct(name, none_string3(), fields, false, none_string3(), none_string3());
+            self.mono_needed.push(name);
+            return;
+        }
+        let etmpl_found = self.generic_enum_templates.get(base);
+        if let Some { value: etmpl } = etmpl_found {
+
+            var has_tp2 = false;
+            var tp2 = "";
+            if let Some { value: tp2v } = etmpl.type_param2 { has_tp2 = true; tp2 = tp2v; }
+            var arg2 = "";
+            var real_arg = arg;
+            if has_tp2 {
+                real_arg = mono_arg1_of2(name);
+                arg2 = mono_arg2_of2(name);
+            }
+            var new_variants = empty_variant_vec3();
+            var vi2 = 0;
+            while vi2 < etmpl.variants.length() {
+                let v = etmpl.variants.get(vi2);
+                var new_fields = empty_param_vec3();
+                var fi3 = 0;
+                while fi3 < v.fields.length() {
+                    let f = v.fields.get(fi3);
+                    var ftype2 = substitute_field_type(f.type_name, etmpl.type_param, real_arg);
+                    if has_tp2 {
+                        ftype2 = substitute_field_type(ftype2, tp2, arg2);
+                    }
+                    let ctarget2 = cascade_target(ftype2);
+                    if is_mono_name(ctarget2) {
+                        self.ensure_instantiated(ctarget2);
+                    }
+                    new_fields.push(Param { name: f.name, type_name: ftype2, is_ref: false, is_mut_ref: false });
+                    fi3 = fi3 + 1;
+                }
+                new_variants.push(EnumVariant { name: v.name, fields: new_fields });
+                vi2 = vi2 + 1;
+            }
+            self.register_enum(name, none_string3(), new_variants, none_string3());
+            self.mono_needed.push(name);
+            return;
+        }
+
+        let itmpl_found = self.generic_interface_templates.get(base);
+        if let Some { value: itmpl } = itmpl_found {
+            var wants_two = false;
+            if let Some { value: wt2 } = itmpl.type_param2 { wants_two = pack_count(wt2) == 1; }
+
+            if wants_two && !is_two_part_mono_chk(name) {
+                self.error("generic interface '" + base + "' takes two type arguments");
+                return;
+            }
+            let inst_a = self.instantiate_interface(&itmpl, name);
+            var one = vec_of(inst_a);
+            self.register_interface(name, false, empty_str_vec2(), &one);
+            let inst_b = self.instantiate_interface(&itmpl, name);
+            self.iface_mono_decls.push(inst_b);
+        }
+    }
+
+    fn instantiate_interface(&mut self, tmpl: &InterfaceDecl, mono_name: String) -> InterfaceDecl {
+        var tp = "";
+        if let Some { value: t1 } = tmpl.type_param { tp = t1; }
+        var tp2 = "";
+        var has_tp2 = false;
+        if let Some { value: t2 } = tmpl.type_param2 { tp2 = t2; has_tp2 = true; }
+        var arg1 = mono_arg(mono_name);
+        var arg2 = "";
+        if has_tp2 {
+            arg1 = mono_arg1_of2(mono_name);
+            arg2 = mono_arg2_of2(mono_name);
+        }
+        var methods = empty_interface_method_vec();
+        var mi = 0;
+        while mi < tmpl.methods.length() {
+            let m = tmpl.methods.get(mi);
+            var params = empty_param_vec3();
+            var pi = 0;
+            while pi < m.params.length() {
+                let p = m.params.get(pi);
+                var pt = substitute_field_type(p.type_name, tp, arg1);
+                if has_tp2 { pt = substitute_field_type(pt, tp2, arg2); }
+                let ct = cascade_target(pt);
+                if is_mono_name(ct) { self.ensure_instantiated(ct); }
+                params.push(Param { name: p.name, type_name: pt, is_ref: p.is_ref, is_mut_ref: p.is_mut_ref });
+                pi = pi + 1;
+            }
+            var rt = substitute_field_type(m.ret_type, tp, arg1);
+            if has_tp2 { rt = substitute_field_type(rt, tp2, arg2); }
+            let rct = cascade_target(rt);
+            if is_mono_name(rct) { self.ensure_instantiated(rct); }
+            methods.push(InterfaceMethod { name: m.name, params: params, ret_type: rt, body: none_stmt_vec() });
+            mi = mi + 1;
+        }
+        return InterfaceDecl { name: mono_name, methods: methods, is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: tmpl.module_name, is_open: false, type_param: none_string3(), type_param2: none_string3() };
+    }
+
+    fn register_generic_interface(&mut self, decl: InterfaceDecl) {
+        var mi = 0;
+        while mi < decl.methods.length() {
+            let m = decl.methods.get(mi);
+            var has_body = false;
+            if let Some { value: b } = m.body { has_body = true; }
+            if has_body {
+                self.error("generic interface '" + decl.name + "': default method '" + m.name + "' is not supported (generic interfaces can only declare abstract methods)");
+            }
+            mi = mi + 1;
+        }
+        self.generic_interface_templates.register(decl.name, decl);
+    }
+
+    fn check_doc_sees(&mut self, doc_names: &Vec<String>, docs: &Vec<DocComment>) {
+        var i = 0;
+        while i < docs.length() {
+            let d = docs.get(i);
+            var si = 0;
+            while si < d.see_targets.length() {
+                let target = d.see_targets.get(si);
+                if !self.resolve_doc_see_target(target) {
+                    self.error("@see target '" + target + "' (in doc comment for '" + doc_names.get(i) + "') doesn't resolve to a known struct, fn, enum, interface, or extern class");
+                }
+                si = si + 1;
+            }
+            i = i + 1;
+        }
+    }
+
+    fn resolve_doc_see_target(&mut self, target: String) -> Bool {
+        let dot = target.indexOf(".");
+        if dot >= 0 {
+            let base = target.substring(0, dot);
+            let member = target.substring(dot + 1, target.length());
+            let sfound = self.structs.get(base);
+            if let Some { value: si } = sfound {
+                var fi = 0;
+                while fi < si.field_names.length() {
+                    if si.field_names.get(fi) == member { return true; }
+                    fi = fi + 1;
+                }
+            }
+            let gsfound = self.generic_templates.get(base);
+            if let Some { value: gsi } = gsfound {
+                var gfi = 0;
+                while gfi < gsi.field_names.length() {
+                    if gsi.field_names.get(gfi) == member { return true; }
+                    gfi = gfi + 1;
+                }
+            }
+            let efound = self.enum_variants.get(base);
+            if let Some { value: variants } = efound {
+                var vi = 0;
+                while vi < variants.length() {
+                    if variants.get(vi) == member { return true; }
+                    vi = vi + 1;
+                }
+            }
+            let gefound = self.generic_enum_templates.get(base);
+            if let Some { value: getmpl } = gefound {
+                var gvi = 0;
+                while gvi < getmpl.variants.length() {
+                    if getmpl.variants.get(gvi).name == member { return true; }
+                    gvi = gvi + 1;
+                }
+            }
+            return false;
+        }
+        let s1 = self.structs.get(target);
+        if let Some { value: s1v } = s1 { return true; }
+        let s2 = self.generic_templates.get(target);
+        if let Some { value: s2v } = s2 { return true; }
+        let f1 = self.fn_sigs.get(target);
+        if let Some { value: f1v } = f1 { return true; }
+        let f2 = self.generic_fn_templates.get(target);
+        if let Some { value: f2v } = f2 { return true; }
+        let e1 = self.enum_variants.get(target);
+        if let Some { value: e1v } = e1 { return true; }
+        let e2 = self.generic_enum_templates.get(target);
+        if let Some { value: e2v } = e2 { return true; }
+        let i1 = self.interfaces.get(target);
+        if let Some { value: i1v } = i1 { return true; }
+        let x1 = self.externs.get(target);
+        if let Some { value: x1v } = x1 { return true; }
+        return false;
+    }
+
+    fn check_try_op(&mut self, expr: &Expr) -> Ty {
+        let result_ty = self.check_expr(expr);
+        let rn = ty_name(result_ty);
+        if rn == "?" { return TyUnknown; }
+        if !is_mono_name(rn) || mono_base(rn) != "Result" || !is_two_part_mono_chk(rn) {
+            self.error("'?' operator requires a Result<T, E> value, got '" + rn + "'");
+            return TyUnknown;
+        }
+        let t = mono_arg1_of2(rn);
+        let e = mono_arg2_of2(rn);
+        let fn_rn = self.cur_ret_ty;
+        if !is_mono_name(fn_rn) || mono_base(fn_rn) != "Result" || !is_two_part_mono_chk(fn_rn) {
+            self.error("'?' operator can only be used inside a fn whose own return type is Result<T, E> -- this fn returns '" + fn_rn + "'");
+            return ty_from_name(t);
+        }
+        let fn_e = mono_arg2_of2(fn_rn);
+        if e != fn_e {
+            self.error("'?' operator's error type '" + e + "' doesn't match the enclosing fn's own Result error type '" + fn_e + "'");
+        }
+        return ty_from_name(t);
+    }
+
+    fn check_type_param_bounds(&mut self, type_param: String, arg: String, bounds: Vec<String>) {
+        if bounds.length() == 0 { return; }
+        
+        if type_param.indexOf("|") >= 0 {
+            let pnames = pack_names(type_param);
+            let pargs = split_n_args(arg, pnames.length());
+            var pk = 0;
+            while pk < pnames.length() && pk < pargs.length() {
+                let own = pack_member_bounds(pnames.get(pk), pnames.length(), &bounds);
+                self.check_one_param_bounds(pnames.get(pk), pargs.get(pk), own);
+                pk = pk + 1;
+            }
+            return;
+        }
+        self.check_one_param_bounds(type_param, arg, bounds);
+    }
+
+    fn check_one_param_bounds(&mut self, type_param: String, arg: String, bounds: Vec<String>) {
+        if bounds.length() == 0 { return; }
+        var implemented = empty_str_vec2();
+        let impl_found = self.struct_interfaces.get(arg);
+        if let Some { value: il } = impl_found { implemented = il; }
+        var bi = 0;
+        while bi < bounds.length() {
+            let bound = bounds.get(bi);
+            var satisfied = false;
+            var ii = 0;
+            while ii < implemented.length() {
+                let iface = implemented.get(ii);
+                if iface == bound { satisfied = true; }
+                let supers_found = self.interface_supertraits.get(iface);
+                if let Some { value: supers } = supers_found {
+                    var si = 0;
+                    while si < supers.length() {
+                        if supers.get(si) == bound { satisfied = true; }
+                        si = si + 1;
+                    }
+                }
+                ii = ii + 1;
+            }
+            if !satisfied {
+                self.error("'" + arg + "' for type param '" + type_param + "' doesn't implement " + bound);
+            }
+            bi = bi + 1;
+        }
+    }
+
+    fn ensure_fn_instantiated(&mut self, name: String) {
+        if !is_mono_name(name) { return; }
+        let already = self.fn_sigs.get(name);
+        var exists = false;
+        if let Some { value: s } = already { exists = true; }
+        if exists { return; }
+        let base = mono_base(name);
+        let arg = mono_arg(name);
+        let tmpl_found = self.generic_fn_templates.get(base);
+        if let Some { value: tmpl } = tmpl_found {
+            var found_tp = "";
+            if let Some { value: tp } = tmpl.type_param { found_tp = tp; }
+
+            var has_tp2fn = false;
+            var tp2fn = "";
+            if let Some { value: tp2fnv } = tmpl.type_param2 { has_tp2fn = true; tp2fn = tp2fnv; }
+            var arg2fn = "";
+            var real_argfn = arg;
+            if has_tp2fn {
+                real_argfn = mono_arg1_of2(name);
+                arg2fn = mono_arg2_of2(name);
+            }
+            self.check_type_param_bounds(found_tp, real_argfn, tmpl.type_bounds);
+            if has_tp2fn {
+                self.check_type_param_bounds(tp2fn, arg2fn, tmpl.type_bounds2);
+            }
+
+            var new_params = empty_param_vec3();
+            var new_param_tys = empty_ty_vec();
+            var pi = 0;
+            while pi < tmpl.params.length() {
+                let p = tmpl.params.get(pi);
+                var pty = substitute_field_type(p.type_name, found_tp, real_argfn);
+                if has_tp2fn {
+                    pty = substitute_field_type(pty, tp2fn, arg2fn);
+                }
+                
+                if is_dyn_type_name_chk(pty) { self.ensure_instantiated(dyn_interface_name_chk(pty)); }
+                new_params.push(Param { name: p.name, type_name: pty, is_ref: p.is_ref, is_mut_ref: p.is_mut_ref });
+                new_param_tys.push(ty_from_name(pty));
+                pi = pi + 1;
+            }
+            let ret_ty_str = opt_string_or2(tmpl.ret_type, "Int");
+            var new_ret = substitute_field_type(ret_ty_str, found_tp, real_argfn);
+            if has_tp2fn {
+                new_ret = substitute_field_type(new_ret, tp2fn, arg2fn);
+            }
+            self.fn_sigs.register(name, FnSig { param_types: new_param_tys, ret_type: ty_from_name(new_ret) });
+            self.fn_mono_needed.push(name);
+            var substituted_body = subst_stmt_list(tmpl.body, found_tp, real_argfn);
+            if has_tp2fn {
+                substituted_body = subst_stmt_list(substituted_body, tp2fn, arg2fn);
+            }
+            var mono_decl = FnDecl { name: name, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
+
+            let saved_vars = self.vars;
+            let saved_scopes = self.var_scopes;
+            let saved_moved = self.moved;
+            let saved_moved_scopes = self.moved_scopes;
+            let saved_mut_capable = self.mut_capable;
+            let saved_mut_capable_scopes = self.mut_capable_scopes;
+            let saved_ret_ty = self.cur_ret_ty;
+            self.fn_mono_decls.register(name, mono_decl);
+            let mono_checked = self.fn_mono_decls.get(name);
+            if let Some { value: mono_decl_checked } = mono_checked { self.check_fn(mono_decl_checked); }
+            self.vars = saved_vars;
+            self.var_scopes = saved_scopes;
+            self.moved = saved_moved;
+            self.moved_scopes = saved_moved_scopes;
+            self.mut_capable = saved_mut_capable;
+            self.mut_capable_scopes = saved_mut_capable_scopes;
+            self.cur_ret_ty = saved_ret_ty;
+        }
+    }
+
+    fn register_enum(&mut self, name: String, type_param: Option<String>, variants: Vec<EnumVariant>, type_param2: Option<String>) {
+
+        var is_generic = false;
+        var tp_val = "";
+        if let Some { value: tp } = type_param {
+            is_generic = true;
+            tp_val = tp;
+        }
+        if is_generic {
+            var gvi = 0;
+            while gvi < variants.length() {
+                let gv = variants.get(gvi);
+                self.generic_variant_owner.register(gv.name, name);
+                gvi = gvi + 1;
+            }
+            self.generic_enum_templates.register(name, GenericEnumTemplate { type_param: tp_val, variants: variants, type_param2: type_param2 });
+        } else {
+            var names = empty_str_vec2();
+            var types = empty_str_vec2();
+            var variant_names = empty_str_vec2();
+            var vi = 0;
+            while vi < variants.length() {
+                let v = variants.get(vi);
+                self.variant_owner.register(v.name, name);
+                self.variant_owner_q.register(name + "#" + v.name, true);
+                variant_names.push(v.name);
+                var v_names = empty_str_vec2();
+                var v_types = empty_str_vec2();
+                var fi = 0;
+                while fi < v.fields.length() {
+                    let f = v.fields.get(fi);
+                    names.push(f.name);
+                    types.push(f.type_name);
+                    v_names.push(f.name);
+                    v_types.push(f.type_name);
+                    fi = fi + 1;
+                }
+
+                self.variant_field_info.register(name + "#" + v.name, StructInfo { field_names: v_names, field_types: v_types });
+                vi = vi + 1;
+            }
+            self.structs.register(name, StructInfo { field_names: names, field_types: types });
+            self.enum_variants.register(name, variant_names);
+
+            var has_singleton2 = false;
+            var hsi2 = 0;
+            while hsi2 < variants.length() {
+                if variants.get(hsi2).fields.length() == 0 { has_singleton2 = true; }
+                hsi2 = hsi2 + 1;
+            }
+            if has_singleton2 {
+                var vof_params = empty_ty_vec();
+                vof_params.push(ty_from_name("String"));
+                self.static_methods.register(name + "#valueOf", FnSig { param_types: vof_params, ret_type: ty_from_name(name) });
+                self.methods.register(name + "#name", FnSig { param_types: empty_ty_vec(), ret_type: ty_from_name("String") });
+            }
+        }
+    }
+}

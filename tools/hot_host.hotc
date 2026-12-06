@@ -1,0 +1,65 @@
+
+
+use vec;
+use engine;
+use hotstate;
+
+extern class HotEnv = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+extern class HotInt = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+fn hot_setting(name: String, fallback: String) -> String {
+    let v = HotEnv::getenv(name);
+    if v == null || v == "" { return fallback; }
+    return v;
+}
+
+fn main() {
+    var eng = Engine::start(hot_setting("HOT_TITLE", "Hot Chocolate (hot)"), HotInt::parseInt(hot_setting("HOT_WIDTH", "1100")), HotInt::parseInt(hot_setting("HOT_HEIGHT", "720")));
+    var code = HotCode::load("build/hot", "game", hot_system_loader());
+    code.set_every(20);
+    let keep = hot_setting("HOT_KEEP", "").split(",");
+    var i = 0;
+    while i < keep.length {
+        if keep[i] != "" { code.keep_static("game", keep[i]); }
+        i = i + 1;
+    }
+    let setup = hot_setting("HOT_SETUP", "").split(",");
+    i = 0;
+    while i < setup.length {
+        if setup[i] != "" {
+            code.call0(setup[i]);
+            if code.error != "" { print("setup " + setup[i] + " failed: " + code.error); }
+        }
+        i = i + 1;
+    }
+    var state = code.call("game_init", &[eng as JObjectHm; 1]);
+    if state == null {
+        print("the game could not start: " + code.error);
+        eng.stop();
+        return;
+    }
+    var shown = "";
+    while eng.begin_frame() {
+        if code.poll() {
+            state = code.migrate(&state);
+            print("--- reloaded (" + "{code.reloads}" + ") ---");
+            print(code.report);
+        }
+        var args = [state; 2];
+        args[1] = eng as JObjectHm;
+        code.call("game_tick", &args);
+        if code.error != "" && code.error != shown {
+            print("game error (keeping the last state): " + code.error);
+            shown = code.error;
+        }
+    }
+    var args = [state; 2];
+    args[1] = eng as JObjectHm;
+    code.call("game_exit", &args);
+    eng.stop();
+}

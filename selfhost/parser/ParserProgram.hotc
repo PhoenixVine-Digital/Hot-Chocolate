@@ -1,0 +1,758 @@
+module hc.selfhost.parser;
+
+impl Parser {
+    fn parse_program(&mut self) -> Program {
+        var fns = empty_fn_decl_vec();
+        var structs = empty_struct_decl_vec();
+        var impls = empty_impl_decl_vec();
+        var enums = empty_enum_decl_vec();
+        var externs = empty_extern_class_vec();
+        var statics = empty_static_decl_vec();
+        var interfaces = empty_interface_decl_vec();
+        var extend_decls = empty_extend_decl_vec();
+        var struct_annotation_names = empty_str_vec();
+        var struct_annotation_data = empty_annotation_vec();
+        var fn_annotation_names = empty_str_vec();
+        var fn_annotation_data = empty_annotation_vec();
+        var must_use_fn_names = empty_str_vec();
+        var dev_fn_names = empty_str_vec();
+        var deterministic_fn_names = empty_str_vec();
+
+        var gpu_fn_names = empty_str_vec();
+
+        var startup_fn_names = empty_str_vec();
+        var update_fn_names = empty_str_vec();
+        var fixed_update_fn_names = empty_str_vec();
+        var render_fn_names = empty_str_vec();
+        var struct_doc_names = empty_str_vec();
+        var struct_doc_data = empty_doc_comment_vec();
+        var fn_doc_names = empty_str_vec();
+        var fn_doc_data = empty_doc_comment_vec();
+        var uses = empty_str_vec();
+        var sendable_struct_names = empty_str_vec();
+        var private_type_names = empty_str_vec();
+        var pub_struct_names = empty_str_vec();
+        var pub_enum_names = empty_str_vec();
+        var pub_interface_names = empty_str_vec();
+        var pub_fn_names = empty_str_vec();
+        var pub_static_names = empty_str_vec();
+        var const_fns = empty_fn_decl_vec();
+        var const_names = empty_str_vec();
+        var const_types = empty_str_vec();
+        var const_inits = empty_expr_vec();
+        var components = empty_component_decl_vec();
+        var systems = empty_system_decl_vec();
+        var resources = empty_component_decl_vec();
+        while !self.check(EOF) {
+
+            if self.check(USE) {
+                self.advance();
+                uses.push(self.expect(IDENT).text);
+                self.expect(SEMI);
+                continue;
+            }
+
+            if self.check(MODULE) {
+                self.advance();
+                var mod = self.expect(IDENT).text;
+                while self.match_kind(DOT) {
+                    mod = mod + "." + self.expect(IDENT).text;
+                }
+                self.expect(SEMI);
+                self.current_module = mod;
+                continue;
+            }
+
+            var pending_doc = none_doc_comment();
+            var has_pending_doc = false;
+            if self.check(DOC_COMMENT) {
+                pending_doc = some_doc_comment(self.doc_comment_block());
+                has_pending_doc = true;
+            }
+
+            var pending_annotation = none_annotation();
+            var has_pending_annotation = false;
+
+            var pending_must_use = false;
+
+            var pending_dev = false;
+
+            var pending_deterministic = false;
+
+            var pending_gpu = false;
+
+            var pending_startup = false;
+            var pending_update = false;
+            var pending_fixed_update = false;
+            var pending_render = false;
+
+            var pending_sendable = false;
+            var pending_rpc = false;
+            var pending_replicated = false;
+
+            var pending_after = empty_str_vec2();
+            var pending_before = empty_str_vec2();
+            var pending_profile = false;
+
+            var pending_main_thread = false;
+
+            var pending_run_if = "";
+
+            var pending_derive = empty_str_vec2();
+
+            var pending_serializable_target = "";
+
+            var pending_item_name = "";
+            var pending_item_rettype = "";
+            var pending_item_cast = "";
+
+            var pending_tunable = false;
+
+            var pending_requires = none_expr();
+            var has_pending_requires = false;
+            var pending_ensures = none_expr();
+            var has_pending_ensures = false;
+            while self.check(AT) {
+                if self.tokens.get(self.pos + 1).kind == STRING {
+                    pending_annotation = some_annotation(self.annotation());
+                    has_pending_annotation = true;
+                } else if self.tokens.get(self.pos + 1).kind == DEV {
+
+                    self.advance(); 
+                    self.advance(); 
+                    pending_dev = true;
+                } else {
+                    let directive = self.directive();
+                    if directive == "must_use" {
+                        pending_must_use = true;
+                    } else if directive == "deterministic" {
+                        pending_deterministic = true;
+                    } else if directive == "gpu" {
+                        pending_gpu = true;
+                    } else if directive == "sendable" {
+                        pending_sendable = true;
+                    } else if directive == "rpc" {
+                        pending_rpc = true;
+                    } else if directive == "replicated" {
+                        pending_replicated = true;
+                    } else if directive == "hot_reload" {
+                        self.hot_reload_next = true;
+                    } else if directive == "after" {
+                        self.expect(LPAREN);
+                        pending_after.push(self.expect(IDENT).text);
+                        while self.match_kind(COMMA) {
+                            pending_after.push(self.expect(IDENT).text);
+                        }
+                        self.expect(RPAREN);
+                    } else if directive == "before" {
+                        self.expect(LPAREN);
+                        pending_before.push(self.expect(IDENT).text);
+                        while self.match_kind(COMMA) {
+                            pending_before.push(self.expect(IDENT).text);
+                        }
+                        self.expect(RPAREN);
+                    } else if directive == "profile" {
+                        pending_profile = true;
+                    } else if directive == "main_thread" {
+                        pending_main_thread = true;
+                    } else if directive == "run_if" {
+                        self.expect(LPAREN);
+                        pending_run_if = self.expect(IDENT).text;
+                        self.expect(RPAREN);
+                    } else if directive == "derive" {
+                        self.expect(LPAREN);
+                        pending_derive.push(self.expect(IDENT).text);
+                        while self.match_kind(COMMA) {
+                            pending_derive.push(self.expect(IDENT).text);
+                        }
+                        self.expect(RPAREN);
+                    } else if directive == "serializable" {
+                        self.expect(LPAREN);
+                        pending_serializable_target = self.expect(STRING).text;
+                        self.expect(RPAREN);
+                    } else if directive == "item" {
+                        self.expect(LPAREN);
+                        pending_item_name = self.expect(STRING).text;
+                        self.expect(COMMA);
+                        pending_item_rettype = self.expect(STRING).text;
+                        self.expect(COMMA);
+                        pending_item_cast = self.expect(STRING).text;
+                        self.expect(RPAREN);
+                    } else if directive == "tunable" {
+                        pending_tunable = true;
+                    } else if directive == "startup" {
+                        pending_startup = true;
+                    } else if directive == "update" {
+                        pending_update = true;
+                    } else if directive == "fixed_update" {
+                        pending_fixed_update = true;
+                    } else if directive == "render" {
+                        pending_render = true;
+                    } else if directive == "requires" {
+                        self.expect(LPAREN);
+                        pending_requires = some_expr(self.expression());
+                        has_pending_requires = true;
+                        self.expect(RPAREN);
+                    } else if directive == "ensures" {
+                        self.expect(LPAREN);
+                        pending_ensures = some_expr(self.expression());
+                        has_pending_ensures = true;
+                        self.expect(RPAREN);
+                    } else {
+                        throw ParseError::new("unknown compiler directive '@" + directive + "'");
+                    }
+                }
+            }
+
+            let is_pub_decl = self.match_kind(PUB);
+
+            let is_priv = self.match_kind(PRIV);
+
+            if pending_replicated && !self.check(STRUCT) {
+                throw ParseError::new("'@replicated' is only supported on 'struct' declarations");
+            }
+            if pending_sendable && !self.check(STRUCT) {
+                throw ParseError::new("'@sendable' is only supported on 'struct' declarations");
+            }
+
+            if pending_derive.length() > 0 && !self.check(STRUCT) {
+                throw ParseError::new("'@derive' is only supported on 'struct' declarations");
+            }
+
+            if pending_serializable_target != "" && !self.check(STRUCT) {
+                throw ParseError::new("'@serializable' is only supported on 'struct' declarations");
+            }
+
+            if pending_tunable && !self.check(STATIC) {
+                throw ParseError::new("'@tunable' is only supported on top-level 'static' declarations");
+            }
+
+            var next_is_other_decl_kind = self.check(STRUCT) || self.check(ARENA) || self.check(IMPL) || self.check(ENUM) || self.check(EXTERN) || self.check(STATIC) || self.check(INTERFACE) || self.check(SEALED) || self.check(OPEN) || self.check(EXTEND) || self.check(COMPONENT) || self.check(RESOURCE) || self.check(SYSTEM) || self.check(UNIT) || self.check(TYPESTATE) || self.check(EVENT) || self.check(HANDLE) || self.check(CONST) || self.check(STATE) || self.check(MACRO);
+            if is_priv && !(self.check(STRUCT) || self.check(ENUM) || self.check(INTERFACE) || self.check(SEALED) || self.check(OPEN)) {
+                throw ParseError::new("'priv' is only supported on top-level 'struct'/'enum'/'interface' declarations");
+            }
+            if pending_dev && next_is_other_decl_kind {
+                throw ParseError::new("'@dev' is only supported on top-level 'fn' declarations");
+            }
+            if pending_deterministic && next_is_other_decl_kind {
+                throw ParseError::new("'@deterministic' is only supported on top-level 'fn' declarations");
+            }
+            if pending_gpu && next_is_other_decl_kind {
+                throw ParseError::new("'@gpu' is only supported on top-level 'fn' declarations");
+            }
+            var has_pending_lifecycle = pending_startup || pending_update || pending_fixed_update || pending_render;
+            if has_pending_lifecycle && next_is_other_decl_kind {
+                throw ParseError::new("'@startup'/'@update'/'@fixed_update'/'@render' are only supported on top-level 'fn' declarations");
+            }
+
+            if (has_pending_requires || has_pending_ensures) && next_is_other_decl_kind {
+                throw ParseError::new("'@requires'/'@ensures' are only supported on top-level 'fn' declarations");
+            }
+
+            var has_pending_ordering_or_profile = pending_profile || pending_main_thread || pending_run_if != "";
+            if pending_after.length() > 0 { has_pending_ordering_or_profile = true; }
+            if pending_before.length() > 0 { has_pending_ordering_or_profile = true; }
+            
+            var only_main_thread = pending_main_thread && !pending_profile && pending_run_if == "" && pending_after.length() == 0 && pending_before.length() == 0;
+            if has_pending_ordering_or_profile && !self.check(SYSTEM) && !(only_main_thread && self.check(EXTERN) && self.tokens.get(self.pos + 1).kind != INTERFACE) {
+                throw ParseError::new("'@after'/'@before'/'@profile'/'@run_if' are only supported on 'system' declarations, and '@main_thread' on a 'system' or an 'extern class'");
+            }
+            if self.check(STRUCT) {
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'struct' declarations");
+                }
+                let sd = self.struct_decl();
+                if pending_sendable {
+                    sendable_struct_names.push(sd.name);
+                }
+                if is_priv {
+                    private_type_names.push(sd.name);
+                }
+                if is_pub_decl {
+                    pub_struct_names.push(sd.name);
+                }
+                if pending_derive.length() > 0 {
+                    let synth = self.derive_impls(&sd, &pending_derive);
+                    var dsi = 0;
+                    while dsi < synth.length() {
+                        impls.push(synth.get(dsi));
+                        dsi = dsi + 1;
+                    }
+                }
+                if pending_replicated {
+                    self.needs_rpc = true;
+                    let synth_rep = self.replicated_fns(&sd);
+                    fns.push(synth_rep.get(0));
+                    fns.push(synth_rep.get(1));
+                    pub_fn_names.push("encode_" + sd.name);
+                    pub_fn_names.push("decode_" + sd.name);
+                }
+                if pending_serializable_target != "" {
+                    let synth_ser = self.serializable_fns(&sd, pending_serializable_target);
+                    fns.push(synth_ser.get(0));
+                    fns.push(synth_ser.get(1));
+                    pub_fn_names.push("encode");
+                    pub_fn_names.push("decode");
+                }
+                if has_pending_annotation {
+                    if let Some { value: ann } = pending_annotation {
+                        struct_annotation_names.push(sd.name);
+                        struct_annotation_data.push(ann);
+                    }
+                }
+                if has_pending_doc {
+                    if let Some { value: docv } = pending_doc {
+                        struct_doc_names.push(sd.name);
+                        struct_doc_data.push(docv);
+                    }
+                }
+                structs.push(sd);
+            } else if self.check(ARENA) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'arena struct' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'arena struct' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'arena struct' declarations");
+                }
+                structs.push(self.arena_struct_decl());
+            } else if self.check(IMPL) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'impl' blocks");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'impl' blocks");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'impl' blocks");
+                }
+                impls.push(self.impl_decl());
+            } else if self.check(ENUM) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'enum' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'enum' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'enum' declarations");
+                }
+                let ed = self.enum_decl();
+                if is_priv {
+                    private_type_names.push(ed.name);
+                }
+                if is_pub_decl {
+                    pub_enum_names.push(ed.name);
+                }
+                enums.push(ed);
+            } else if self.check(EXTERN) && self.tokens.get(self.pos + 1).kind == INTERFACE {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'extern interface' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'extern interface' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'extern interface' declarations");
+                }
+                interfaces.push(self.extern_interface_decl());
+            } else if self.check(EXTERN) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'extern class' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'extern class' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'extern class' declarations");
+                }
+                let ecd = self.extern_class_decl();
+                if pending_main_thread {
+                    AFFINE_EXTERNS = AFFINE_EXTERNS + ecd.name + ",";
+                }
+                externs.push(ecd);
+            } else if self.check(STATIC) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on top-level 'static' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on top-level 'static' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on top-level 'static' declarations");
+                }
+                let sdecl = self.static_decl();
+                if is_pub_decl {
+                    pub_static_names.push(sdecl.name);
+                }
+                if pending_tunable {
+                    if sdecl.type_name != "Float" {
+                        throw ParseError::new("'@tunable' currently only supports 'Float' statics, got '" + sdecl.name + ": " + sdecl.type_name + "'");
+                    }
+                    self.tunable_names.push(sdecl.name);
+                }
+                statics.push(sdecl);
+            } else if self.check(CONST) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'const' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'const' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'const' declarations");
+                }
+
+                if self.tokens.get(self.pos + 1).kind == FN {
+                    self.advance(); 
+                    const_fns.push(self.fn_decl());
+                } else {
+                    self.advance(); 
+                    let cname = self.expect(IDENT).text;
+                    self.expect(COLON);
+                    let ctype = self.type_name_ref();
+                    self.expect(EQ);
+                    let cinit = self.expression();
+                    self.expect(SEMI);
+                    const_names.push(cname);
+                    const_types.push(ctype);
+                    const_inits.push(cinit);
+                }
+            } else if self.check(INTERFACE) || self.check(SEALED) || self.check(OPEN) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'interface' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'interface' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'interface' declarations");
+                }
+                let ifd = self.interface_decl();
+                if is_priv {
+                    private_type_names.push(ifd.name);
+                }
+                if is_pub_decl {
+                    pub_interface_names.push(ifd.name);
+                }
+                interfaces.push(ifd);
+            } else if self.check(EXTEND) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'extend' blocks");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'extend' blocks");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'extend' blocks");
+                }
+                extend_decls.push(self.extend_decl());
+            } else if self.check(COMPONENT) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'component' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'component' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'component' declarations");
+                }
+                components.push(self.component_decl());
+            } else if self.check(RESOURCE) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'resource' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'resource' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'resource' declarations");
+                }
+                resources.push(self.resource_decl());
+            } else if self.check(SYSTEM) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'system' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'system' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'system' declarations");
+                }
+                systems.push(self.system_decl(pending_after, pending_before, pending_profile, pending_main_thread, pending_run_if));
+            } else if self.check(UNIT) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'unit' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'unit' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'unit' declarations");
+                }
+                let ud = self.unit_decl();
+                structs.push(ud.sd);
+                impls.push(ud.im);
+                var xi = 0;
+                while xi < ud.extra_impls.length() {
+                    impls.push(ud.extra_impls.get(xi));
+                    xi = xi + 1;
+                }
+                fns.push(ud.ctor_fn);
+            } else if self.check(TYPESTATE) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'typestate' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'typestate' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'typestate' declarations");
+                }
+                let tr = self.typestate_decl();
+                var tsi = 0;
+                while tsi < tr.structs.length() {
+                    structs.push(tr.structs.get(tsi));
+                    tsi = tsi + 1;
+                }
+                var tii = 0;
+                while tii < tr.impls.length() {
+                    impls.push(tr.impls.get(tii));
+                    tii = tii + 1;
+                }
+            } else if self.check(EVENT) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'event' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'event' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'event' declarations");
+                }
+                self.event_decl();
+            } else if self.check(HANDLE) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'handle' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'handle' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'handle' declarations");
+                }
+                self.on_decl();
+            } else if self.check(STATE) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'state' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'state' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'state' declarations");
+                }
+                let smr = self.state_machine_decl();
+                enums.push(smr.state_enum);
+                enums.push(smr.event_enum);
+                fns.push(smr.transition_fn);
+            } else if self.check(MACRO) {
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on 'macro' declarations");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on 'macro' declarations");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on 'macro' declarations");
+                }
+                self.macro_decl();
+            } else if self.is_item_macro_ahead() {
+
+                if has_pending_annotation {
+                    throw ParseError::new("annotations aren't supported on an item-macro call");
+                }
+                if pending_must_use {
+                    throw ParseError::new("'@must_use' isn't supported on an item-macro call");
+                }
+                if has_pending_doc {
+                    throw ParseError::new("doc comments aren't supported on an item-macro call");
+                }
+                let imname = self.peek().text;
+                self.advance(); 
+                self.advance(); 
+                self.advance(); 
+                let imargs = self.arg_list();
+                self.expect(SEMI);
+                let generated_fn = self.expand_item_macro(imname, imargs);
+                fns.push(generated_fn);
+            } else {
+                var fd = self.fn_decl();
+
+                if pending_item_name != "" {
+                    if !is_pub_decl {
+                        throw ParseError::new("'@item' fn '" + fd.name + "' must be declared 'pub'");
+                    }
+                    if fd.params.length() != 0 {
+                        throw ParseError::new("'@item' fn '" + fd.name + "' must take zero parameters, got " + JString3::valueOf(fd.params.length()));
+                    }
+                    var item_ret_ok = false;
+                    if let Some { value: item_rt } = fd.ret_type {
+                        if item_rt != "Unit" { item_ret_ok = true; }
+                    }
+                    if !item_ret_ok {
+                        throw ParseError::new("'@item' fn '" + fd.name + "' must declare a real, non-'Unit' return type");
+                    }
+                }
+                if is_pub_decl {
+                    pub_fn_names.push(fd.name);
+                }
+                if has_pending_annotation {
+                    if let Some { value: ann2 } = pending_annotation {
+                        fn_annotation_names.push(fd.name);
+                        fn_annotation_data.push(ann2);
+                    }
+                }
+                if pending_must_use {
+                    must_use_fn_names.push(fd.name);
+                }
+                if pending_dev {
+                    dev_fn_names.push(fd.name);
+                }
+                if pending_deterministic {
+                    deterministic_fn_names.push(fd.name);
+                }
+                if pending_gpu {
+                    gpu_fn_names.push(fd.name);
+                }
+                if pending_startup {
+                    if fd.params.length() != 0 {
+                        throw ParseError::new("'@startup' fn '" + fd.name + "' must take zero parameters, got " + JString3::valueOf(fd.params.length()));
+                    }
+                    startup_fn_names.push(fd.name);
+                }
+                if pending_update {
+                    check_lifecycle_dt_param(&fd, "@update");
+                    update_fn_names.push(fd.name);
+                }
+                if pending_fixed_update {
+                    check_lifecycle_dt_param(&fd, "@fixed_update");
+                    fixed_update_fn_names.push(fd.name);
+                }
+                if pending_render {
+                    check_lifecycle_dt_param(&fd, "@render");
+                    render_fn_names.push(fd.name);
+                }
+                if has_pending_doc {
+                    if let Some { value: docv2 } = pending_doc {
+                        fn_doc_names.push(fd.name);
+                        fn_doc_data.push(docv2);
+                    }
+                }
+                if has_pending_requires || has_pending_ensures {
+                    self.needs_contracts = true;
+                    fd = apply_contract(fd, has_pending_requires, pending_requires, has_pending_ensures, pending_ensures);
+                }
+                if pending_rpc {
+                    self.needs_rpc = true;
+                    let synth_rpc = self.rpc_fns(fd);
+                    fns.push(synth_rpc.get(0));
+                    fns.push(synth_rpc.get(1));
+                } else if pending_item_name != "" {
+                    let synth_item = self.item_registration_fns(fd, pending_item_name, pending_item_rettype, pending_item_cast);
+                    fns.push(synth_item.get(0));
+                    fns.push(synth_item.get(1));
+                } else {
+                    fns.push(fd);
+                }
+            }
+        }
+
+        if self.needs_phoenix {
+            uses.push("phoenix");
+        }
+
+        if self.needs_collections {
+            uses.push("collections");
+        }
+        if self.needs_rpc {
+            uses.push("rpc");
+        }
+        if self.needs_events {
+            uses.push("events");
+        }
+
+        if self.needs_sequence {
+            uses.push("sequence");
+        }
+
+        if self.tunable_names.length() > 0 {
+            uses.push("vec");
+            fns.push(build_tunable_get_fn(&self.tunable_names));
+            fns.push(build_tunable_set_fn(&self.tunable_names));
+            fns.push(build_tunable_names_fn(&self.tunable_names));
+        }
+
+        if self.needs_contracts {
+            var ctor_params = empty_param_vec();
+            ctor_params.push(Param { name: "msg", type_name: "String", is_ref: false, is_mut_ref: false });
+            var ctor_methods = empty_extern_method_vec();
+            ctor_methods.push(ExternMethod { name: "new", params: ctor_params, ret_type: "Self", is_static: false, is_ctor: true });
+            externs.push(ExternClassDecl { name: "ContractError", binary_name: "java.lang.RuntimeException", methods: ctor_methods, fields: empty_extern_field_vec(), is_interface: false });
+        }
+
+        if startup_fn_names.length() > 0 {
+            fns.push(build_lifecycle_dispatcher_fn("run_startup", &startup_fn_names, false));
+        }
+        if update_fn_names.length() > 0 {
+            fns.push(build_lifecycle_dispatcher_fn("run_update", &update_fn_names, true));
+        }
+        if fixed_update_fn_names.length() > 0 {
+            fns.push(build_lifecycle_dispatcher_fn("run_fixed_update", &fixed_update_fn_names, true));
+        }
+        if render_fn_names.length() > 0 {
+            fns.push(build_lifecycle_dispatcher_fn("run_render", &render_fn_names, true));
+        }
+
+        var pei = 0;
+        while pei < self.pending_event_fns.length() {
+            fns.push(self.pending_event_fns.get(pei));
+            pei = pei + 1;
+        }
+        var evi = 0;
+        while evi < self.event_names.length() {
+            let ev_name = self.event_names.get(evi);
+            let ev_fields = event_params_for(&self.event_names, &self.event_field_counts, &self.event_field_names, &self.event_field_types, ev_name);
+            let ev_handlers = handlers_for_event(&self.handler_event_names, &self.handler_fn_names, &self.handler_priorities, ev_name);
+            fns.push(build_event_emit_fn(ev_name, &ev_fields, &ev_handlers, &self.handler_fn_names, &self.handler_labels, str_vec_contains_ts(&self.event_cancellable, ev_name), str_vec_contains_ts(&self.event_dynamic, ev_name)));
+            evi = evi + 1;
+        }
+        impls = normalize_impl_targets(impls, &structs, &enums, false);
+        
+        var dyn_src = "";
+        var dv = 0;
+        while dv < self.event_dynamic.length() {
+            let dname = self.event_dynamic.get(dv);
+            let dfields = event_params_for(&self.event_names, &self.event_field_counts, &self.event_field_names, &self.event_field_types, dname);
+            dyn_src = dyn_src + event_dynamic_source(dname, &dfields, str_vec_contains_ts(&self.event_cancellable, dname));
+            dv = dv + 1;
+        }
+        if dyn_src != "" {
+            var dyn_lex = lexer_new(dyn_src);
+            var dyn_parser = parser_new(dyn_lex.tokenize());
+            fn_lines_pause(true);
+            let dyn_prog = dyn_parser.parse_program();
+            fn_lines_pause(false);
+            var dfi = 0;
+            while dfi < dyn_prog.fns.length() { fns.push(dyn_prog.fns.get(dfi)); dfi = dfi + 1; }
+            var dsi = 0;
+            while dsi < dyn_prog.statics.length() { statics.push(dyn_prog.statics.get(dsi)); dsi = dsi + 1; }
+            var dii = 0;
+            while dii < dyn_prog.interfaces.length() { interfaces.push(dyn_prog.interfaces.get(dii)); dii = dii + 1; }
+            uses.push("vec");
+        }
+        return Program { fns: fns, structs: structs, impls: impls, enums: enums, externs: externs, statics: statics, interfaces: interfaces, struct_annotation_names: struct_annotation_names, struct_annotation_data: struct_annotation_data, fn_annotation_names: fn_annotation_names, fn_annotation_data: fn_annotation_data, method_annotation_names: self.method_annotation_names, method_annotation_data: self.method_annotation_data, extend_decls: extend_decls, must_use_fn_names: must_use_fn_names, dev_fn_names: dev_fn_names, deterministic_fn_names: deterministic_fn_names, gpu_fn_names: gpu_fn_names, struct_doc_names: struct_doc_names, struct_doc_data: struct_doc_data, fn_doc_names: fn_doc_names, fn_doc_data: fn_doc_data, uses: uses, sendable_struct_names: sendable_struct_names, components: components, systems: systems, resources: resources, private_type_names: private_type_names, pub_struct_names: pub_struct_names, pub_enum_names: pub_enum_names, pub_interface_names: pub_interface_names, pub_fn_names: pub_fn_names, pub_static_names: pub_static_names, const_fns: const_fns, const_names: const_names, const_types: const_types, const_inits: const_inits };
+    }
+}

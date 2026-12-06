@@ -1,0 +1,534 @@
+module hc.selfhost.codegen;
+
+impl CodeGen {
+
+    fn collect_lambda_captures(&mut self, e: &Expr, exclude: &Vec<String>, out: &mut Vec<String>) {
+        match e {
+            IntLit { value } => {}
+            FloatLit { text } => {}
+            DoubleLit { text } => {}
+            LongLit { text } => {}
+            CharLit { value } => {}
+            StringLit { value } => {}
+            StringInterp { literals, exprs } => { self.collect_lambda_captures_list(exprs, exclude, out); }
+            BoolLit { value } => {}
+            Ident { name } => {
+                if !str_vec_contains_cg(exclude, name) && !str_vec_contains_cg(out, name) {
+                    let v = self.lookup_type(name);
+                    if let Some { value: ty } = v { out.push(name); }
+                }
+            }
+            Binary { op, left, right } => { self.collect_lambda_captures(left, exclude, out); self.collect_lambda_captures(right, exclude, out); }
+            Unary { op, expr } => { self.collect_lambda_captures(expr, exclude, out); }
+            Call { callee, args } => { self.collect_lambda_captures_list(args, exclude, out); }
+            FieldAccess { obj, field } => { self.collect_lambda_captures(obj, exclude, out); }
+            MethodCall { recv, method, args } => { self.collect_lambda_captures(recv, exclude, out); self.collect_lambda_captures_list(args, exclude, out); }
+            Assign { name, value } => {
+                if !str_vec_contains_cg(exclude, name) && !str_vec_contains_cg(out, name) {
+                    let v = self.lookup_type(name);
+                    if let Some { value: ty } = v { out.push(name); }
+                }
+                self.collect_lambda_captures(value, exclude, out);
+            }
+            FieldAssign { obj, field, value } => { self.collect_lambda_captures(obj, exclude, out); self.collect_lambda_captures(value, exclude, out); }
+            StructLit { name, field_names, field_values, generic_base } => { self.collect_lambda_captures_list(field_values, exclude, out); }
+            ArrayLit { elements } => { self.collect_lambda_captures_list(elements, exclude, out); }
+            ArrayRepeat { value, count } => { self.collect_lambda_captures(value, exclude, out); self.collect_lambda_captures(count, exclude, out); }
+            ArenaNew { struct_name, count } => { self.collect_lambda_captures(count, exclude, out); }
+            IndexFieldGet { arr_name, index, field } => {
+                if !str_vec_contains_cg(exclude, arr_name) && !str_vec_contains_cg(out, arr_name) {
+                    let v = self.lookup_type(arr_name);
+                    if let Some { value: ty } = v { out.push(arr_name); }
+                }
+                self.collect_lambda_captures(index, exclude, out);
+            }
+            IndexFieldSet { arr_name, index, field, value } => {
+                if !str_vec_contains_cg(exclude, arr_name) && !str_vec_contains_cg(out, arr_name) {
+                    let v = self.lookup_type(arr_name);
+                    if let Some { value: ty } = v { out.push(arr_name); }
+                }
+                self.collect_lambda_captures(index, exclude, out);
+                self.collect_lambda_captures(value, exclude, out);
+            }
+            Index { arr, index } => { self.collect_lambda_captures(arr, exclude, out); self.collect_lambda_captures(index, exclude, out); }
+            Slice { arr, start, end, inclusive } => { self.collect_lambda_captures(arr, exclude, out); self.collect_lambda_captures(start, exclude, out); self.collect_lambda_captures(end, exclude, out); }
+            IndexAssign { arr, index, value } => { self.collect_lambda_captures(arr, exclude, out); self.collect_lambda_captures(index, exclude, out); self.collect_lambda_captures(value, exclude, out); }
+            StaticCall { type_name, method, args } => { self.collect_lambda_captures_list(args, exclude, out); }
+            ExternStaticFieldGet { type_name, field } => { }
+            ExternStaticFieldSet { type_name, field, value } => { self.collect_lambda_captures(value, exclude, out); }
+            Cast { expr, target_type } => { self.collect_lambda_captures(expr, exclude, out); }
+            IsCheck { expr, target_type } => { self.collect_lambda_captures(expr, exclude, out); }
+            Lambda { params, body } => {
+                var nested_exclude = empty_str_vec4();
+                var nei = 0;
+                while nei < exclude.length() { nested_exclude.push(exclude.get(nei)); nei = nei + 1; }
+                var npi = 0;
+                while npi < params.length() { nested_exclude.push(params.get(npi)); npi = npi + 1; }
+                self.collect_lambda_captures_stmts(&body, &nested_exclude, out);
+            }
+            TryOp { expr } => { self.collect_lambda_captures(expr, exclude, out); }
+            NamedArg { name, value } => { self.collect_lambda_captures(value, exclude, out); }
+            NullLit => {}
+            ClassLit { binary_name } => {}
+            SafeCall { recv, method, args } => { self.collect_lambda_captures(recv, exclude, out); self.collect_lambda_captures_list(args, exclude, out); }
+            SafeFieldAccess { recv, field } => { self.collect_lambda_captures(recv, exclude, out); }
+            Elvis { left, right } => { self.collect_lambda_captures(left, exclude, out); self.collect_lambda_captures(right, exclude, out); }
+
+            Comprehension { result_expr, var_name, iter_expr, cond } => {
+                self.collect_lambda_captures(iter_expr, exclude, out);
+                var nested_exclude2 = empty_str_vec4();
+                var nei2 = 0;
+                while nei2 < exclude.length() { nested_exclude2.push(exclude.get(nei2)); nei2 = nei2 + 1; }
+                nested_exclude2.push(var_name);
+                self.collect_lambda_captures(result_expr, &nested_exclude2, out);
+                match cond {
+                    Some { value: c } => { self.collect_lambda_captures(c, &nested_exclude2, out); }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn collect_lambda_captures_list(&mut self, es: Vec<Expr>, exclude: &Vec<String>, out: &mut Vec<String>) {
+        var i = 0;
+        while i < es.length() {
+            self.collect_lambda_captures(es.get(i), exclude, out);
+            i = i + 1;
+        }
+    }
+
+    fn collect_lambda_captures_stmts(&mut self, stmts: &Vec<Stmt>, exclude: &Vec<String>, out: &mut Vec<String>) {
+        var cur_exclude = empty_str_vec4();
+        var cei = 0;
+        while cei < exclude.length() { cur_exclude.push(exclude.get(cei)); cei = cei + 1; }
+        var si = 0;
+        while si < stmts.length() {
+            let s = stmts.get(si);
+            match s {
+                Let { name, mutable, init, declared_type, line } => {
+                    self.collect_lambda_captures(init, &cur_exclude, out);
+                    if !str_vec_contains_cg(&cur_exclude, &name) { cur_exclude.push(name); }
+                }
+                ExprStmt { expr, line } => { self.collect_lambda_captures(expr, &cur_exclude, out); }
+                Return { value, line } => {
+                    if let Some { value: v } = value { self.collect_lambda_captures(v, &cur_exclude, out); }
+                }
+                If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                    self.collect_lambda_captures(cond, &cur_exclude, out);
+                    self.collect_lambda_captures_stmts(&then_body, &cur_exclude, out);
+                    if let Some { value: eb } = else_body { self.collect_lambda_captures_stmts(&eb, &cur_exclude, out); }
+                }
+                While { cond, body, line } => {
+                    self.collect_lambda_captures(cond, &cur_exclude, out);
+                    self.collect_lambda_captures_stmts(&body, &cur_exclude, out);
+                }
+                For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                    self.collect_lambda_captures(range_start, &cur_exclude, out);
+                    self.collect_lambda_captures(range_end, &cur_exclude, out);
+                    self.collect_lambda_captures(arr_expr, &cur_exclude, out);
+                    var for_exclude = empty_str_vec4();
+                    var fei = 0;
+                    while fei < cur_exclude.length() { for_exclude.push(cur_exclude.get(fei)); fei = fei + 1; }
+                    for_exclude.push(var_name);
+                    self.collect_lambda_captures_stmts(&body, &for_exclude, out);
+                }
+                Match { subject, arms, line } => {
+                    self.collect_lambda_captures(subject, &cur_exclude, out);
+                    var mi = 0;
+                    while mi < arms.length() {
+                        let arm = arms.get(mi);
+                        self.collect_lambda_captures(arm.literal, &cur_exclude, out);
+                        var arm_exclude = empty_str_vec4();
+                        var aei = 0;
+                        while aei < cur_exclude.length() { arm_exclude.push(cur_exclude.get(aei)); aei = aei + 1; }
+                        var bni = 0;
+                        while bni < arm.bind_names.length() { arm_exclude.push(arm.bind_names.get(bni)); bni = bni + 1; }
+                        self.collect_lambda_captures_stmts(&arm.body, &arm_exclude, out);
+                        mi = mi + 1;
+                    }
+                }
+                Throw { value, line } => { self.collect_lambda_captures(value, &cur_exclude, out); }
+                Break { line } => {}
+                Continue { line } => {}
+                Try { try_block, catches, finally_block, line } => {
+                    self.collect_lambda_captures_stmts(&try_block, &cur_exclude, out);
+                    var cci3 = 0;
+                    while cci3 < catches.length() {
+                        let cc = catches.get(cci3);
+                        var catch_exclude = empty_str_vec4();
+                        var cxi = 0;
+                        while cxi < cur_exclude.length() { catch_exclude.push(cur_exclude.get(cxi)); cxi = cxi + 1; }
+                        catch_exclude.push(cc.catch_var);
+                        self.collect_lambda_captures_stmts(&cc.catch_block, &catch_exclude, out);
+                        cci3 = cci3 + 1;
+                    }
+                    self.collect_lambda_captures_stmts(&finally_block, &cur_exclude, out);
+                }
+                Defer { expr, line } => { self.collect_lambda_captures(expr, &cur_exclude, out); }
+            }
+            si = si + 1;
+        }
+    }
+
+    fn clone_codegen_for_lambda(&mut self, mv: MethodVisitor2, ret_type: String, fn_identity: String) -> CodeGen {
+        var slot_scopes_seed = vec_of(registry_new("__init__", -1));
+        var var_type_scopes_seed = vec_of(registry_new("__init__", "Int"));
+        return CodeGen {
+            mv: mv,
+            target: self.target,
+            slots: registry_new("__init__", -1),
+            slot_scopes: Vec { data: slot_scopes_seed.data, len: 0 },
+            next_slot: 0,
+            owner: self.owner,
+            fn_descs: self.fn_descs,
+            fn_ret_tys: self.fn_ret_tys,
+            fn_param_types: self.fn_param_types,
+            fn_param_names: self.fn_param_names,
+            var_types: registry_new("__init__", "Int"),
+            var_type_scopes: Vec { data: var_type_scopes_seed.data, len: 0 },
+            ret_ty: ret_type,
+            struct_fields: self.struct_fields,
+            struct_ftypes: self.struct_ftypes,
+            struct_methods: self.struct_methods,
+            struct_method_rettys: self.struct_method_rettys,
+            struct_method_param_types: self.struct_method_param_types,
+            sendable_structs: self.sendable_structs,
+            variant_owner: self.variant_owner,
+            variant_tags: self.variant_tags,
+            extern_binary: self.extern_binary,
+            extern_is_interface: self.extern_is_interface,
+            extern_method_descs: self.extern_method_descs,
+            extern_method_rettys: self.extern_method_rettys,
+            extern_method_static: self.extern_method_static,
+            extern_method_ctor: self.extern_method_ctor,
+            extern_method_param_types: self.extern_method_param_types,
+            extern_field_descs: self.extern_field_descs,
+            extern_field_type_names: self.extern_field_type_names,
+            extern_field_static: self.extern_field_static,
+            struct_extends: self.struct_extends,
+            generic_fn_infer_idx: self.generic_fn_infer_idx,
+            generic_fn_infer_unwrap: self.generic_fn_infer_unwrap,
+            generic_fn_infer_idx2: self.generic_fn_infer_idx2,
+            generic_fn_infer_unwrap2: self.generic_fn_infer_unwrap2,
+            generic_struct_infer_field: self.generic_struct_infer_field,
+            generic_enum_infer_owner: self.generic_enum_infer_owner,
+            generic_enum_infer_field: self.generic_enum_infer_field,
+            static_types: self.static_types,
+            enum_names: self.enum_names,
+            cur_loop_start: Label::new(),
+            cur_loop_end: Label::new(),
+            variant_field_names: self.variant_field_names,
+            variant_field_types: self.variant_field_types,
+            enum_variant_names: self.enum_variant_names,
+            last_emitted_line: -1,
+            module_of: self.module_of,
+            interfaces_raw: self.interfaces_raw,
+            fn_identity: fn_identity,
+            lambda_counter: 0,
+        };
+    }
+
+    fn gen_lambda(&mut self, params: Vec<String>, body: Vec<Stmt>, target_type: String) -> String {
+        let iface_name = dyn_interface_name_cg(target_type);
+        var found_method = false;
+        var m_name = "";
+        var m_params = empty_param_vec2();
+        var m_ret = "Unit";
+
+        var is_extern_iface_lambda = false;
+        var ii = 0;
+        while ii < self.interfaces_raw.length() && !found_method {
+            let ifd = self.interfaces_raw.get(ii);
+            let ifd2 = self.interfaces_raw.get(ii); 
+            if ifd.name == iface_name && ifd2.methods.length() == 1 {
+                let m = ifd2.methods.get(0);
+                m_name = m.name;
+                m_params = m.params;
+                m_ret = m.ret_type;
+                found_method = true;
+                match ifd.extern_binary_name {
+                    Some { value: eb0 } => { is_extern_iface_lambda = true; }
+                    None => {}
+                }
+            }
+            ii = ii + 1;
+        }
+        if !found_method {
+            throw CodegenError::new("codegen: lambda literal's target interface '" + iface_name + "' not found or not single-method");
+        }
+
+        var iface_binary = struct_iface_jvm_name(iface_name, &self.interfaces_raw, "");
+        if iface_binary == iface_name { iface_binary = self.qualify(iface_name); }
+
+        var captures = empty_str_vec4();
+        var lambda_body_copy = body;
+        self.collect_lambda_captures_stmts(&lambda_body_copy, &params, &mut captures);
+        var capture_types = empty_str_vec4();
+        var cti = 0;
+        while cti < captures.length() {
+            capture_types.push(self.type_of(captures.get(cti)));
+            cti = cti + 1;
+        }
+
+        self.lambda_counter = self.lambda_counter + 1;
+        let synth_name = self.owner + "$" + self.fn_identity + "$Lambda" + arity_str_cg(self.lambda_counter);
+
+        var cw = ClassWriter2::new(2); 
+        cg_visit_class_header(&mut cw, classfile_major_for_target(self.target), 33, synth_name, "java/lang/Object", [iface_binary; 1]); 
+        cg_visit_source(&mut cw, self.fn_identity + ".hotc");
+        var cfi = 0;
+        while cfi < captures.length() {
+            cg_visit_instance_field(&mut cw, 1, "cap$" + captures.get(cfi), self.resolve_descriptor(capture_types.get(cfi))); 
+            cfi = cfi + 1;
+        }
+        
+        var ctor_desc = "(";
+        var cdi = 0;
+        while cdi < capture_types.length() {
+            ctor_desc = ctor_desc + self.resolve_descriptor(capture_types.get(cdi));
+            cdi = cdi + 1;
+        }
+        ctor_desc = ctor_desc + ")V";
+        let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", ctor_desc, ["x"; 0]); 
+        ctor.visitCode();
+        ctor.visitVarInsn(25, 0); 
+        ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); 
+        var cslot = 1;
+        var cci = 0;
+        while cci < captures.length() {
+            let cty2 = capture_types.get(cci);
+            ctor.visitVarInsn(25, 0); 
+            ctor.visitVarInsn(load_opcode(cty2), cslot);
+            ctor.visitFieldInsn(181, synth_name, "cap$" + captures.get(cci), self.resolve_descriptor(cty2)); 
+            if cty2 == "Long" || cty2 == "Double" { cslot = cslot + 2; } else { cslot = cslot + 1; }
+            cci = cci + 1;
+        }
+        ctor.visitInsn(177); 
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+
+        var m_param_names = param_names_of(m_params);
+        var m_param_types = param_type_names_of(m_params);
+        var mdesc = "(";
+        var mdi = 0;
+        while mdi < m_param_types.length() {
+            let pty_desc = m_param_types.get(mdi);
+            if pty_desc == "Bool" {
+                mdesc = mdesc + "Z";
+            } else {
+                mdesc = mdesc + self.resolve_descriptor(pty_desc);
+            }
+            mdi = mdi + 1;
+        }
+        if m_ret == "Bool" {
+            mdesc = mdesc + ")Z";
+        } else {
+            mdesc = mdesc + ")" + self.resolve_descriptor(m_ret);
+        }
+        let mmv = cg_visit_method_no_sig(&mut cw, 1, m_name, mdesc, ["x"; 0]); 
+        var lgen = self.clone_codegen_for_lambda(mmv, m_ret, self.fn_identity + "$Lambda" + arity_str_cg(self.lambda_counter));
+        lgen.alloc_slot("self", synth_name);
+        lgen.var_types.register("self", synth_name);
+        var lpi = 0;
+        while lpi < m_param_names.length() {
+            lgen.alloc_slot(m_param_names.get(lpi), m_param_types.get(lpi));
+            lgen.var_types.register(m_param_names.get(lpi), m_param_types.get(lpi));
+            lpi = lpi + 1;
+        }
+
+        var bpi = 0;
+        while bpi < params.length() && bpi < m_param_names.length() {
+            let real_slot = lgen.slot_of(m_param_names.get(bpi));
+            lgen.slots.register(params.get(bpi), real_slot);
+            lgen.var_types.register(params.get(bpi), m_param_types.get(bpi));
+            bpi = bpi + 1;
+        }
+        lgen.mv.visitCode();
+        var lci = 0;
+        while lci < captures.length() {
+            let lcty = capture_types.get(lci);
+            let lslot = lgen.alloc_slot(captures.get(lci), lcty);
+            lgen.var_types.register(captures.get(lci), lcty);
+            lgen.mv.visitVarInsn(25, 0); 
+            lgen.mv.visitFieldInsn(180, synth_name, "cap$" + captures.get(lci), lgen.resolve_descriptor(lcty)); 
+            lgen.mv.visitVarInsn(store_opcode(lcty), lslot);
+            lci = lci + 1;
+        }
+
+        var final_body = lambda_body_copy;
+        if m_ret == "Unit" && final_body.length() > 0 {
+            let last_idx = final_body.length() - 1;
+            match final_body.get(last_idx) {
+                Return { value, line } => {
+                    if let Some { value: rv } = value {
+                        final_body.set(last_idx, ExprStmt { expr: rv, line: line });
+                    }
+                }
+                _ => {}
+            }
+        }
+        lgen.gen_block(final_body);
+        gen_fallback_return(&mut lgen, m_ret);
+        lgen.mv.visitMaxs(0, 0);
+        lgen.mv.visitEnd();
+
+        cw.visitEnd();
+        cg_write_class(cw, synth_name + ".class");
+
+        self.mv.visitTypeInsn(187, synth_name); 
+        self.mv.visitInsn(89); 
+        var ldi = 0;
+        while ldi < captures.length() {
+            let lcty2 = capture_types.get(ldi);
+            self.mv.visitVarInsn(load_opcode(lcty2), self.slot_of(captures.get(ldi)));
+            ldi = ldi + 1;
+        }
+        self.mv.visitMethodInsn(183, synth_name, "<init>", ctor_desc, false); 
+        return target_type;
+    }
+
+    fn gen_method_ref(&mut self, type_name: String, method: String, target_type: String) -> String {
+        let iface_name = dyn_interface_name_cg(target_type);
+        var m_count = 0;
+        var ii2 = 0;
+        while ii2 < self.interfaces_raw.length() {
+            let ifd3 = self.interfaces_raw.get(ii2);
+            let ifd4 = self.interfaces_raw.get(ii2); 
+            if ifd3.name == iface_name && ifd4.methods.length() == 1 {
+                m_count = ifd4.methods.get(0).params.length();
+            }
+            ii2 = ii2 + 1;
+        }
+        let synth_params = synth_method_ref_lambda_params_cg(m_count);
+        let synth_args = synth_method_ref_args_cg(&synth_params);
+        let mref_call = StaticCall { type_name: type_name, method: method, args: synth_args };
+        var body = empty_stmt_vec2();
+        body.push(Return { value: some_expr_cg(mref_call), line: 0 });
+        return self.gen_lambda(synth_params, body, target_type);
+    }
+
+    fn is_method_ref_candidate_cg(&mut self, type_name: String, field: String) -> Bool {
+        let ef_found = self.extern_field_type_names.get(type_name + "#" + field);
+        var is_field = false;
+        if let Some { value: efv } = ef_found { is_field = true; }
+        return !is_field;
+    }
+
+    fn resolve_named_args_cg(&mut self, callee: String, args: Vec<Expr>) -> Vec<Expr> {
+        var has_named = false;
+        var has_positional = false;
+        var i = 0;
+        while i < args.length() {
+            match args.get(i) {
+                NamedArg { name, value } => { has_named = true; }
+                _ => { has_positional = true; }
+            }
+            i = i + 1;
+        }
+        if !has_named { return args; }
+        if has_positional {
+            throw CodegenError::new("codegen: mixing named and positional arguments isn't supported in a call to '" + callee + "'");
+        }
+        let names_found = self.fn_param_names.get(callee);
+        var declared = empty_str_vec4();
+        var known = false;
+        if let Some { value: dn } = names_found { declared = dn; known = true; }
+        if !known {
+            throw CodegenError::new("codegen: named arguments used in a call to '" + callee + "', but only plain top-level fn calls support named arguments this pass");
+        }
+        if declared.length() != args.length() {
+            throw CodegenError::new("codegen: named-argument call to '" + callee + "' expects " + arity_str_cg(declared.length()) + " arg(s), got " + arity_str_cg(args.length()));
+        }
+        var reordered = empty_expr_vec_cg();
+        var di = 0;
+        while di < declared.length() {
+            let pname = declared.get(di);
+            var found_val = false;
+            var val = IntLit { value: 0 };
+            var ai = 0;
+            while ai < args.length() {
+                match args.get(ai) {
+                    NamedArg { name, value } => {
+                        if name == pname { found_val = true; val = value; }
+                    }
+                    _ => {}
+                }
+                ai = ai + 1;
+            }
+            if !found_val {
+                throw CodegenError::new("codegen: named-argument call to '" + callee + "' is missing argument '" + pname + "'");
+            }
+            reordered.push(val);
+            di = di + 1;
+        }
+        return reordered;
+    }
+
+    fn gen_variant_construct(&mut self, vowner: String, name: String, field_names: Vec<String>, field_values: Vec<Expr>) -> String {
+
+        let tag_key = vowner + "#" + name;
+        var tag = 0;
+        let tag_found = self.variant_tags.get(tag_key);
+        if let Some { value: t } = tag_found {
+            tag = t;
+        }
+
+        let vfn_key2 = vowner + "#" + name;
+        let vfn_found2 = self.variant_field_names.get(vfn_key2);
+        let vft_found2 = self.variant_field_types.get(vfn_key2);
+        var v2_fnames = empty_str_vec4();
+        var v2_ftypes = empty_str_vec4();
+        var has_v2_fields = false;
+        if let Some { value: vfn2 } = vfn_found2 {
+            if let Some { value: vft2 } = vft_found2 {
+                v2_fnames = vfn2;
+                v2_ftypes = vft2;
+                has_v2_fields = true;
+            }
+        }
+        var resolved_ftypes = empty_str_vec4();
+        var pk = 0;
+        while pk < field_names.length() {
+            let fname0 = field_names.get(pk);
+            var fty0 = self.field_type_of_raw(vowner, fname0);
+            if has_v2_fields {
+                var v2i = 0;
+                while v2i < v2_fnames.length() {
+                    if v2_fnames.get(v2i) == fname0 {
+                        fty0 = v2_ftypes.get(v2i);
+                    }
+                    v2i = v2i + 1;
+                }
+            }
+            resolved_ftypes.push(fty0);
+            pk = pk + 1;
+        }
+
+        let qvowner = self.qualify(vowner);
+
+        if field_names.length() == 0 {
+            self.mv.visitFieldInsn(178, qvowner, name, "L" + qvowner + ";"); 
+            return vowner;
+        }
+        self.mv.visitTypeInsn(187, qvowner); 
+        self.mv.visitInsn(89); 
+        self.mv.visitMethodInsn(183, qvowner, "<init>", "()V", false); 
+        self.mv.visitInsn(89); 
+        self.mv.visitIntInsn(17, tag); 
+        self.mv.visitFieldInsn(181, qvowner, "tag", "I"); 
+        var k = 0;
+        while k < field_names.length() {
+            let fname = field_names.get(k);
+            let fty = resolved_ftypes.get(k);
+            self.mv.visitInsn(89); 
+            self.gen_expr(field_values.get(k));
+
+            if is_ranged_int_type_name_cg(fty) {
+                self.emit_ranged_int_check(fty, fname);
+            }
+            self.mv.visitFieldInsn(181, qvowner, name + "$" + fname, self.resolve_descriptor(fty)); 
+            k = k + 1;
+        }
+        return vowner;
+    }
+}

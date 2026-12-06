@@ -1,0 +1,489 @@
+module hc.selfhost.codegen;
+
+pub fn empty_interface_vec_cg() -> Vec<InterfaceDecl> {
+    var v = vec_of(InterfaceDecl { name: "__init__", methods: empty_interfacemethod_vec_cg(), is_sealed: false, parents: empty_str_vec4(), extern_binary_name: none_string2(), module_name: none_string2(), is_open: false, type_param: none_string2(), type_param2: none_string2() });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn empty_interfacemethod_vec_cg() -> Vec<InterfaceMethod> {
+    var v = vec_of(InterfaceMethod { name: "__init__", params: empty_param_vec2(), ret_type: "Unit", body: none_stmt_list_cg() });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn extern_descriptor_of_type(name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>) -> String {
+    if name == "Bool" { return "Z"; }
+
+    let no_modules = empty_str_vec4();
+    let no_modules2 = empty_str_vec4();
+    return descriptor_of_type(name, &alias_names, &alias_binaries, &no_modules, &no_modules2);
+}
+
+pub fn extern_ret_descriptor(ret_type: String, binary_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>) -> String {
+    if ret_type == "Self" { return "L" + binary_name + ";"; }
+    return extern_descriptor_of_type(ret_type, &alias_names, &alias_binaries);
+}
+
+pub fn extern_method_descriptor(param_types: Vec<String>, ret_type: String, binary_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>) -> String {
+    var d = "(";
+    var i = 0;
+    while i < param_types.length() {
+        d = d + extern_descriptor_of_type(param_types.get(i), &alias_names, &alias_binaries);
+        i = i + 1;
+    }
+    return d + ")" + extern_ret_descriptor(ret_type, binary_name, &alias_names, &alias_binaries);
+}
+
+pub fn extern_ctor_descriptor(param_types: Vec<String>, alias_names: &Vec<String>, alias_binaries: &Vec<String>) -> String {
+    var d = "(";
+    var i = 0;
+    while i < param_types.length() {
+        d = d + extern_descriptor_of_type(param_types.get(i), &alias_names, &alias_binaries);
+        i = i + 1;
+    }
+    return d + ")V";
+}
+
+pub fn gen_interface(target: Int, name: String, methods: Vec<InterfaceMethod>, parents: Vec<String>, module_name: Option<String>, interfaces: &Vec<InterfaceDecl>, pub_interface_names: &Vec<String>, default_package: String) {
+    var cw = ClassWriter2::new(2); 
+    let qname = qualify_with_opt_module_cg(name, module_name, default_package);
+
+    var parents_arr = [qname; parents.length()]; 
+    var exi = 0;
+    while exi < parents.length() {
+        parents_arr[exi] = struct_iface_jvm_name(parents.get(exi), interfaces, default_package);
+        exi = exi + 1;
+    }
+
+    var iface_access = 1536; 
+    if str_vec_contains_cg(pub_interface_names, name) { iface_access = 1537; } 
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), iface_access, qname, "java/lang/Object", parents_arr);
+    cg_visit_source(&mut cw, name + ".hotc");
+    let empty_aliases = empty_str_vec4();
+    let empty_binaries = empty_str_vec4();
+
+    let empty_modules = empty_str_vec4();
+    let empty_module_vals = empty_str_vec4();
+    var mi = 0;
+    while mi < methods.length() {
+        let m = methods.get(mi);
+        var desc = "(";
+        var di = 0;
+        while di < m.params.length() {
+            if m.params.get(di).type_name == "Bool" {
+                desc = desc + "Z";
+            } else {
+                desc = desc + descriptor_of_type(m.params.get(di).type_name, &empty_aliases, &empty_binaries, &empty_modules, &empty_module_vals);
+            }
+            di = di + 1;
+        }
+        if m.ret_type == "Bool" {
+            desc = desc + ")Z";
+        } else {
+            desc = desc + ")" + descriptor_of_type(m.ret_type, &empty_aliases, &empty_binaries, &empty_modules, &empty_module_vals);
+        }
+        let mv0 = cg_visit_method_no_sig(&mut cw, 1025, m.name, desc, ["x"; 0]); 
+        mv0.visitEnd();
+        mi = mi + 1;
+    }
+    cg_write_class(cw, qname + ".class");
+}
+
+pub fn struct_interfaces_of(impls: &Vec<ImplDecl>, struct_name: String) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == struct_name {
+            if let Some { value: iface } = im.interface_name {
+                out.push(iface);
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn struct_iface_jvm_name(iface_name: String, interfaces: &Vec<InterfaceDecl>, default_package: String) -> String {
+    var i2 = 0;
+    while i2 < interfaces.length() {
+        let ifd2 = interfaces.get(i2);
+        if ifd2.name == iface_name {
+            if let Some { value: bin2 } = ifd2.extern_binary_name {
+                return dot_to_slash_cg(bin2);
+            }
+
+            if let Some { value: modn2 } = ifd2.module_name {
+                return dot_to_slash_cg(modn2) + "/" + iface_name;
+            }
+            if default_package != "" {
+                return dot_to_slash_cg(default_package) + "/" + iface_name;
+            }
+        }
+        i2 = i2 + 1;
+    }
+    return iface_name;
+}
+
+pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<FnDecl>, static_methods: Vec<FnDecl>, binary_name: String, fns: &Vec<FnDecl>, structs: &Vec<StructDecl>, impls: &Vec<ImplDecl>, enums: &Vec<EnumDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, super_class: Option<String>, annotation: Option<Annotation>, sendable_struct_names: &Vec<String>, pub_struct_names: &Vec<String>, method_annotation_names: &Vec<String>, method_annotation_data: &Vec<Annotation>, classpath: &Vec<String>, default_package: String) {
+    var cw = ClassWriter2::new(2); 
+    let qname = qualify_with_opt_module_cg(name, find_struct_module_cg(name, &structs), default_package);
+    let iface_names = struct_interfaces_of(&impls, name);
+    var struct_interfaces = ["x"; iface_names.length()];
+    var sii = 0;
+    while sii < iface_names.length() {
+        struct_interfaces[sii] = struct_iface_jvm_name(iface_names.get(sii), &interfaces, default_package);
+        sii = sii + 1;
+    }
+
+    var super_name = "java/lang/Object";
+
+    var class_access = 32; 
+    var extends_alias = "";
+    var is_extends_struct = false;
+
+    var super_binary_dotted = "";
+    if let Some { value: sup } = super_class {
+        extends_alias = sup;
+        is_extends_struct = true;
+        class_access = 48; 
+        var sbi = 0;
+        while sbi < externs.length() {
+            let sxd = externs.get(sbi);
+            if sxd.name == sup {
+                super_name = dot_to_slash_cg(sxd.binary_name);
+                super_binary_dotted = sxd.binary_name;
+            }
+            sbi = sbi + 1;
+        }
+    }
+
+    var pub_base_struct = name;
+    if is_mono_name_cg(name) { pub_base_struct = mono_base_cg(name); }
+    if str_vec_contains_cg(pub_struct_names, pub_base_struct) { class_access = class_access + 1; } 
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), class_access, qname, super_name, struct_interfaces);
+    if let Some { value: ann0 } = annotation {
+        emit_class_annotation(&mut cw, ann0, classpath);
+    }
+    cg_visit_source(&mut cw, name + ".hotc");
+    let n = fields.length();
+
+    let alias_names = extern_alias_list(&externs);
+    let alias_binaries = extern_binary_list(&externs);
+
+    var field_module_names = empty_str_vec4();
+    var field_module_values = empty_str_vec4();
+    var fmi = 0;
+    while fmi < structs.length() {
+        let fms = structs.get(fmi);
+        if let Some { value: fmv } = fms.module_name {
+            field_module_names.push(fms.name);
+            field_module_values.push(fmv);
+        }
+        fmi = fmi + 1;
+    }
+    var fmei = 0;
+    while fmei < enums.length() {
+        let fme = enums.get(fmei);
+        if let Some { value: fmev } = fme.module_name {
+            field_module_names.push(fme.name);
+            field_module_values.push(fmev);
+        }
+        fmei = fmei + 1;
+    }
+
+    if default_package != "" {
+        var fmi2 = 0;
+        while fmi2 < structs.length() {
+            let fms2 = structs.get(fmi2);
+            if !str_vec_contains_cg(&field_module_names, fms2.name) {
+                field_module_names.push(fms2.name);
+                field_module_values.push(default_package);
+            }
+            fmi2 = fmi2 + 1;
+        }
+        var fmei2 = 0;
+        while fmei2 < enums.length() {
+            let fme2 = enums.get(fmei2);
+            if !str_vec_contains_cg(&field_module_names, fme2.name) {
+                field_module_names.push(fme2.name);
+                field_module_values.push(default_package);
+            }
+            fmei2 = fmei2 + 1;
+        }
+    }
+
+    var fi = 0;
+    while fi < n {
+        let f = fields.get(fi);
+        let ftype = f.type_name;
+        cg_visit_instance_field(&mut cw, 1, f.name, descriptor_of_type(ftype, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); 
+        fi = fi + 1;
+    }
+
+    if is_extends_struct {
+
+        var exi = 0;
+        while exi < externs.length() {
+            let exd = externs.get(exi);
+            if exd.name == extends_alias {
+                var exmi = 0;
+                while exmi < exd.methods.length() {
+                    let exm = exd.methods.get(exmi);
+                    let exm2 = exd.methods.get(exmi); 
+                    if exm.is_ctor {
+                        let exctor_desc = extern_ctor_descriptor(param_type_names_of(exm.params), &alias_names, &alias_binaries);
+                        let exctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", exctor_desc, ["x"; 0]);
+                        exctor.visitCode();
+                        exctor.visitVarInsn(25, 0); 
+                        var exslot = 1;
+                        var expi = 0;
+                        while expi < exm2.params.length() {
+                            let expty = exm2.params.get(expi).type_name;
+                            exctor.visitVarInsn(load_opcode(expty), exslot);
+                            if expty == "Long" || expty == "Double" { exslot = exslot + 2; } else { exslot = exslot + 1; }
+                            expi = expi + 1;
+                        }
+                        exctor.visitMethodInsn(183, super_name, "<init>", exctor_desc, false); 
+                        exctor.visitInsn(177); 
+                        exctor.visitMaxs(0, 0);
+                        exctor.visitEnd();
+                    }
+                    exmi = exmi + 1;
+                }
+            }
+            exi = exi + 1;
+        }
+    } else {
+        var ctor_desc = "(";
+        var di = 0;
+        while di < n {
+            ctor_desc = ctor_desc + descriptor_of_type(fields.get(di).type_name, &alias_names, &alias_binaries, &field_module_names, &field_module_values);
+            di = di + 1;
+        }
+        ctor_desc = ctor_desc + ")V";
+        let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", ctor_desc, ["x"; 0]);
+        ctor.visitCode();
+        ctor.visitVarInsn(25, 0); 
+        ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); 
+        var slot = 1;
+        var ci = 0;
+        while ci < n {
+            let f2 = fields.get(ci);
+            let ftype2 = f2.type_name;
+            ctor.visitVarInsn(25, 0); 
+
+            ctor.visitVarInsn(load_opcode(ftype2), slot);
+            ctor.visitFieldInsn(181, qname, f2.name, descriptor_of_type(ftype2, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); 
+            if ftype2 == "Long" || ftype2 == "Double" { slot = slot + 2; } else { slot = slot + 1; }
+            ci = ci + 1;
+        }
+        ctor.visitInsn(177); 
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+    }
+
+    var mi2 = 0;
+    while mi2 < methods.length() {
+        let m2 = methods.get(mi2);
+        let m2b = methods.get(mi2); 
+        let info = build_program_info_cached(target, &fns, &structs, &impls, &enums, &mono_names, &fn_mono_names, &method_mono_names, &statics, &externs, &interfaces, sendable_struct_names, default_package); 
+
+        let m2_ann = find_annotation_cg(method_annotation_names, method_annotation_data, name + "." + m2.name);
+
+        var real_override2 = none_reflected_method_opt();
+        if is_extends_struct {
+            let candidates = resolve_real_methods(super_binary_dotted, m2.name, false, classpath);
+            if candidates.length() > 0 {
+                real_override2 = some_reflected_method_opt(candidates.get(0));
+            }
+        }
+        gen_method(&mut cw, binary_name, name, m2.name, param_names_of(m2.params), param_type_names_of(m2b.params), opt_string_or(m2.ret_type, "Unit"), m2.body, info, m2_ann, classpath, real_override2);
+        mi2 = mi2 + 1;
+    }
+
+    var smi = 0;
+    while smi < static_methods.length() {
+        let sm = static_methods.get(smi);
+        let smb = static_methods.get(smi); 
+        let sinfo = build_program_info_cached(target, &fns, &structs, &impls, &enums, &mono_names, &fn_mono_names, &method_mono_names, &statics, &externs, &interfaces, sendable_struct_names, default_package); 
+        gen_fn(&mut cw, binary_name, sm.name, param_names_of(sm.params), param_type_names_of(smb.params), opt_string_or(sm.ret_type, "Unit"), sm.body, sinfo, none_annotation2(), 9, classpath); 
+        smi = smi + 1;
+    }
+
+    cw.visitEnd();
+    cg_write_class(cw, qname + ".class");
+}
+
+pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_name: Option<String>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, pub_enum_names: &Vec<String>, methods: Vec<FnDecl>, fns: &Vec<FnDecl>, impls: &Vec<ImplDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, sendable_struct_names: &Vec<String>, classpath: &Vec<String>, default_package: String) {
+    var cw = ClassWriter2::new(2); 
+    let qname = qualify_with_opt_module_cg(name, module_name, default_package);
+
+    var pub_base_enum = name;
+    if is_mono_name_cg(name) { pub_base_enum = mono_base_cg(name); }
+    var class_access = 32; 
+    if str_vec_contains_cg(pub_enum_names, pub_base_enum) { class_access = 33; } 
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), class_access, qname, "java/lang/Object", ["x"; 0]);
+    cg_visit_source(&mut cw, name + ".hotc");
+
+    cg_visit_instance_field(&mut cw, 1, "tag", "I"); 
+
+    let enum_alias_names = extern_alias_list(externs);
+    let enum_alias_binaries = extern_binary_list(externs);
+    var enum_module_names = empty_str_vec4();
+    var enum_module_values = empty_str_vec4();
+    var emi2 = 0;
+    while emi2 < structs.length() {
+        let ems = structs.get(emi2);
+        if let Some { value: emv } = ems.module_name {
+            enum_module_names.push(ems.name);
+            enum_module_values.push(emv);
+        }
+        emi2 = emi2 + 1;
+    }
+    var emei2 = 0;
+    while emei2 < enums.length() {
+        let eme = enums.get(emei2);
+        if let Some { value: emev } = eme.module_name {
+            enum_module_names.push(eme.name);
+            enum_module_values.push(emev);
+        }
+        emei2 = emei2 + 1;
+    }
+
+    if default_package != "" {
+        var emi3 = 0;
+        while emi3 < structs.length() {
+            let ems3 = structs.get(emi3);
+            if !str_vec_contains_cg(&enum_module_names, ems3.name) {
+                enum_module_names.push(ems3.name);
+                enum_module_values.push(default_package);
+            }
+            emi3 = emi3 + 1;
+        }
+        var emei3 = 0;
+        while emei3 < enums.length() {
+            let eme3 = enums.get(emei3);
+            if !str_vec_contains_cg(&enum_module_names, eme3.name) {
+                enum_module_names.push(eme3.name);
+                enum_module_values.push(default_package);
+            }
+            emei3 = emei3 + 1;
+        }
+    }
+
+    var vi = 0;
+    while vi < variants.length() {
+        let v = variants.get(vi);
+        var fi = 0;
+        while fi < v.fields.length() {
+            let f = v.fields.get(fi);
+            cg_visit_instance_field(&mut cw, 1, v.name + "$" + f.name, descriptor_of_type(f.type_name, &enum_alias_names, &enum_alias_binaries, &enum_module_names, &enum_module_values)); 
+            fi = fi + 1;
+        }
+        vi = vi + 1;
+    }
+
+    var svi = 0;
+    while svi < variants.length() {
+        let sv = variants.get(svi);
+        if sv.fields.length() == 0 {
+            cg_visit_instance_field(&mut cw, 25, sv.name, "L" + qname + ";"); 
+        }
+        svi = svi + 1;
+    }
+    var has_singleton = false;
+    var hsi = 0;
+    while hsi < variants.length() {
+        if variants.get(hsi).fields.length() == 0 { has_singleton = true; }
+        hsi = hsi + 1;
+    }
+
+    let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
+    ctor.visitCode();
+    ctor.visitVarInsn(25, 0); 
+    ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); 
+    ctor.visitInsn(177); 
+    ctor.visitMaxs(0, 0);
+    ctor.visitEnd();
+
+    if has_singleton {
+
+        let clinit = cg_visit_method_no_sig(&mut cw, 8, "<clinit>", "()V", ["x"; 0]); 
+        clinit.visitCode();
+        var cvi = 0;
+        while cvi < variants.length() {
+            let cv = variants.get(cvi);
+            if cv.fields.length() == 0 {
+                clinit.visitTypeInsn(187, qname); 
+                clinit.visitInsn(89); 
+                clinit.visitMethodInsn(183, qname, "<init>", "()V", false); 
+                clinit.visitInsn(89); 
+                clinit.visitIntInsn(17, cvi); 
+                clinit.visitFieldInsn(181, qname, "tag", "I"); 
+                clinit.visitFieldInsn(179, qname, cv.name, "L" + qname + ";"); 
+            }
+            cvi = cvi + 1;
+        }
+        clinit.visitInsn(177); 
+        clinit.visitMaxs(0, 0);
+        clinit.visitEnd();
+
+        let vof = cg_visit_method_no_sig(&mut cw, 9, "valueOf", "(Ljava/lang/String;)L" + qname + ";", ["x"; 0]); 
+        vof.visitCode();
+        var vofi = 0;
+        while vofi < variants.length() {
+            let vov = variants.get(vofi);
+            if vov.fields.length() == 0 {
+                var next_label = Label::new();
+                vof.visitLdcInsn(vov.name as JObject4);
+                vof.visitVarInsn(25, 0); 
+                vof.visitMethodInsn(182, "java/lang/String", "equals", "(Ljava/lang/Object;)Z", false); 
+                vof.visitJumpInsn(153, &next_label); 
+                vof.visitFieldInsn(178, qname, vov.name, "L" + qname + ";"); 
+                vof.visitInsn(176); 
+                vof.visitLabel(&next_label);
+            }
+            vofi = vofi + 1;
+        }
+        vof.visitTypeInsn(187, "java/lang/IllegalArgumentException"); 
+        vof.visitInsn(89); 
+        vof.visitVarInsn(25, 0); 
+        vof.visitMethodInsn(183, "java/lang/IllegalArgumentException", "<init>", "(Ljava/lang/String;)V", false); 
+        vof.visitInsn(191); 
+        vof.visitMaxs(0, 0);
+        vof.visitEnd();
+
+        let nof = cg_visit_method_no_sig(&mut cw, 1, "name", "()Ljava/lang/String;", ["x"; 0]); 
+        nof.visitCode();
+        var nofi = 0;
+        while nofi < variants.length() {
+            let nov = variants.get(nofi);
+            var next_label2 = Label::new();
+            nof.visitVarInsn(25, 0); 
+            nof.visitFieldInsn(180, qname, "tag", "I"); 
+            nof.visitIntInsn(17, nofi); 
+            nof.visitJumpInsn(160, &next_label2); 
+            nof.visitLdcInsn(nov.name as JObject4);
+            nof.visitInsn(176); 
+            nof.visitLabel(&next_label2);
+            nofi = nofi + 1;
+        }
+        nof.visitLdcInsn("" as JObject4); 
+        nof.visitInsn(176); 
+        nof.visitMaxs(0, 0);
+        nof.visitEnd();
+    }
+
+    var emi3 = 0;
+    while emi3 < methods.length() {
+        let em3 = methods.get(emi3);
+        let em3b = methods.get(emi3); 
+        let einfo = build_program_info_cached(target, &fns, &structs, &impls, &enums, &mono_names, &fn_mono_names, &method_mono_names, &statics, &externs, &interfaces, sendable_struct_names, default_package); 
+
+        gen_method(&mut cw, qname, name, em3.name, param_names_of(em3.params), param_type_names_of(em3b.params), opt_string_or(em3.ret_type, "Unit"), em3.body, einfo, none_annotation2(), classpath, none_reflected_method_opt());
+        emi3 = emi3 + 1;
+    }
+
+    cw.visitEnd();
+    cg_write_class(cw, qname + ".class");
+}

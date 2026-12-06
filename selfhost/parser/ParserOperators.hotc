@@ -1,0 +1,468 @@
+module hc.selfhost.parser;
+
+impl Parser {
+
+    fn pipe(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.pipe_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn pipe_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.elvis();
+        while self.check(PIPEGT) {
+            self.advance();
+            let rhs = self.elvis();
+            expr = self.pipe_into(expr, rhs);
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn pipe_into(&mut self, lhs: Expr, rhs: Expr) -> Expr {
+        
+        var kind = 0;
+        var callee_name = "";
+        var static_type = "";
+        var static_method = "";
+        var rest = empty_expr_vec3();
+        match rhs {
+            Call { callee, args } => { kind = 1; callee_name = callee; rest = args; }
+            StaticCall { type_name, method, args } => { kind = 2; static_type = type_name; static_method = method; rest = args; }
+            Ident { name } => { kind = 3; callee_name = name; }
+            _ => { throw ParseError::new("the right side of '|>' must be a function call, such as 'xs |> f(a)'"); }
+        }
+        let all_args = prepend_arg(lhs, rest);
+        if kind == 2 { return StaticCall { type_name: static_type, method: static_method, args: all_args }; }
+        return Call { callee: callee_name, args: all_args };
+    }
+
+    fn elvis(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.elvis_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn elvis_raw(&mut self) -> Expr {
+        let left = self.logical_or();
+        if self.check(QUESTION) && self.tokens.get(self.pos + 1).kind == COLON {
+            self.advance(); 
+            self.advance(); 
+            let right = self.elvis();
+            return Elvis { left: left, right: right };
+        }
+        return left;
+    }
+
+    fn logical_or(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.logical_or_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn logical_or_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.logical_and();
+        while self.check(PIPEPIPE) {
+            self.advance();
+            expr = Binary { op: "||", left: expr, right: self.logical_and() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn logical_and(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.logical_and_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn logical_and_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.bitwise_or();
+        while self.check(AMPAMP) {
+            self.advance();
+            expr = Binary { op: "&&", left: expr, right: self.bitwise_or() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn bitwise_or(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.bitwise_or_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn bitwise_or_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.bitwise_xor();
+        while self.check(PIPE) {
+            self.advance();
+            expr = Binary { op: "|", left: expr, right: self.bitwise_xor() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn bitwise_xor(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.bitwise_xor_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn bitwise_xor_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.bitwise_and();
+        while self.check(CARET) {
+            self.advance();
+            expr = Binary { op: "^", left: expr, right: self.bitwise_and() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn bitwise_and(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.bitwise_and_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn bitwise_and_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.equality();
+        while self.check(AMP) {
+            self.advance();
+            expr = Binary { op: "&", left: expr, right: self.equality() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn equality(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.equality_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn equality_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.comparison();
+        while self.check(EQEQ) || self.check(BANGEQ) {
+            let op = self.advance().text;
+            expr = Binary { op: op, left: expr, right: self.comparison() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn comparison(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.comparison_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn comparison_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.shift();
+        while self.check(LT) || self.check(LTEQ) || self.check(GT) || self.check(GTEQ) {
+            let op = self.advance().text;
+            expr = Binary { op: op, left: expr, right: self.shift() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn is_double_gt(&self) -> Bool {
+        if !self.check(GT) { return false; }
+        if self.pos + 1 >= self.tokens.length() { return false; }
+        return self.tokens.get(self.pos + 1).kind == GT;
+    }
+
+    fn is_triple_gt(&self) -> Bool {
+        if !self.is_double_gt() { return false; }
+        if self.pos + 2 >= self.tokens.length() { return false; }
+        return self.tokens.get(self.pos + 2).kind == GT;
+    }
+
+    fn shift(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.shift_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn shift_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.term();
+        while true {
+            if self.check(LTLT) {
+                self.advance();
+                expr = Binary { op: "<<", left: expr, right: self.term() };
+                self.rec(&expr, s0);
+            } else if self.is_triple_gt() {
+                self.advance();
+                self.advance();
+                self.advance();
+                expr = Binary { op: ">>>", left: expr, right: self.term() };
+                self.rec(&expr, s0);
+            } else if self.is_double_gt() {
+                self.advance();
+                self.advance();
+                expr = Binary { op: ">>", left: expr, right: self.term() };
+                self.rec(&expr, s0);
+            } else {
+                return expr;
+            }
+        }
+    }
+
+    fn term(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.term_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn term_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.factor();
+        while self.check(PLUS) || self.check(MINUS) {
+            let op = self.advance().text;
+            expr = Binary { op: op, left: expr, right: self.factor() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn factor(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.factor_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn factor_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.unary();
+        while self.check(STAR) || self.check(SLASH) || self.check(PERCENT) {
+            let op = self.advance().text;
+            expr = Binary { op: op, left: expr, right: self.unary() };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn unary(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.unary_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn unary_raw(&mut self) -> Expr {
+        if self.check(BANG) || self.check(MINUS) {
+            let op = self.advance().text;
+            return Unary { op: op, expr: self.unary() };
+        }
+
+        if self.check(AMP) {
+            self.advance();
+            if self.check(MUT) { self.advance(); }
+            return self.unary();
+        }
+        return self.cast();
+    }
+
+    fn try_postfix(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.try_postfix_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn try_postfix_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.call_or_primary();
+
+        while self.check(QUESTION) && self.tokens.get(self.pos + 1).kind != COLON {
+            self.advance();
+            expr = TryOp { expr: expr };
+            self.rec(&expr, s0);
+        }
+        return expr;
+    }
+
+    fn cast(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.cast_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn cast_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        var expr = self.try_postfix();
+        while self.check(AS) || self.check(IS) {
+            if self.check(AS) {
+                self.advance();
+                let target_type = self.type_name_ref();
+                expr = Cast { expr: expr, target_type: target_type };
+                self.rec(&expr, s0);
+            } else {
+                self.advance();
+                let target_type2 = self.type_name_ref();
+                expr = IsCheck { expr: expr, target_type: target_type2 };
+                self.rec(&expr, s0);
+            }
+        }
+        return expr;
+    }
+
+    fn call_or_primary(&mut self) -> Expr {
+        let span_start = self.pos;
+        let result = self.call_or_primary_raw();
+        self.rec(&result, span_start);
+        return result;
+    }
+
+    fn call_or_primary_raw(&mut self) -> Expr {
+        let s0 = self.pos;
+        if self.check(IDENT) {
+            if self.pos + 1 < self.tokens.length() {
+                let nxt = self.tokens.get(self.pos + 1);
+                if nxt.kind == LBRACKET && self.looks_like_index_field_access() {
+                    let arr_name = self.peek().text;
+                    self.advance(); 
+                    self.advance(); 
+                    let idx = self.expression();
+                    self.expect(RBRACKET);
+                    self.expect(DOT);
+                    let field = self.expect(IDENT).text;
+                    return self.postfix_loop(IndexFieldGet { arr_name: arr_name, index: idx, field: field }, s0);
+                }
+            }
+        }
+        let expr = self.primary();
+        return self.postfix_loop(expr, s0);
+    }
+
+    fn looks_like_index_field_access(&self) -> Bool {
+        var i = self.pos + 1; 
+        var depth = 0;
+        while i < self.tokens.length() {
+            if self.tokens.get(i).kind == LBRACKET { depth = depth + 1; }
+            if self.tokens.get(i).kind == RBRACKET {
+                depth = depth - 1;
+                if depth == 0 {
+                    if i + 2 < self.tokens.length() {
+                        if self.tokens.get(i + 1).kind != DOT { return false; }
+                        if self.tokens.get(i + 2).kind != IDENT { return false; }
+                        if i + 3 < self.tokens.length() {
+                            return self.tokens.get(i + 3).kind != LPAREN;
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn postfix_loop(&mut self, start: Expr, start_tok: Int) -> Expr {
+        var expr = start;
+        while true {
+            if self.check(LPAREN) {
+                if let Ident { name } = expr {
+                    self.advance();
+                    let args = self.arg_list();
+                    expr = Call { callee: name, args: args };
+                    self.rec(&expr, start_tok);
+                } else {
+                    throw ParseError::new("Only named functions can be called");
+                }
+            } else if self.check(DOT) {
+                self.advance();
+
+                var field = self.extern_method_name();
+                if self.check(COLONCOLON) && self.pos + 1 < self.tokens.length() && self.tokens.get(self.pos + 1).kind == LT {
+                    self.advance(); 
+                    self.advance(); 
+                    field = field + self.type_args_rest();
+                }
+                if self.check(LPAREN) {
+                    self.advance();
+                    let args = self.arg_list();
+                    expr = MethodCall { recv: expr, method: field, args: args };
+                    self.rec(&expr, start_tok);
+                } else {
+                    expr = FieldAccess { obj: expr, field: field };
+                    self.rec(&expr, start_tok);
+                }
+
+                if self.check(LBRACE) && !self.no_struct_lit {
+                    let block_body = self.block();
+                    let trailing_lambda = Lambda { params: empty_str_vec(), body: block_body };
+                    match expr {
+                        MethodCall { recv, method, args } => {
+                            var new_args = args;
+                            new_args.push(trailing_lambda);
+                            expr = MethodCall { recv: recv, method: method, args: new_args };
+                            self.rec(&expr, start_tok);
+                        }
+                        FieldAccess { obj, field } => {
+                            var one_arg = empty_expr_vec();
+                            one_arg.push(trailing_lambda);
+                            expr = MethodCall { recv: obj, method: field, args: one_arg };
+                            self.rec(&expr, start_tok);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if self.check(LBRACKET) {
+                self.advance();
+                let idx = self.expression();
+                if self.check(DOTDOT) || self.check(DOTDOTEQ) {
+                    let inclusive = self.check(DOTDOTEQ);
+                    self.advance();
+                    let end = self.expression();
+                    self.expect(RBRACKET);
+                    expr = Slice { arr: expr, start: idx, end: end, inclusive: inclusive };
+                    self.rec(&expr, start_tok);
+                } else {
+                    self.expect(RBRACKET);
+                    expr = Index { arr: expr, index: idx };
+                    self.rec(&expr, start_tok);
+                }
+            } else if self.check(QUESTION) && self.tokens.get(self.pos + 1).kind == DOT {
+
+                self.advance(); 
+                self.advance(); 
+                let field2 = self.expect(IDENT).text;
+                if self.check(LPAREN) {
+                    self.advance();
+                    let args2 = self.arg_list();
+                    expr = SafeCall { recv: expr, method: field2, args: args2 };
+                    self.rec(&expr, start_tok);
+                } else {
+                    expr = SafeFieldAccess { recv: expr, field: field2 };
+                    self.rec(&expr, start_tok);
+                }
+            } else {
+                return expr;
+            }
+        }
+    }
+}

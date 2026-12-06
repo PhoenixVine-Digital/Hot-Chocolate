@@ -1,0 +1,289 @@
+module hc.selfhost.checker;
+
+impl TyChecker {
+    fn check_block(&mut self, stmts: Vec<Stmt>) {
+        let nn_before_names = self.nn_snapshot_names();
+        let nn_before_types = self.nn_snapshot_types();
+        self.push_scope();
+        var i = 0;
+        while i < stmts.length() {
+            self.check_stmt(stmts.get(i));
+            i = i + 1;
+        }
+        self.pop_scope();
+        self.nn_keep_only(&nn_before_names, &nn_before_types);
+    }
+
+    fn check_arg_list(&mut self, args: Vec<Expr>) -> Vec<Ty> {
+        if args.length() == 0 {
+            return empty_ty_vec();
+        }
+        var out = vec_of(self.check_expr(args.get(0)));
+        var i = 1;
+        while i < args.length() {
+            out.push(self.check_expr(args.get(i)));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn register_method(&mut self, struct_name: String, f: FnDecl) {
+        let key = struct_name + "#" + f.name;
+        self.methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Int")) });
+        self.method_param_is_ref.register(key, param_is_ref_of(f.params));
+        self.method_param_is_mut_ref.register(key, param_is_mut_ref_of(f.params));
+        if f.self_consumes { self.consuming_methods.register(key, true); }
+    }
+
+    fn register_static_method(&mut self, struct_name: String, f: FnDecl) {
+        let key = struct_name + "#" + f.name;
+        self.static_methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Int")) });
+        self.static_method_param_is_mut_ref.register(key, param_is_mut_ref_of(f.params));
+        self.static_method_param_is_ref.register(key, param_is_ref_of(f.params));
+    }
+
+    fn check_method(&mut self, struct_name: String, f: FnDecl) {
+
+        self.vars = registry_new("__init__", TyUnknown);
+        self.reset_var_scopes();
+        self.vars.register("self", ty_from_name(struct_name));
+
+        self.mark_mut_capable("self", f.self_is_mut);
+        self.cur_ret_ty = opt_string_or2(f.ret_type, "Unit");
+        var i = 0;
+        while i < f.params.length() {
+            let p = f.params.get(i);
+
+            var pty = p.type_name;
+            if is_ranged_int_type_chk(pty) { pty = "Int"; }
+            self.vars.register(p.name, ty_from_name(pty));
+            self.mark_mut_capable(p.name, p.is_mut_ref);
+            i = i + 1;
+        }
+        self.check_block(f.body);
+    }
+
+    fn check_returns_something(&mut self, name: String, ret_opt: Option<String>, body: &Vec<Stmt>) {
+        var ret = "";
+        if let Some { value: rv } = ret_opt { ret = rv; }
+        if ret == "Unit" || ret == "" { return; }
+        self.cur_fn = name;
+        if body.length() == 0 {
+            self.cur_line = 0;
+            self.error("fn '" + name + "' says it returns " + ret + " but its body is empty");
+            return;
+        }
+        if stmts_exit_chk(body) { return; }
+        match body.get(body.length() - 1) {
+            While { cond, body, line } => { return; }
+            _ => {}
+        }
+        self.cur_line = 0;
+        self.error("fn '" + name + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
+    }
+
+    fn check_fn(&mut self, f: FnDecl) {
+        self.cur_fn = f.name;
+        self.cur_line = 0;
+        self.cur_span_start = -1;
+        self.cur_span_end = -1;
+        self.vars = registry_new("__init__", TyUnknown); 
+        self.reset_var_scopes();
+        self.cur_ret_ty = opt_string_or2(f.ret_type, "Unit");
+        var i = 0;
+        while i < f.params.length() {
+            let p = f.params.get(i);
+
+            var pty = p.type_name;
+            if is_ranged_int_type_chk(pty) { pty = "Int"; }
+            self.vars.register(p.name, ty_from_name(pty));
+            self.mark_mut_capable(p.name, p.is_mut_ref);
+            i = i + 1;
+        }
+        self.check_block(f.body);
+    }
+
+    fn check_let_declared_kind(&mut self, name: String, dt_str: String, has_dt: Bool, gn: String) {
+        if !has_dt { return; }
+        let dk = plain_kind_chk(dt_str);
+        let vk = plain_kind_chk(gn);
+        if dk != "" && vk != "" && dk != vk {
+            self.error("cannot assign " + gn + " to '" + name + "' of declared type " + dt_str);
+        }
+    }
+
+    fn declared_type_to_key(&mut self, type_name0: String) -> String {
+
+        var type_name = type_name0;
+        if is_nullable_type_name(type_name) { type_name = strip_nullable(type_name); }
+        if type_name == "Int" { return "I"; }
+        if type_name == "Long" { return "J"; }
+        if type_name == "Float" { return "F"; }
+        if type_name == "Double" { return "D"; }
+        if type_name == "Bool" { return "Z"; }
+        if type_name == "Char" { return "C"; }
+        if type_name == "Byte" { return "B"; }
+        if type_name == "Unit" { return "V"; }
+        if type_name == "String" { return "Ljava/lang/String;"; }
+        if is_array_type_name(type_name) {
+            return "[" + self.declared_type_to_key(array_elem_type_name(type_name));
+        }
+        
+        if is_dyn_type_name_chk(type_name) {
+            let iface_found = self.iface_bins.get(dyn_interface_name_chk(type_name));
+            if let Some { value: ibin } = iface_found { return "L" + dot_to_slash_reflect(ibin) + ";"; }
+            return "?";
+        }
+        let bin_found = self.externs.get(type_name);
+        if let Some { value: bin } = bin_found {
+            return "L" + dot_to_slash_reflect(bin) + ";";
+        }
+        return "?";
+    }
+
+    fn verify_extern_kind(&mut self, alias_name: String, binary_name: String, declared_interface: Bool, classpath: &Vec<String>) {
+        let kind = class_kind_reflect(binary_name, &classpath);
+        if kind < 0 { return; }
+        if kind == 1 && !declared_interface {
+            self.error("extern class '" + alias_name + "': '" + binary_name + "' is a Java interface, so it must be declared with the `interface` marker (`extern class " + alias_name + " = \"" + binary_name + "\" interface \{ ... \}`) -- calls would otherwise throw IncompatibleClassChangeError at run time");
+        }
+        if kind == 0 && declared_interface {
+            self.error("extern class '" + alias_name + "': '" + binary_name + "' is a Java class, not an interface, but is declared with the `interface` marker");
+        }
+    }
+
+    fn verify_extern_field(&mut self, alias_name: String, binary_name: String, field_name: String, type_name: String, is_static: Bool, classpath: &Vec<String>) {
+        let info = field_info_reflect(binary_name, field_name, &classpath);
+        if info == "" { return; }
+        let declared_key = self.declared_type_to_key(type_name);
+        if declared_key == "?" { return; }
+        var real_static = false;
+        if info.length() > 7 && info.substring(0, 7) == "static|" { real_static = true; }
+        var bar = 0;
+        var bi = 0;
+        while bi < info.length() {
+            if info.codePointAt(bi) == 124 { bar = bi; bi = info.length(); } else { bi = bi + 1; }
+        }
+        let real_key = info.substring(bar + 1, info.length());
+        if real_static != is_static {
+            var real_kind = "not static";
+            if real_static { real_kind = "static"; }
+            self.error("extern class '" + alias_name + "': field '" + field_name + "' of '" + binary_name + "' is " + real_kind + ", but is declared the other way");
+        } else if real_key != declared_key {
+            self.error("extern class '" + alias_name + "': field '" + field_name + "' of '" + binary_name + "' has the type " + real_key + " (as a JVM descriptor), which does not match the declared type '" + type_name + "' (" + declared_key + ")");
+        }
+    }
+
+    fn undeclared_extern_type(&self, type_name0: String, known: &Vec<String>) -> String {
+        var t = type_name0;
+        if is_nullable_type_name(t) { t = strip_nullable(t); }
+        if t.length() > 4 && t.substring(0, 4) == "dyn " { t = t.substring(4, t.length()); }
+        if is_array_type_name(t) { return self.undeclared_extern_type(array_elem_type_name(t), known); }
+        if t.length() == 0 { return ""; }
+        var plain = true;
+        var i = 0;
+        while i < t.length() {
+            let c = t.codePointAt(i);
+            let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+            if !ok { plain = false; }
+            i = i + 1;
+        }
+        if !plain { return ""; }
+        if t == "Int" || t == "Long" || t == "Float" || t == "Double" || t == "Bool" || t == "Char" || t == "Byte" || t == "String" || t == "Unit" || t == "Self" { return ""; }
+        if let Some { value: _e } = self.externs.get(t) { return ""; }
+        var ki = 0;
+        while ki < known.length() {
+            if known.get(ki) == t { return ""; }
+            ki = ki + 1;
+        }
+        return t;
+    }
+
+    fn check_signature_types(&mut self, name: String, params: &Vec<Param>, ret_opt: Option<String>, tp1: String, tp2: String, known: &Vec<String>) {
+        var undeclared = "";
+        if let Some { value: rv } = ret_opt { undeclared = self.undeclared_extern_type(rv, known); }
+        var i = 0;
+        while i < params.length() && (undeclared == "" || undeclared == tp1 || undeclared == tp2) {
+            undeclared = self.undeclared_extern_type(params.get(i).type_name, known);
+            i = i + 1;
+        }
+        if undeclared == "" || undeclared == tp1 || undeclared == tp2 { return; }
+        self.cur_fn = name;
+        self.cur_line = 0;
+        self.error("fn '" + name + "' uses the type '" + undeclared + "', which is not declared anywhere");
+    }
+
+    fn verify_extern_signature(&mut self, alias_name: String, binary_name: String, method_name: String, param_type_names: Vec<String>, ret_type_name: String, is_static: Bool, is_ctor: Bool, classpath: &Vec<String>, known_types: &Vec<String>) {
+        var undeclared = self.undeclared_extern_type(ret_type_name, known_types);
+        var ui = 0;
+        while ui < param_type_names.length() && undeclared == "" {
+            undeclared = self.undeclared_extern_type(param_type_names.get(ui), known_types);
+            ui = ui + 1;
+        }
+        if undeclared != "" {
+            self.error("extern class '" + alias_name + "': method '" + method_name + "' uses the type '" + undeclared + "', which is not declared anywhere");
+            return;
+        }
+        if !class_exists_reflect(binary_name, &classpath) { return; } 
+        let real_methods = resolve_real_methods(binary_name, method_name, is_ctor, &classpath);
+        if real_methods.length() == 0 {
+            self.error("extern class '" + alias_name + "': no public member '" + method_name + "' found on '" + binary_name + "' on the configured classpath");
+            return;
+        }
+        var declared_keys = empty_str_vec2();
+        var any_unknown = false;
+        var i = 0;
+        while i < param_type_names.length() {
+            let k = self.declared_type_to_key(param_type_names.get(i));
+            if k == "?" { any_unknown = true; }
+            declared_keys.push(k);
+            i = i + 1;
+        }
+        var ret_key = "V";
+        if !is_ctor {
+            ret_key = self.declared_type_to_key(ret_type_name);
+            if ret_key == "?" { any_unknown = true; }
+        }
+
+        if any_unknown { return; }
+        var matched = false;
+        var j = 0;
+        while j < real_methods.length() {
+            let rm = real_methods.get(j);
+            if rm.is_static == is_static && str_vec_eq_reflect(&rm.param_keys, &declared_keys) {
+                if is_ctor {
+                    matched = true;
+                } else if rm.ret_key == ret_key {
+                    matched = true;
+                }
+            }
+            j = j + 1;
+        }
+        if !matched {
+            self.error("extern class '" + alias_name + "': declared '" + method_name + "' doesn't match any real overload of '" + binary_name + "." + method_name + "' on the configured classpath");
+        }
+    }
+
+    fn verify_override(&mut self, struct_name: String, super_alias: String, binary_name: String, method_name: String, param_type_names: Vec<String>, ret_type_name: String, classpath: &Vec<String>) {
+        if !class_exists_reflect(binary_name, &classpath) { return; }
+        let real_methods = resolve_real_methods(binary_name, method_name, false, &classpath);
+        if real_methods.length() == 0 { return; } 
+        var declared_keys = empty_str_vec2();
+        var i = 0;
+        while i < param_type_names.length() {
+            let k = self.declared_type_to_key(param_type_names.get(i));
+            if k == "?" { return; }
+            declared_keys.push(k);
+            i = i + 1;
+        }
+        let ret_key = self.declared_type_to_key(ret_type_name);
+        if ret_key == "?" { return; }
+        var j = 0;
+        while j < real_methods.length() {
+            let rm = real_methods.get(j);
+            if !rm.is_static && str_vec_eq_reflect(&rm.param_keys, &declared_keys) && rm.ret_key == ret_key { return; }
+            j = j + 1;
+        }
+        self.error("struct '" + struct_name + "' extends '" + super_alias + "': method '" + method_name + "' does not match any real overload of '" + binary_name + "." + method_name + "', so it would not override anything (it would be a new method that is never called)");
+    }
+}

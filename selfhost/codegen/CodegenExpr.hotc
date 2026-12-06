@@ -1,0 +1,874 @@
+module hc.selfhost.codegen;
+
+impl CodeGen {
+
+    fn shape_only_ty_cg(&mut self, e: &Expr) -> String {
+        match e {
+            IntLit { value } => { return "Int"; }
+            StringLit { value } => { return "String"; }
+            BoolLit { value } => { return "Bool"; }
+            Ident { name } => {
+                let v = self.lookup_type(name);
+                if let Some { value: ty } = v { return ty; }
+                return "?";
+            }
+
+            StructLit { name, field_names, field_values, generic_base } => { return name; }
+
+            FieldAccess { obj, field } => {
+                let ot = self.shape_only_ty_cg(obj);
+                if ot == "?" { return "?"; }
+                let names_found = self.struct_fields.get(ot);
+                let types_found = self.struct_ftypes.get(ot);
+                if let Some { value: names } = names_found {
+                    if let Some { value: types } = types_found {
+                        var i = 0;
+                        while i < names.length() {
+                            if names.get(i) == field {
+                                return types.get(i);
+                            }
+                            i = i + 1;
+                        }
+                    }
+                }
+                return "?";
+            }
+            _ => { return "?"; }
+        }
+    }
+
+    fn gen_expr(&mut self, e: &Expr) -> String {
+        match e {
+
+            IntLit { value } => {
+                if value >= -32768 && value <= 32767 {
+                    self.mv.visitIntInsn(17, value); 
+                } else {
+                    let boxed = JIntegerCg::valueOf(value);
+                    self.mv.visitLdcInsn(boxed as JObject4);
+                }
+                return "Int";
+            }
+
+            FloatLit { text } => {
+                let boxed = JFloatCg::valueOf(text);
+                self.mv.visitLdcInsn(boxed as JObject4);
+                return "Float";
+            }
+            DoubleLit { text } => {
+                let boxed2 = JDoubleCg::valueOf(text);
+                self.mv.visitLdcInsn(boxed2 as JObject4);
+                return "Double";
+            }
+
+            LongLit { text } => {
+                let boxed3 = JLongCg::valueOf(text);
+                self.mv.visitLdcInsn(boxed3 as JObject4);
+                return "Long";
+            }
+
+            CharLit { value } => {
+                if value >= -32768 && value <= 32767 {
+                    self.mv.visitIntInsn(17, value); 
+                } else {
+                    let boxed4 = JIntegerCg::valueOf(value);
+                    self.mv.visitLdcInsn(boxed4 as JObject4);
+                }
+                return "Char";
+            }
+            BoolLit { value } => {
+                if value { self.mv.visitInsn(4); } else { self.mv.visitInsn(3); } 
+                return "Bool";
+            }
+            StringLit { value } => { self.mv.visitLdcInsn(value as JObject4); return "String"; }
+            StringInterp { literals, exprs } => { return self.gen_string_interp(literals, exprs); }
+            Ident { name } => {
+
+                let local_found = self.lookup_type(name);
+                if let Some { value: lty } = local_found {
+                    let slot = self.slot_of(name);
+                    self.mv.visitVarInsn(load_opcode(lty), slot);
+                    return lty;
+                }
+                let static_found = self.static_types.get(name);
+                if let Some { value: sty } = static_found {
+                    self.mv.visitFieldInsn(178, self.owner, name, self.resolve_descriptor(sty)); 
+                    return sty;
+                }
+
+                let variant_found = self.variant_owner.get(name);
+                if let Some { value: vowner2 } = variant_found {
+                    return self.gen_variant_construct(vowner2, name, empty_str_vec4(), empty_expr_vec_cg());
+                }
+
+                if is_mono_name_cg(self.ret_ty) {
+
+                    let tag_key2 = self.ret_ty + "#" + name;
+                    let tag_found2 = self.variant_tags.get(tag_key2);
+                    if let Some { value: tag2 } = tag_found2 {
+                        return self.gen_variant_construct(self.ret_ty, name, empty_str_vec4(), empty_expr_vec_cg());
+                    }
+                }
+                let ty = self.type_of(name);
+                let slot = self.slot_of(name);
+                self.mv.visitVarInsn(load_opcode(ty), slot);
+                return ty;
+            }
+            Binary { op, left, right } => { return self.gen_binary(op, left, right); }
+            Unary { op, expr } => { return self.gen_unary(op, expr); }
+            Call { callee, args } => {
+                if callee == "__set_of" || callee == "__map_of" {
+                    return self.gen_collection_comprehension(callee, args);
+                }
+
+                let args = self.resolve_named_args_cg(callee, args);
+
+                var callee = callee;
+                let resolved_generic = generic_call_lookup(e);
+                if resolved_generic != "" { callee = resolved_generic; }
+
+                if callee == "print" {
+                    self.mv.visitFieldInsn(178, "java/lang/System", "out", "Ljava/io/PrintStream;"); 
+                    let arg_ty = self.gen_expr(args.get(0));
+                    var desc = "(Ljava/lang/String;)V";
+                    if arg_ty == "Int" { desc = "(I)V"; }
+                    if arg_ty == "Bool" { desc = "(Z)V"; }
+                    if arg_ty == "Long" { desc = "(J)V"; }
+                    if arg_ty == "Float" { desc = "(F)V"; }
+                    if arg_ty == "Double" { desc = "(D)V"; }
+                    if arg_ty == "Char" { desc = "(C)V"; }
+
+                    if arg_ty == "Byte" { desc = "(I)V"; }
+                    self.mv.visitMethodInsn(182, "java/io/PrintStream", "println", desc, false); 
+                    return "Unit";
+                }
+
+                if callee == "read_line" {
+                    self.mv.visitFieldInsn(178, self.owner, "$stdin", "Ljava/io/BufferedReader;"); 
+                    self.mv.visitMethodInsn(182, "java/io/BufferedReader", "readLine", "()Ljava/lang/String;", false); 
+                    return "String";
+                }
+
+                if callee == "asset" {
+                    return self.gen_expr(args.get(0));
+                }
+
+                let found = self.fn_descs.get(callee);
+                var known = false;
+                if let Some { value: d } = found {
+                    known = true;
+                }
+
+                var infer_idx = -1;
+                var infer_unwrap = 0;
+                var is_generic_call = false;
+
+                var infer_idx2 = -1;
+                var infer_unwrap2 = 0;
+                if !known {
+                    let idx_found = self.generic_fn_infer_idx.get(callee);
+                    if let Some { value: idx } = idx_found {
+                        infer_idx = idx;
+                        is_generic_call = true;
+                        let unwrap_found = self.generic_fn_infer_unwrap.get(callee);
+                        if let Some { value: uw } = unwrap_found { infer_unwrap = uw; }
+                        let idx2_found = self.generic_fn_infer_idx2.get(callee);
+                        if let Some { value: idx2 } = idx2_found {
+                            infer_idx2 = idx2;
+                            let unwrap2_found = self.generic_fn_infer_unwrap2.get(callee);
+                            if let Some { value: uw2 } = unwrap2_found { infer_unwrap2 = uw2; }
+                        }
+                    }
+                }
+                if !known && !is_generic_call {
+                    throw CodegenError::new("codegen for 'Call' to '" + callee + "' not implemented this phase (only calls to functions defined in the same source file are supported)");
+                }
+                let argc = args.length();
+                var inferred_type = "";
+                var inferred_type2 = "";
+
+                if known && args_has_lambda_cg(&args) {
+                    var call_param_types = empty_str_vec4();
+                    let cpt_found = self.fn_param_types.get(callee);
+                    if let Some { value: cpt } = cpt_found { call_param_types = cpt; }
+                    var i = 0;
+                    while i < argc {
+                        let a3 = args.get(i);
+                        match a3 {
+                            Lambda { params, body } => {
+                                var target_ty3 = "";
+                                if i < call_param_types.length() { target_ty3 = call_param_types.get(i); }
+                                self.gen_lambda(params, body, target_ty3);
+                            }
+                            ExternStaticFieldGet { type_name, field } => {
+                                if self.is_method_ref_candidate_cg(type_name, field) {
+                                    var target_ty3b = "";
+                                    if i < call_param_types.length() { target_ty3b = call_param_types.get(i); }
+                                    self.gen_method_ref(type_name, field, target_ty3b);
+                                } else {
+                                    self.gen_expr(a3);
+                                }
+                            }
+                            _ => { self.gen_expr(a3); }
+                        }
+                        i = i + 1;
+                    }
+                } else {
+
+                    var call_param_types_r = empty_str_vec4();
+                    if known && !is_generic_call {
+                        let cpt_found_r = self.fn_param_types.get(callee);
+                        if let Some { value: cptv_r } = cpt_found_r { call_param_types_r = cptv_r; }
+                    }
+                    var i = 0;
+                    while i < argc {
+                        let at = self.gen_expr(args.get(i));
+                        if i < call_param_types_r.length() {
+                            let pty_r = call_param_types_r.get(i);
+                            if is_ranged_int_type_name_cg(pty_r) {
+                                self.emit_ranged_int_check(pty_r, "argument " + JString::valueOf(i + 1) + " to '" + callee + "'");
+                            }
+                        }
+                        if is_generic_call && i == infer_idx {
+
+                            if infer_unwrap == 1 && is_mono_name_cg(at) {
+                                inferred_type = mono_arg_cg(at);
+                            } else if infer_unwrap == 2 && is_array_type_name_cg(at) {
+
+                                inferred_type = array_elem_type_name_cg(at);
+                            } else {
+                                inferred_type = at;
+                            }
+                        }
+                        if is_generic_call && infer_idx2 >= 0 && i == infer_idx2 {
+                            if infer_unwrap2 == 1 && is_mono_name_cg(at) {
+                                inferred_type2 = mono_arg_cg(at);
+                            } else if infer_unwrap2 == 2 && is_array_type_name_cg(at) {
+                                inferred_type2 = array_elem_type_name_cg(at);
+                            } else {
+                                inferred_type2 = at;
+                            }
+                        }
+                        i = i + 1;
+                    }
+                }
+                var target = callee;
+                if is_generic_call {
+                    if inferred_type == "" {
+                        throw CodegenError::new("codegen: could not infer generic type argument for call to '" + callee + "'");
+                    }
+                    target = callee + "$" + inferred_type;
+                    if infer_idx2 >= 0 {
+                        if inferred_type2 == "" {
+                            throw CodegenError::new("codegen: could not infer second generic type argument for call to '" + callee + "'");
+                        }
+                        target = target + "$" + inferred_type2;
+                    }
+                }
+                let desc_found = self.fn_descs.get(target);
+                var desc = "";
+                if let Some { value: d2 } = desc_found { desc = d2; }
+                self.mv.visitMethodInsn(184, self.owner, target, desc, false); 
+                let rt_found = self.fn_ret_tys.get(target);
+                if let Some { value: rt } = rt_found {
+
+                    if is_ranged_int_type_name_cg(rt) { return "Int"; }
+                    return rt;
+                }
+                return "Int";
+            }
+            FieldAccess { obj, field } => {
+                
+                let ot = non_null_type_cg(self.gen_expr(obj));
+                return self.finish_field_access(ot, field);
+            }
+            MethodCall { recv, method, args } => {
+                if ufcs_has(e) { return self.gen_expr(&ufcs_lookup(e)); }
+                let rt = non_null_type_cg(self.gen_expr(recv));
+                return self.finish_method_call(rt, method, args);
+            }
+            Assign { name, value } => {
+                let ty = self.gen_expr(value);
+
+                let local_found3 = self.lookup_type(name);
+                if let Some { value: _lty3 } = local_found3 {
+                    let slot = self.slot_of(name);
+                    self.mv.visitVarInsn(store_opcode(ty), slot);
+                    self.mv.visitVarInsn(load_opcode(ty), slot); 
+
+                    return ty;
+                }
+
+                if ty == "Long" || ty == "Double" {
+                    self.mv.visitInsn(92); 
+                } else {
+                    self.mv.visitInsn(89); 
+                }
+                self.mv.visitFieldInsn(179, self.owner, name, self.resolve_descriptor(ty)); 
+                return ty;
+            }
+            FieldAssign { obj, field, value } => {
+                return self.finish_field_assign(non_null_type_cg(self.gen_expr(obj)), field, value);
+            }
+            StructLit { name, field_names, field_values, generic_base } => {
+
+                var vowner = "";
+                var is_variant = false;
+                if let Some { value: gb } = generic_base {
+                    vowner = gb;
+                    is_variant = true;
+                } else {
+                    let owner_found = self.variant_owner.get(name);
+                    if let Some { value: o } = owner_found {
+                        vowner = o;
+                        is_variant = true;
+                    } else {
+
+                        if is_mono_name_cg(self.ret_ty) {
+
+                            let tag_key = self.ret_ty + "#" + name;
+                            let tag_found = self.variant_tags.get(tag_key);
+                            if let Some { value: tag } = tag_found {
+                                vowner = self.ret_ty;
+                                is_variant = true;
+                            }
+                        }
+                    }
+                }
+
+                if !is_variant {
+                    let einfer_owner_found = self.generic_enum_infer_owner.get(name);
+                    if let Some { value: einfer_owner } = einfer_owner_found {
+                        let einfer_field_found = self.generic_enum_infer_field.get(name);
+                        if let Some { value: einfer_field } = einfer_field_found {
+                            var eli = 0;
+                            var einferred2 = "";
+                            var efound2 = false;
+                            while eli < field_names.length() && !efound2 {
+                                if field_names.get(eli) == einfer_field {
+                                    let eshape2 = self.shape_only_ty_cg(field_values.get(eli));
+                                    if eshape2 != "?" {
+                                        einferred2 = eshape2;
+                                        efound2 = true;
+                                    }
+                                }
+                                eli = eli + 1;
+                            }
+                            if efound2 {
+                                vowner = einfer_owner + "$" + einferred2;
+                                is_variant = true;
+                            }
+                        }
+                    }
+                }
+                if is_variant {
+                    return self.gen_variant_construct(vowner, name, field_names, field_values);
+                } else {
+
+                    var resolved_name = name;
+                    if !is_mono_name_cg(name) {
+                        let dn_check = self.struct_fields.get(name);
+                        var found_concrete = false;
+                        if let Some { value: dv } = dn_check { found_concrete = true; }
+                        if !found_concrete {
+                            if is_mono_name_cg(self.ret_ty) && mono_base_cg(self.ret_ty) == name {
+                                resolved_name = self.ret_ty;
+                            } else {
+
+                                var di = 0;
+                                while di < field_names.length() {
+                                    if field_names.get(di) == "data" {
+                                        let fv = field_values.get(di);
+                                        match fv {
+                                            FieldAccess { obj, field } => {
+                                                if field == "data" {
+                                                    match obj {
+                                                        Ident { name: oname } => {
+                                                            let ovar = self.lookup_type(oname);
+                                                            if let Some { value: oty } = ovar {
+                                                                if is_mono_name_cg(oty) && mono_base_cg(oty) == name {
+                                                                    resolved_name = oty;
+                                                                }
+                                                            }
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    di = di + 1;
+                                }
+                            }
+                        }
+
+                        if !is_mono_name_cg(resolved_name) {
+                            let infer_field_found = self.generic_struct_infer_field.get(name);
+                            if let Some { value: infer_field } = infer_field_found {
+                                var gli = 0;
+                                var ginferred = "";
+                                var gfound = false;
+                                while gli < field_names.length() && !gfound {
+                                    if field_names.get(gli) == infer_field {
+                                        let gshape = self.shape_only_ty_cg(field_values.get(gli));
+                                        if gshape != "?" {
+                                            ginferred = gshape;
+                                            gfound = true;
+                                        }
+                                    }
+                                    gli = gli + 1;
+                                }
+                                if gfound {
+                                    resolved_name = name + "$" + ginferred;
+                                }
+                            }
+                        }
+                    }
+                    self.mv.visitTypeInsn(187, self.qualify(resolved_name)); 
+                    self.mv.visitInsn(89); 
+                    let dnames_found = self.struct_fields.get(resolved_name);
+                    let dtypes_found = self.struct_ftypes.get(resolved_name);
+                    var dnames = empty_str_vec4();
+                    var dtypes = empty_str_vec4();
+                    if let Some { value: nv } = dnames_found { dnames = nv; }
+                    if let Some { value: tv } = dtypes_found { dtypes = tv; }
+                    var ctor_desc = "(";
+                    var i = 0;
+                    while i < dnames.length() {
+                        let fname = dnames.get(i);
+                        let ftype = dtypes.get(i);
+                        ctor_desc = ctor_desc + self.resolve_descriptor(ftype);
+                        var found_idx = -1;
+                        var j = 0;
+                        while j < field_names.length() {
+                            if field_names.get(j) == fname {
+                                found_idx = j;
+                            }
+                            j = j + 1;
+                        }
+                        if found_idx < 0 {
+                            throw CodegenError::new("struct literal for '" + resolved_name + "' is missing field '" + fname + "'");
+                        }
+
+                        var is_empty_array_field = false;
+                        if is_array_type_name_cg(ftype) {
+                            match field_values.get(found_idx) {
+                                ArrayLit { elements } => {
+                                    if elements.length() == 0 { is_empty_array_field = true; }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if is_empty_array_field {
+                            let empty_elem_ty = array_elem_type_name_cg(ftype);
+                            self.mv.visitIntInsn(17, 0); 
+                            let empty_atype = newarray_atype_cg(empty_elem_ty);
+                            if empty_atype >= 0 {
+                                self.mv.visitIntInsn(188, empty_atype); 
+                            } else {
+                                self.mv.visitTypeInsn(189, self.resolve_elem_class_name(empty_elem_ty)); 
+                            }
+                        } else {
+
+                            let saved_ret_ty_for_field = self.ret_ty;
+                            self.ret_ty = ftype;
+                            self.gen_expr(field_values.get(found_idx));
+                            self.ret_ty = saved_ret_ty_for_field;
+
+                            if is_ranged_int_type_name_cg(ftype) {
+                                self.emit_ranged_int_check(ftype, fname);
+                            }
+                        }
+                        i = i + 1;
+                    }
+                    ctor_desc = ctor_desc + ")V";
+                    self.mv.visitMethodInsn(183, self.qualify(resolved_name), "<init>", ctor_desc, false); 
+                    return resolved_name;
+                }
+            }
+            ArrayLit { elements } => {
+
+                let n = elements.length();
+                let first_ty = self.gen_expr(elements.get(0));
+                let tmp_slot = self.next_slot;
+                if first_ty == "Long" || first_ty == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
+                self.mv.visitVarInsn(store_opcode(first_ty), tmp_slot);
+                self.mv.visitIntInsn(17, n); 
+                let atype = newarray_atype_cg(first_ty);
+                if atype >= 0 {
+                    self.mv.visitIntInsn(188, atype); 
+                } else {
+                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(first_ty)); 
+                }
+                self.mv.visitInsn(89); 
+                self.mv.visitIntInsn(17, 0); 
+                self.mv.visitVarInsn(load_opcode(first_ty), tmp_slot);
+                self.mv.visitInsn(array_store_opcode_cg(first_ty));
+                var ai = 1;
+                while ai < n {
+                    self.mv.visitInsn(89); 
+                    self.mv.visitIntInsn(17, ai); 
+                    self.gen_expr(elements.get(ai));
+                    self.mv.visitInsn(array_store_opcode_cg(first_ty));
+                    ai = ai + 1;
+                }
+                return "[" + first_ty + "]";
+            }
+            ArrayRepeat { value, count } => {
+
+                let vty = self.gen_expr(value); 
+                let val_slot = self.next_slot;
+                if vty == "Long" || vty == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
+                self.mv.visitVarInsn(store_opcode(vty), val_slot);
+                self.gen_expr(count); 
+                let cnt_slot = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                self.mv.visitVarInsn(54, cnt_slot); 
+                self.mv.visitVarInsn(21, cnt_slot); 
+                let atype2 = newarray_atype_cg(vty);
+                if atype2 >= 0 {
+                    self.mv.visitIntInsn(188, atype2); 
+                } else {
+                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(vty)); 
+                }
+                let arr_slot = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                self.mv.visitVarInsn(58, arr_slot); 
+                let idx_slot = self.next_slot;
+                self.next_slot = self.next_slot + 1;
+                self.mv.visitIntInsn(17, 0); 
+                self.mv.visitVarInsn(54, idx_slot); 
+                var loop_start = Label::new();
+                var loop_end = Label::new();
+                self.mv.visitLabel(&loop_start);
+                self.mv.visitVarInsn(21, idx_slot); 
+                self.mv.visitVarInsn(21, cnt_slot); 
+                self.mv.visitJumpInsn(162, &loop_end); 
+                self.mv.visitVarInsn(25, arr_slot); 
+                self.mv.visitVarInsn(21, idx_slot); 
+                self.mv.visitVarInsn(load_opcode(vty), val_slot);
+                self.mv.visitInsn(array_store_opcode_cg(vty));
+                self.mv.visitVarInsn(21, idx_slot); 
+                self.mv.visitIntInsn(17, 1); 
+                self.mv.visitInsn(96); 
+                self.mv.visitVarInsn(54, idx_slot); 
+                self.mv.visitJumpInsn(167, &loop_start); 
+                self.mv.visitLabel(&loop_end);
+                self.mv.visitVarInsn(25, arr_slot); 
+                return "[" + vty + "]";
+            }
+            ArenaNew { struct_name, count } => { return self.gen_arena_new(struct_name, count); }
+
+            IndexFieldGet { arr_name, index, field } => {
+                let at = self.type_of(arr_name);
+                if is_arena_type_name_cg(at) {
+                    return self.gen_arena_field_get(arr_name, index, arena_struct_name_cg(at), field);
+                } else {
+                    let ot = self.gen_expr(Index { arr: Ident { name: arr_name }, index: index });
+                    return self.finish_field_access(ot, field);
+                }
+            }
+            
+            IndexFieldSet { arr_name, index, field, value } => {
+                let at2 = self.type_of(arr_name);
+                if is_arena_type_name_cg(at2) {
+                    return self.gen_arena_field_set(arr_name, index, arena_struct_name_cg(at2), field, value);
+                } else {
+                    return self.finish_field_assign(self.gen_expr(Index { arr: Ident { name: arr_name }, index: index }), field, value);
+                }
+            }
+            Index { arr, index } => {
+                let at = self.gen_expr(arr); 
+                self.gen_expr(index); 
+                if !is_array_type_name_cg(at) {
+                    throw CodegenError::new("codegen: cannot index non-array type '" + at + "'");
+                }
+                let elem = array_elem_type_name_cg(at);
+                self.mv.visitInsn(array_load_opcode_cg(elem));
+                return elem;
+            }
+            Slice { arr, start, end, inclusive } => {
+                let at = self.gen_expr(arr); 
+                if !is_array_type_name_cg(at) {
+                    throw CodegenError::new("codegen: cannot slice non-array type '" + at + "'");
+                }
+                let elem = array_elem_type_name_cg(at);
+                self.gen_expr(start); 
+                self.gen_expr(end); 
+                if inclusive {
+                    self.mv.visitInsn(4); 
+                    self.mv.visitInsn(96); 
+                }
+
+                if elem == "Long" {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([JII)[J", false);
+                } else if elem == "Float" {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([FII)[F", false);
+                } else if elem == "Double" {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([DII)[D", false);
+                } else if elem == "Byte" {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([BII)[B", false);
+                } else if elem == "Char" {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([CII)[C", false);
+                } else if is_ref_type(elem) {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([Ljava/lang/Object;II)[Ljava/lang/Object;", false);
+                    self.mv.visitTypeInsn(192, self.resolve_descriptor(at)); 
+                } else {
+                    self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([III)[I", false); 
+                }
+                return at;
+            }
+            IndexAssign { arr, index, value } => {
+                let at = self.gen_expr(arr); 
+                if !is_array_type_name_cg(at) {
+                    throw CodegenError::new("codegen: cannot index non-array type '" + at + "'");
+                }
+                let elem = array_elem_type_name_cg(at);
+                self.gen_expr(index); 
+                self.gen_expr(value); 
+
+                if elem == "Long" || elem == "Double" {
+                    self.mv.visitInsn(94); 
+                } else {
+                    self.mv.visitInsn(91); 
+                }
+                self.mv.visitInsn(array_store_opcode_cg(elem)); 
+                return elem;
+            }
+            StaticCall { type_name, method, args } => {
+                if ufcs_has(e) { return self.gen_expr(&ufcs_lookup(e)); }
+                let key = type_name + "#" + method;
+                let binary_found = self.extern_binary.get(type_name);
+                var binary = "";
+                var cls_known = false;
+                if let Some { value: b } = binary_found {
+                    binary = b;
+                    cls_known = true;
+                }
+                if !cls_known {
+
+                    let sup_found2 = self.struct_extends.get(type_name);
+                    if let Some { value: sup2 } = sup_found2 {
+                        if method != "new" {
+                            throw CodegenError::new("codegen: '" + type_name + "' extends '" + sup2 + "' -- only '::new' is callable this way, not '" + method + "'");
+                        }
+                        let sup_qname = self.qualify(type_name);
+                        self.mv.visitTypeInsn(187, sup_qname); 
+                        self.mv.visitInsn(89); 
+                        let sup_ekey0 = sup2 + "#new#" + arity_str_cg(args.length());
+                        var sup_arg_types = empty_str_vec4();
+                        var supi = 0;
+                        while supi < args.length() {
+                            let sup_at = self.gen_expr(args.get(supi));
+                            sup_arg_types.push(sup_at);
+                            supi = supi + 1;
+                        }
+                        let sup_sig_ekey = sup_ekey0 + "#" + join_type_names_cg(sup_arg_types);
+                        var sup_desc_found = self.extern_method_descs.get(sup_sig_ekey);
+                        var sup_m_known = false;
+                        if let Some { value: supd } = sup_desc_found { sup_m_known = true; }
+                        if !sup_m_known {
+                            sup_desc_found = self.extern_method_descs.get(sup_ekey0);
+                        }
+                        var sup_desc = "";
+                        if let Some { value: supd2 } = sup_desc_found {
+                            sup_desc = supd2;
+                            sup_m_known = true;
+                        }
+                        if !sup_m_known {
+                            throw CodegenError::new("codegen: no matching '" + sup2 + "' constructor for '" + type_name + "::new'");
+                        }
+                        self.mv.visitMethodInsn(183, sup_qname, "<init>", sup_desc, false); 
+                        return type_name;
+                    }
+
+                    let sdesc_found = self.struct_methods.get(key);
+                    var sdesc = "";
+                    var s_known = false;
+                    if let Some { value: d } = sdesc_found {
+                        sdesc = d;
+                        s_known = true;
+                    }
+                    if !s_known {
+                        throw CodegenError::new("codegen: unknown extern class or struct static method '" + type_name + "::" + method + "'");
+                    }
+                    var si = 0;
+                    while si < args.length() {
+                        self.gen_expr(args.get(si));
+                        si = si + 1;
+                    }
+                    self.mv.visitMethodInsn(184, self.qualify(type_name), method, sdesc, false); 
+                    let srt_found = self.struct_method_rettys.get(key);
+                    if let Some { value: srt } = srt_found {
+                        return srt;
+                    }
+                    return "Int";
+                }
+
+                let is_ctor = method == "new";
+                if is_ctor {
+                    self.mv.visitTypeInsn(187, binary); 
+                    self.mv.visitInsn(89); 
+                }
+
+                let ekey0 = type_name + "#" + method + "#" + arity_str_cg(args.length());
+                var sarg_types = empty_str_vec4();
+                if args_has_lambda_cg(&args) {
+
+                    var raw_param_types2 = empty_str_vec4();
+                    let rpt_found2 = self.extern_method_param_types.get(ekey0);
+                    if let Some { value: rpt2 } = rpt_found2 { raw_param_types2 = rpt2; }
+                    var i = 0;
+                    while i < args.length() {
+                        let a2 = args.get(i);
+                        var at2 = "";
+                        match a2 {
+                            Lambda { params, body } => {
+                                var target_ty2 = "";
+                                if i < raw_param_types2.length() { target_ty2 = raw_param_types2.get(i); }
+
+                                if is_dyn_type_name_cg(target_ty2) && is_phoenix_background_iface_cg(dyn_interface_name_cg(target_ty2)) {
+                                    var captured3 = empty_str_vec4();
+                                    self.collect_lambda_captures_stmts(&body, &params, &mut captured3);
+                                    var cci3 = 0;
+                                    while cci3 < captured3.length() {
+                                        let cname3 = captured3.get(cci3);
+                                        let cty_found3 = self.lookup_type(cname3);
+                                        if let Some { value: cty3 } = cty_found3 {
+                                            if !is_sendable_type_cg(cty3, &self.sendable_structs) {
+                                                throw CodegenError::new("capturing '" + cname3 + "' (type " + cty3 + ") into a background task isn't allowed -- background tasks can only capture Int/Bool/Long/Float/Double/String or a struct marked '@sendable' (see README's own \"Compile-time concurrency safety\" section)");
+                                            }
+                                        }
+                                        cci3 = cci3 + 1;
+                                    }
+                                }
+                                at2 = self.gen_lambda(params, body, target_ty2);
+                            }
+                            ExternStaticFieldGet { type_name: mref_type_name, field: mref_field } => {
+                                if self.is_method_ref_candidate_cg(mref_type_name, mref_field) {
+                                    var target_ty2b = "";
+                                    if i < raw_param_types2.length() { target_ty2b = raw_param_types2.get(i); }
+                                    at2 = self.gen_method_ref(mref_type_name, mref_field, target_ty2b);
+                                } else {
+                                    at2 = self.gen_expr(a2);
+                                }
+                            }
+                            _ => { at2 = self.gen_expr(a2); }
+                        }
+                        sarg_types.push(at2);
+                        i = i + 1;
+                    }
+                } else {
+                    var i = 0;
+                    while i < args.length() {
+                        let at2 = self.gen_expr(args.get(i));
+                        sarg_types.push(at2);
+                        i = i + 1;
+                    }
+                }
+                let ekey = ekey0;
+                let sig_ekey = ekey + "#" + join_type_names_cg(sarg_types);
+                var desc_found = self.extern_method_descs.get(sig_ekey);
+                var m_known = false;
+                var lookup_ekey = sig_ekey;
+                if let Some { value: d2 } = desc_found { m_known = true; }
+                if !m_known {
+                    desc_found = self.extern_method_descs.get(ekey);
+                    lookup_ekey = ekey;
+                }
+                var desc = "";
+                if let Some { value: d } = desc_found {
+                    desc = d;
+                    m_known = true;
+                }
+                if !m_known {
+                    throw CodegenError::new("codegen: unknown extern method '" + method + "' on '" + type_name + "'");
+                }
+                if is_ctor {
+                    self.mv.visitMethodInsn(183, binary, "<init>", desc, false); 
+                    return type_name; 
+                }
+
+                var type_name_is_iface = 0;
+                let tn_iface_found = self.extern_is_interface.get(type_name);
+                if let Some { value: tnifv } = tn_iface_found { type_name_is_iface = tnifv; }
+                self.mv.visitMethodInsn(184, binary, method, desc, type_name_is_iface == 1); 
+                let rt_found = self.extern_method_rettys.get(lookup_ekey);
+                if let Some { value: rt } = rt_found {
+                    return rt;
+                }
+                return "Int";
+            }
+            ExternStaticFieldGet { type_name, field } => {
+                let ebinary_found2 = self.extern_binary.get(type_name);
+                if let Some { value: ebinary2 } = ebinary_found2 {
+                    let efkey2 = type_name + "#" + field;
+                    let efdesc_found2 = self.extern_field_descs.get(efkey2);
+                    let eftype_found2 = self.extern_field_type_names.get(efkey2);
+                    if let Some { value: efdesc2 } = efdesc_found2 {
+                        if let Some { value: eftype2 } = eftype_found2 {
+                            self.mv.visitFieldInsn(178, ebinary2, field, efdesc2); 
+                            return eftype2;
+                        }
+                    }
+                    throw CodegenError::new("codegen: unknown static field '" + field + "' on extern class '" + type_name + "'");
+                }
+                throw CodegenError::new("codegen: unknown extern class '" + type_name + "'");
+            }
+            ExternStaticFieldSet { type_name, field, value } => {
+                let ebinary_found3 = self.extern_binary.get(type_name);
+                if let Some { value: ebinary3 } = ebinary_found3 {
+                    let efkey3 = type_name + "#" + field;
+                    let efdesc_found3 = self.extern_field_descs.get(efkey3);
+                    let eftype_found3 = self.extern_field_type_names.get(efkey3);
+                    if let Some { value: efdesc3 } = efdesc_found3 {
+                        if let Some { value: eftype3 } = eftype_found3 {
+                            let vty = self.gen_expr(value); 
+
+                            if vty == "Long" || vty == "Double" {
+                                self.mv.visitInsn(92); 
+                            } else {
+                                self.mv.visitInsn(89); 
+                            }
+                            self.mv.visitFieldInsn(179, ebinary3, field, efdesc3); 
+                            return eftype3;
+                        }
+                    }
+                    throw CodegenError::new("codegen: unknown static field '" + field + "' on extern class '" + type_name + "'");
+                }
+                throw CodegenError::new("codegen: unknown extern class '" + type_name + "'");
+            }
+            Cast { expr, target_type } => { return self.gen_cast(expr, target_type); }
+            IsCheck { expr, target_type } => { return self.gen_is(expr, target_type); }
+
+            Lambda { params, body } => {
+                throw CodegenError::new("codegen: lambda literal used outside a valid call-argument context");
+            }
+            TryOp { expr } => { return self.gen_try_op(expr); }
+
+            NamedArg { name, value } => {
+                throw CodegenError::new("codegen: named argument '" + name + "' used outside a supported call context");
+            }
+
+            NullLit => {
+                self.mv.visitInsn(1); 
+                return "?";
+            }
+
+            ClassLit { binary_name } => {
+
+                let tobj2 = JAsmType::getObjectType(dot_to_slash_cg(self.qualify(binary_name)));
+                self.mv.visitLdcInsn(tobj2 as JObject4);
+                return "?";
+            }
+            SafeCall { recv, method, args } => { return self.gen_safe_call(recv, method, args); }
+            SafeFieldAccess { recv, field } => { return self.gen_safe_field_access(recv, field); }
+            Elvis { left, right } => { return self.gen_elvis(left, right); }
+
+            Comprehension { result_expr, var_name, iter_expr, cond } => {
+                return self.gen_comprehension(result_expr, var_name, iter_expr, cond, "");
+            }
+        }
+    }
+}

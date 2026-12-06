@@ -1,0 +1,907 @@
+module hc.selfhost.codegen;
+
+pub fn zero_value_expr_ecs(type_name: String, structs: &Vec<StructDecl>) -> Expr {
+    if type_name == "Int" { return IntLit { value: 0 }; }
+    if type_name == "Bool" { return BoolLit { value: false }; }
+    if type_name == "String" { return StringLit { value: "" }; }
+    if type_name == "Float" { return FloatLit { text: "0.0" }; }
+    if type_name == "Double" { return DoubleLit { text: "0.0" }; }
+    if type_name == "Long" { return Cast { expr: IntLit { value: 0 }, target_type: "Long" }; }
+    if type_name == "Char" { return Cast { expr: IntLit { value: 0 }, target_type: "Char" }; }
+    if type_name == "Byte" { return Cast { expr: IntLit { value: 0 }, target_type: "Byte" }; }
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.name == type_name {
+            var fnames = empty_str_vec4();
+            var fvals = empty_expr_vec_cg();
+            var j = 0;
+            while j < sd.fields.length() {
+                let f = sd.fields.get(j);
+                fnames.push(f.name);
+                fvals.push(zero_value_expr_ecs(f.type_name, structs));
+                j = j + 1;
+            }
+            return StructLit { name: type_name, field_names: fnames, field_values: fvals, generic_base: none_string2() };
+        }
+        i = i + 1;
+    }
+    throw CodegenError::new("ECS: don't know how to synthesize a zero value for component field type '" + type_name + "' -- only primitives and other plain structs are supported as component fields this phase");
+}
+
+pub fn empty_vec_expr_ecs(t: String, structs: &Vec<StructDecl>) -> Expr {
+    let seed = zero_value_expr_ecs(t, structs);
+    var fnames = vec_of("data");
+    fnames.push("len");
+    var fvals = vec_of(ArrayRepeat { value: seed, count: IntLit { value: 1 } });
+    fvals.push(IntLit { value: 0 });
+
+    return StructLit { name: "Vec$" + t, field_names: fnames, field_values: fvals, generic_base: none_string2() };
+}
+
+pub fn archetype_struct_name_ecs(sig: &Vec<String>) -> String {
+    var n = "Archetype";
+    var i = 0;
+    while i < sig.length() {
+        n = n + "$" + sig.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn archetype_static_name_ecs(sig: &Vec<String>) -> String {
+    var n = "__archetype";
+    var i = 0;
+    while i < sig.length() {
+        n = n + "_" + sig.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn archetype_field_name_ecs(idx: Int) -> String {
+    return "c" + JString::valueOf(idx);
+}
+
+pub fn archetype_field_changed_name_ecs(idx: Int) -> String {
+    return archetype_field_name_ecs(idx) + "_changed";
+}
+
+pub fn synthesize_archetype_struct_ecs(sig: Vec<String>) -> StructDecl {
+    var fields = empty_param_vec2();
+    fields.push(Param { name: "entities", type_name: "Vec$Int", is_ref: false, is_mut_ref: false });
+    var i = 0;
+    while i < sig.length() {
+        fields.push(Param { name: archetype_field_name_ecs(i), type_name: "Vec$" + sig.get(i), is_ref: false, is_mut_ref: false });
+        
+        fields.push(Param { name: archetype_field_changed_name_ecs(i), type_name: "Vec$Bool", is_ref: false, is_mut_ref: false });
+        i = i + 1;
+    }
+    fields.push(Param { name: "__id", type_name: "Int", is_ref: false, is_mut_ref: false });
+    return StructDecl { name: archetype_struct_name_ecs(&sig), type_param: none_string2(), fields: fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2() };
+}
+
+pub fn synthesize_archetype_static_ecs(sig: Vec<String>, structs: &Vec<StructDecl>, id: Int) -> StaticDecl {
+    let struct_name = archetype_struct_name_ecs(&sig);
+    var fnames = vec_of("entities");
+    var fvals = vec_of(empty_vec_expr_ecs("Int", structs));
+    var i = 0;
+    while i < sig.length() {
+        fnames.push(archetype_field_name_ecs(i));
+        fvals.push(empty_vec_expr_ecs(sig.get(i), structs));
+        fnames.push(archetype_field_changed_name_ecs(i));
+        fvals.push(empty_vec_expr_ecs("Bool", structs));
+        i = i + 1;
+    }
+    fnames.push("__id");
+    fvals.push(IntLit { value: id });
+    let init = StructLit { name: struct_name, field_names: fnames, field_values: fvals, generic_base: none_string2() };
+    return StaticDecl { name: archetype_static_name_ecs(&sig), type_name: struct_name, value: init };
+}
+
+pub fn str_vec_index_of_ecs(v: &Vec<String>, s: String) -> Int {
+    var i = 0;
+    while i < v.length() {
+        if v.get(i) == s { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub static LAST_SCHEDULE_TEXT: String = "";
+
+pub fn schedule_report_text_ecs(groups: &Vec<Vec<String>>) -> String {
+    var out = "schedule (" + JString::valueOf(groups.length()) + " group(s), in run order):";
+    var gi = 0;
+    while gi < groups.length() {
+        let g = groups.get(gi);
+        var line = "  group " + JString::valueOf(gi) + ": ";
+        var mi = 0;
+        while mi < g.length() {
+            if mi > 0 { line = line + ", "; }
+            line = line + g.get(mi);
+            mi = mi + 1;
+        }
+        if g.length() > 1 {
+            line = line + "  (parallel)";
+        }
+        out = out + "\n" + line;
+        gi = gi + 1;
+    }
+    return out;
+}
+
+pub fn print_schedule_report_ecs(groups: &Vec<Vec<String>>) {
+    print(schedule_report_text_ecs(groups));
+}
+
+pub fn sig_has_all_ecs(sig: &Vec<String>, needed: &Vec<String>) -> Bool {
+    var i = 0;
+    while i < needed.length() {
+        if str_vec_index_of_ecs(sig, needed.get(i)) == -1 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub fn sig_has_any_ecs(sig: &Vec<String>, excluded: &Vec<String>) -> Bool {
+    var i = 0;
+    while i < excluded.length() {
+        if str_vec_index_of_ecs(sig, excluded.get(i)) != -1 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn system_fn_name_ecs(sys_name: String) -> String {
+    return "__system_" + sys_name + "_run";
+}
+
+pub fn component_names_of_system_ecs(run_params: &Vec<Param>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < run_params.length() {
+        out.push(run_params.get(i).type_name);
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn is_without_filter_ecs(type_name: String) -> Bool {
+    return is_mono_name_cg(type_name) && mono_base_cg(type_name) == "Without";
+}
+
+pub fn is_changed_filter_ecs(type_name: String) -> Bool {
+    return is_mono_name_cg(type_name) && mono_base_cg(type_name) == "Changed";
+}
+
+pub fn is_query_filter_param_ecs(type_name: String) -> Bool {
+    return is_without_filter_ecs(type_name) || is_changed_filter_ecs(type_name);
+}
+
+pub fn real_run_params_ecs(run_params: &Vec<Param>) -> Vec<Param> {
+    var out = empty_param_vec2();
+    var i = 0;
+    while i < run_params.length() {
+        let p = run_params.get(i);
+        if !is_query_filter_param_ecs(p.type_name) {
+            out.push(p);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn required_components_of_system_ecs(run_params: &Vec<Param>, resource_names: &Vec<String>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < run_params.length() {
+        let p = run_params.get(i);
+        if is_changed_filter_ecs(p.type_name) {
+            out.push(mono_arg_cg(p.type_name));
+        } else if is_query_filter_param_ecs(p.type_name) {
+            
+        } else if str_vec_index_of_ecs(resource_names, p.type_name) != -1 {
+            
+        } else if p.type_name == "Entity" {
+            
+        } else {
+            out.push(p.type_name);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn excluded_components_of_system_ecs(run_params: &Vec<Param>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < run_params.length() {
+        let p = run_params.get(i);
+        if is_without_filter_ecs(p.type_name) {
+            out.push(mono_arg_cg(p.type_name));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn changed_components_of_system_ecs(run_params: &Vec<Param>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < run_params.length() {
+        let p = run_params.get(i);
+        if is_changed_filter_ecs(p.type_name) {
+            out.push(mono_arg_cg(p.type_name));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn synthesize_system_fn_ecs(sysd: SystemDecl) -> FnDecl {
+    return FnDecl { name: system_fn_name_ecs(sysd.name), params: real_run_params_ecs(&sysd.run_params), ret_type: none_string2(), body: sysd.run_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn resource_field_name_ecs(resource_name: String) -> String {
+    return "__resource_" + resource_name;
+}
+
+pub fn synthesize_system_call_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, static_name: String, loop_var: String, resource_names: &Vec<String>) -> Vec<Stmt> {
+    var call_args = empty_expr_vec_cg();
+    let real_params = real_run_params_ecs(&sysd.run_params);
+    var mark_stmts = empty_stmt_vec2();
+    var pi = 0;
+    while pi < real_params.length() {
+        let p = real_params.get(pi);
+        if str_vec_index_of_ecs(resource_names, p.type_name) != -1 {
+            call_args.push(Ident { name: resource_field_name_ecs(p.type_name) });
+        } else if p.type_name == "Entity" {
+            
+            let eid_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "get", args: vec_of(Ident { name: loop_var }) };
+            call_args.push(StructLit { name: "Entity", field_names: vec_of("id"), field_values: vec_of(eid_get), generic_base: none_string2() });
+        } else {
+            let idx = str_vec_index_of_ecs(sig, p.type_name);
+            let field_name = archetype_field_name_ecs(idx);
+            let row_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: field_name }, method: "get", args: vec_of(Ident { name: loop_var }) };
+            call_args.push(row_get);
+            if p.is_mut_ref {
+                var mark_args = vec_of(Ident { name: loop_var });
+                mark_args.push(BoolLit { value: true });
+                let mark = ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_changed_name_ecs(idx) }, method: "set", args: mark_args }, line: 0 };
+                mark_stmts.push(mark);
+            }
+        }
+        pi = pi + 1;
+    }
+    var out = vec_of(ExprStmt { expr: Call { callee: system_fn_name_ecs(sysd.name), args: call_args }, line: 0 });
+    var mi = 0;
+    while mi < mark_stmts.length() { out.push(mark_stmts.get(mi)); mi = mi + 1; }
+    return out;
+}
+
+pub fn synthesize_archetype_loop_stmt_ecs(sysd: &SystemDecl, sig: &Vec<String>, loop_idx: Int, resource_names: &Vec<String>) -> Stmt {
+    let static_name = archetype_static_name_ecs(sig);
+    let loop_var = "__ecs_row" + JString::valueOf(loop_idx);
+    let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "length", args: empty_expr_vec_cg() };
+    let call_stmts = synthesize_system_call_stmts_ecs(sysd, sig, static_name, loop_var, resource_names);
+    let changed_names = changed_components_of_system_ecs(&sysd.run_params);
+    var body_stmts = empty_stmt_vec2();
+    if changed_names.length() > 0 {
+        var ci = 0;
+        var cond = BoolLit { value: true };
+        while ci < changed_names.length() {
+            let idx = str_vec_index_of_ecs(sig, changed_names.get(ci));
+            let flag_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_changed_name_ecs(idx) }, method: "get", args: vec_of(Ident { name: loop_var }) };
+            if ci == 0 { cond = flag_get; } else { cond = Binary { op: "&&", left: cond, right: flag_get }; }
+            ci = ci + 1;
+        }
+        body_stmts = vec_of(If { cond: cond, then_body: call_stmts, else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+    } else {
+        body_stmts = call_stmts;
+    }
+    return For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: body_stmts, line: 0 };
+}
+
+pub fn any_system_profiled_ecs(systems: &Vec<SystemDecl>) -> Bool {
+    var i = 0;
+    while i < systems.length() {
+        if systems.get(i).has_profile { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn group_size_for_system_ecs(groups: &Vec<Vec<String>>, name: String) -> Int {
+    var gi = 0;
+    while gi < groups.length() {
+        let g = groups.get(gi);
+        if str_vec_index_of_ecs(&g, name) != -1 { return g.length(); }
+        gi = gi + 1;
+    }
+    return 1;
+}
+
+pub fn synthesize_profile_clock_extern_ecs() -> ExternClassDecl {
+    let m = ExternMethod { name: "nanoTime", params: empty_param_vec2(), ret_type: "Long", is_static: true, is_ctor: false };
+    var fields = vec_of(ExternField { name: "_", type_name: "_", is_static: false });
+    fields = Vec { data: fields.data, len: 0 };
+    return ExternClassDecl { name: "__ProfileClock", binary_name: "java.lang.System", methods: vec_of(m), fields: fields, is_interface: false };
+}
+
+pub fn build_system_dispatch_body_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>) -> Vec<Stmt> {
+
+    var inner_body = empty_stmt_vec2();
+    if profiled {
+        let t0_call = StaticCall { type_name: "__ProfileClock", method: "nanoTime", args: empty_expr_vec_cg() };
+        inner_body.push(Let { name: "__prof_t0", mutable: false, init: t0_call, declared_type: none_string2(), line: 0 });
+    }
+    let needed = required_components_of_system_ecs(&sysd.run_params, resource_names);
+    let excluded = excluded_components_of_system_ecs(&sysd.run_params);
+    var loop_idx = 0;
+    var ai = 0;
+    while ai < archetype_signatures.length() {
+        let sig = archetype_signatures.get(ai);
+
+        if sig_has_all_ecs(&sig, &needed) && !sig_has_any_ecs(&sig, &excluded) {
+            inner_body.push(synthesize_archetype_loop_stmt_ecs(sysd, &sig, loop_idx, resource_names));
+            loop_idx = loop_idx + 1;
+        }
+        ai = ai + 1;
+    }
+    if profiled {
+        let t1_call = StaticCall { type_name: "__ProfileClock", method: "nanoTime", args: empty_expr_vec_cg() };
+        let elapsed_ns = Binary { op: "-", left: t1_call, right: Ident { name: "__prof_t0" } };
+        let ms_expr = Binary { op: "/", left: elapsed_ns, right: Cast { expr: IntLit { value: 1000000 }, target_type: "Long" } };
+        var mode = "sequential";
+        if group_size > 1 { mode = "parallel, group of " + JString::valueOf(group_size); }
+        var literals = vec_of("profile: " + sysd.name + " (" + mode + ") took ");
+        literals.push("ms");
+        let msg = StringInterp { literals: literals, exprs: vec_of(ms_expr) };
+        inner_body.push(ExprStmt { expr: Call { callee: "print", args: vec_of(msg) }, line: 0 });
+    }
+    var body = empty_stmt_vec2();
+    if sysd.run_if != "" {
+        let cond = Call { callee: sysd.run_if, args: empty_expr_vec_cg() };
+        body.push(If { cond: cond, then_body: inner_body, else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+    } else {
+        var ii = 0;
+        while ii < inner_body.length() {
+            body.push(inner_body.get(ii));
+            ii = ii + 1;
+        }
+    }
+    body.push(Return { value: some_expr_cg(StringLit { value: "" }), line: 0 });
+    return body;
+}
+
+pub fn system_dispatch_fn_name_ecs(sys_name: String) -> String {
+    return "__system_" + sys_name + "_dispatch";
+}
+
+pub fn synthesize_system_dispatch_fn_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>) -> FnDecl {
+    return FnDecl { name: system_dispatch_fn_name_ecs(sysd.name), params: empty_param_vec2(), ret_type: some_string2("String"), body: build_system_dispatch_body_ecs(sysd, archetype_signatures, profiled, group_size, resource_names), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn build_reset_changed_stmts_ecs(archetype_signatures: &Vec<Vec<String>>) -> Vec<Stmt> {
+    var stmts = empty_stmt_vec2();
+    var ai = 0;
+    while ai < archetype_signatures.length() {
+        let sig = archetype_signatures.get(ai);
+        let static_name = archetype_static_name_ecs(&sig);
+        var ci = 0;
+        while ci < sig.length() {
+            let field_name = archetype_field_changed_name_ecs(ci);
+            let loop_var = "__ecs_clear" + JString::valueOf(ai) + "_" + JString::valueOf(ci);
+            let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: field_name }, method: "length", args: empty_expr_vec_cg() };
+            var set_args = vec_of(Ident { name: loop_var });
+            set_args.push(BoolLit { value: false });
+            let set_stmt = ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: field_name }, method: "set", args: set_args }, line: 0 };
+            stmts.push(For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(set_stmt), line: 0 });
+            ci = ci + 1;
+        }
+        ai = ai + 1;
+    }
+    return stmts;
+}
+
+pub fn world_get_fn_name_ecs(component_type: String) -> String {
+    return "__world_get_" + component_type;
+}
+
+pub fn build_world_get_fn_ecs(component_type: String, archetype_signatures: &Vec<Vec<String>>) -> FnDecl {
+    var body = empty_stmt_vec2();
+
+    if archetype_signatures.length() > 0 {
+        let out_of_range = Binary { op: "||", left: Binary { op: "<", left: Ident { name: "__wg_id" }, right: IntLit { value: 0 } }, right: Binary { op: ">=", left: Ident { name: "__wg_id" }, right: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "length", args: empty_expr_vec_cg() } } };
+        body.push(If { cond: out_of_range, then_body: vec_of(Return { value: some_expr_cg(Ident { name: "None" }), line: 0 }), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+        body.push(Let { name: "__wg_arch", mutable: false, init: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__wg_id" }) }, declared_type: none_string2(), line: 0 });
+        body.push(Let { name: "__wg_row", mutable: false, init: MethodCall { recv: Ident { name: "__entity_row" }, method: "get", args: vec_of(Ident { name: "__wg_id" }) }, declared_type: none_string2(), line: 0 });
+        var ai = 0;
+        while ai < archetype_signatures.length() {
+            let sig = archetype_signatures.get(ai);
+            let ci = str_vec_index_of_ecs(&sig, component_type);
+            if ci >= 0 {
+                let static_name = archetype_static_name_ecs(&sig);
+                let matches_cond = Binary { op: "==", left: Ident { name: "__wg_arch" }, right: IntLit { value: ai } };
+                let comp_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_name_ecs(ci) }, method: "get", args: vec_of(Ident { name: "__wg_row" }) };
+                let some_lit = StructLit { name: "Some", field_names: vec_of("value"), field_values: vec_of(comp_get), generic_base: none_string2() };
+                body.push(If { cond: matches_cond, then_body: vec_of(Return { value: some_expr_cg(some_lit), line: 0 }), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+            }
+            ai = ai + 1;
+        }
+    }
+    let none_lit = Ident { name: "None" };
+    body.push(Return { value: some_expr_cg(none_lit), line: 0 });
+    var params = empty_param_vec2();
+    params.push(Param { name: "__wg_id", type_name: "Int", is_ref: false, is_mut_ref: false });
+    return FnDecl { name: world_get_fn_name_ecs(component_type), params: params, ret_type: some_string2("Option$" + component_type), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn build_run_all_body_ecs(groups: &Vec<Vec<String>>) -> Vec<Stmt> {
+    var body = empty_stmt_vec2();
+    var gi = 0;
+    while gi < groups.length() {
+        let group = groups.get(gi);
+        if group.length() == 1 {
+            let sys_name = group.get(0);
+            body.push(ExprStmt { expr: Call { callee: system_dispatch_fn_name_ecs(sys_name), args: empty_expr_vec_cg() }, line: 0 });
+        } else {
+            var task_names = empty_str_vec4();
+            var mi = 0;
+            while mi < group.length() {
+                let sys_name2 = group.get(mi);
+                let task_name = "__ecs_task" + JString::valueOf(gi) + "_" + JString::valueOf(mi);
+                let dispatch_call = Call { callee: system_dispatch_fn_name_ecs(sys_name2), args: empty_expr_vec_cg() };
+                var ecs_lambda_body = empty_stmt_vec2();
+                ecs_lambda_body.push(Return { value: some_expr_cg(Cast { expr: dispatch_call, target_type: "PhoenixObject" }), line: 0 });
+                let lambda = Lambda { params: empty_str_vec4(), body: ecs_lambda_body };
+                let spawn_call = MethodCall { recv: Ident { name: "__world_pool" }, method: "spawn", args: vec_of(lambda) };
+                body.push(Let { name: task_name, mutable: false, init: spawn_call, declared_type: none_string2(), line: 0 });
+                task_names.push(task_name);
+                mi = mi + 1;
+            }
+            var ji = 0;
+            while ji < task_names.length() {
+                body.push(ExprStmt { expr: MethodCall { recv: Ident { name: task_names.get(ji) }, method: "join", args: empty_expr_vec_cg() }, line: 0 });
+                ji = ji + 1;
+            }
+        }
+        gi = gi + 1;
+    }
+    return body;
+}
+
+pub fn build_world_shutdown_body_ecs(pool_size: Int) -> Vec<Stmt> {
+    var body = empty_stmt_vec2();
+    if pool_size > 1 {
+        body.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__world_pool" }, method: "shutdown", args: empty_expr_vec_cg() }, line: 0 });
+    }
+    return body;
+}
+
+pub fn build_world_clear_body_ecs(archetype_signatures: &Vec<Vec<String>>) -> Vec<Stmt> {
+    var body = empty_stmt_vec2();
+    var ai = 0;
+    while ai < archetype_signatures.length() {
+        let sig = archetype_signatures.get(ai);
+        let static_name = archetype_static_name_ecs(&sig);
+        body.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+        var ci = 0;
+        while ci < sig.length() {
+            body.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_name_ecs(ci) }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+            body.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_changed_name_ecs(ci) }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+            ci = ci + 1;
+        }
+        ai = ai + 1;
+    }
+    return body;
+}
+
+pub fn max_group_size_ecs(groups: &Vec<Vec<String>>) -> Int {
+    var m = 0;
+    var i = 0;
+    while i < groups.length() {
+        let g = groups.get(i);
+        if g.length() > m { m = g.length(); }
+        i = i + 1;
+    }
+    return m;
+}
+
+pub fn str_vec_eq_ecs2(a: &Vec<String>, b: &Vec<String>) -> Bool {
+    if a.length() != b.length() { return false; }
+    var i = 0;
+    while i < a.length() {
+        if a.get(i) != b.get(i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub fn sig_list_index_of_ecs(list: &Vec<Vec<String>>, sig: &Vec<String>) -> Int {
+    var i = 0;
+    while i < list.length() {
+        let e = list.get(i);
+        if str_vec_eq_ecs2(&e, sig) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub fn sig_list_contains_ecs(list: &Vec<Vec<String>>, sig: &Vec<String>) -> Bool {
+    return sig_list_index_of_ecs(list, sig) != -1;
+}
+
+pub fn str_vec_with_ecs(v: &Vec<String>, s: String) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < v.length() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    out.push(s);
+    return out;
+}
+
+pub fn str_vec_without_ecs(v: &Vec<String>, s: String) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < v.length() {
+        let e = v.get(i);
+        if e != s { out.push(e); }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn archetype_closure_ecs(base: &Vec<Vec<String>>, add_types: &Vec<String>, remove_types: &Vec<String>) -> Vec<Vec<String>> {
+    var out = empty_str_vec_vec();
+    var bi = 0;
+    while bi < base.length() {
+        out.push(base.get(bi));
+        bi = bi + 1;
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        let cur_len = out.length();
+        var oi = 0;
+        while oi < cur_len {
+            let sig = out.get(oi);
+            var ai = 0;
+            while ai < add_types.length() {
+                let t = add_types.get(ai);
+                if str_vec_index_of_ecs(&sig, t) == -1 {
+                    let cand = str_vec_with_ecs(&sig, t);
+                    if !sig_list_contains_ecs(&out, &cand) {
+                        out.push(cand);
+                        changed = true;
+                    }
+                }
+                ai = ai + 1;
+            }
+            var ri = 0;
+            while ri < remove_types.length() {
+                let t2 = remove_types.get(ri);
+                if str_vec_index_of_ecs(&sig, t2) != -1 {
+                    let cand2 = str_vec_without_ecs(&sig, t2);
+                    if !sig_list_contains_ecs(&out, &cand2) {
+                        out.push(cand2);
+                        changed = true;
+                    }
+                }
+                ri = ri + 1;
+            }
+            oi = oi + 1;
+        }
+    }
+    return out;
+}
+
+pub fn apply_fn_name_ecs(comp_type: String, is_add: Bool) -> String {
+    if is_add { return "__world_apply_add_" + comp_type; }
+    return "__world_apply_remove_" + comp_type;
+}
+
+pub fn queue_fn_name_ecs(comp_type: String, is_add: Bool) -> String {
+    if is_add { return "__world_add_" + comp_type; }
+    return "__world_remove_" + comp_type;
+}
+
+pub fn pending_add_entities_name_ecs(comp_type: String) -> String {
+    return "__pending_add_" + comp_type + "_entities";
+}
+
+pub fn pending_add_values_name_ecs(comp_type: String) -> String {
+    return "__pending_add_" + comp_type + "_values";
+}
+
+pub fn pending_remove_entities_name_ecs(comp_type: String) -> String {
+    return "__pending_remove_" + comp_type + "_entities";
+}
+
+pub fn build_move_stmts_ecs(src_sig: &Vec<String>, dst_sig: &Vec<String>, src_id: Int, dst_id: Int, is_add: Bool) -> Vec<Stmt> {
+    let src_static = archetype_static_name_ecs(src_sig);
+    let dst_static = archetype_static_name_ecs(dst_sig);
+    var stmts = empty_stmt_vec2();
+    stmts.push(Let { name: "__row", mutable: false, init: MethodCall { recv: Ident { name: "__entity_row" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, declared_type: none_string2(), line: 0 });
+    var last_args = empty_expr_vec_cg();
+    stmts.push(Let { name: "__last", mutable: false, init: Binary { op: "-", left: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "length", args: last_args }, right: IntLit { value: 1 } }, declared_type: none_string2(), line: 0 });
+    stmts.push(Let { name: "__moved", mutable: false, init: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "get", args: vec_of(Ident { name: "__last" }) }, declared_type: none_string2(), line: 0 });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: dst_static }, field: "entities" }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
+    var j = 0;
+    while j < dst_sig.length() {
+        let fname = dst_sig.get(j);
+        var value_expr = Ident { name: "__value" };
+
+        var changed_expr = BoolLit { value: true };
+        if !(is_add && j == dst_sig.length() - 1) {
+            let src_idx = str_vec_index_of_ecs(src_sig, fname);
+            value_expr = MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: archetype_field_name_ecs(src_idx) }, method: "get", args: vec_of(Ident { name: "__row" }) };
+            changed_expr = MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: archetype_field_changed_name_ecs(src_idx) }, method: "get", args: vec_of(Ident { name: "__row" }) };
+        }
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: dst_static }, field: archetype_field_name_ecs(j) }, method: "push", args: vec_of(value_expr) }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: dst_static }, field: archetype_field_changed_name_ecs(j) }, method: "push", args: vec_of(changed_expr) }, line: 0 });
+        j = j + 1;
+    }
+    var set_args = vec_of(Ident { name: "__row" });
+    set_args.push(Ident { name: "__moved" });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "set", args: set_args }, line: 0 });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+    var k = 0;
+    while k < src_sig.length() {
+        let src_field = archetype_field_name_ecs(k);
+        let get_last = MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "get", args: vec_of(Ident { name: "__last" }) };
+        var kset_args = vec_of(Ident { name: "__row" });
+        kset_args.push(get_last);
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "set", args: kset_args }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+
+        let src_field_changed = archetype_field_changed_name_ecs(k);
+        let get_last_changed = MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "get", args: vec_of(Ident { name: "__last" }) };
+        var kset_changed_args = vec_of(Ident { name: "__row" });
+        kset_changed_args.push(get_last_changed);
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "set", args: kset_changed_args }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+        k = k + 1;
+    }
+    var moved_row_args = vec_of(Ident { name: "__moved" });
+    moved_row_args.push(Ident { name: "__row" });
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_row" }, method: "set", args: moved_row_args }, line: 0 });
+    var arch_id_args = vec_of(Ident { name: "__entity" });
+    arch_id_args.push(IntLit { value: dst_id });
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "set", args: arch_id_args }, line: 0 });
+    let new_row_expr = Binary { op: "-", left: MethodCall { recv: FieldAccess { obj: Ident { name: dst_static }, field: "entities" }, method: "length", args: empty_expr_vec_cg() }, right: IntLit { value: 1 } };
+    var new_row_args = vec_of(Ident { name: "__entity" });
+    new_row_args.push(new_row_expr);
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_row" }, method: "set", args: new_row_args }, line: 0 });
+    return stmts;
+}
+
+pub fn synthesize_transition_fn_ecs(comp_type: String, is_add: Bool, closed_sigs: &Vec<Vec<String>>) -> FnDecl {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    if is_add {
+        params.push(Param { name: "__value", type_name: comp_type, is_ref: false, is_mut_ref: false });
+    }
+    var body = empty_stmt_vec2();
+    var si = 0;
+    while si < closed_sigs.length() {
+        let src_sig = closed_sigs.get(si);
+        let has_comp = str_vec_index_of_ecs(&src_sig, comp_type) != -1;
+        var applies = false;
+        if is_add && !has_comp { applies = true; }
+        if !is_add && has_comp { applies = true; }
+        if applies {
+            var dst_sig = str_vec_with_ecs(&src_sig, comp_type);
+            if !is_add { dst_sig = str_vec_without_ecs(&src_sig, comp_type); }
+            let dst_id = sig_list_index_of_ecs(closed_sigs, &dst_sig);
+            if dst_id != -1 {
+                let cond = Binary { op: "==", left: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, right: IntLit { value: si } };
+                let branch_body = build_move_stmts_ecs(&src_sig, &dst_sig, si, dst_id, is_add);
+                body.push(If { cond: cond, then_body: branch_body, else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+            }
+        }
+        si = si + 1;
+    }
+    return FnDecl { name: apply_fn_name_ecs(comp_type, is_add), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn queue_add_params_ecs(comp_type: String) -> Vec<Param> {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    params.push(Param { name: "__value", type_name: comp_type, is_ref: false, is_mut_ref: false });
+    return params;
+}
+
+pub fn synthesize_queue_add_fn_ecs(comp_type: String) -> FnDecl {
+    var params = queue_add_params_ecs(comp_type);
+    var body = empty_stmt_vec2();
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: pending_add_entities_name_ecs(comp_type) }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: pending_add_values_name_ecs(comp_type) }, method: "push", args: vec_of(Ident { name: "__value" }) }, line: 0 });
+    return FnDecl { name: queue_fn_name_ecs(comp_type, true), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn queue_remove_params_ecs() -> Vec<Param> {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    return params;
+}
+
+pub fn synthesize_queue_remove_fn_ecs(comp_type: String) -> FnDecl {
+    var params = queue_remove_params_ecs();
+    var body = empty_stmt_vec2();
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: pending_remove_entities_name_ecs(comp_type) }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
+    return FnDecl { name: queue_fn_name_ecs(comp_type, false), params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn build_flush_transitions_stmts_ecs(add_types: &Vec<String>, remove_types: &Vec<String>) -> Vec<Stmt> {
+    var body = empty_stmt_vec2();
+    var loop_idx = 0;
+    var ai = 0;
+    while ai < add_types.length() {
+        let t = add_types.get(ai);
+        let entities_name = pending_add_entities_name_ecs(t);
+        let values_name = pending_add_values_name_ecs(t);
+        let loop_var = "__flush_i" + JString::valueOf(loop_idx);
+        loop_idx = loop_idx + 1;
+        let n_expr = MethodCall { recv: Ident { name: entities_name }, method: "length", args: empty_expr_vec_cg() };
+        var call_args = vec_of(MethodCall { recv: Ident { name: entities_name }, method: "get", args: vec_of(Ident { name: loop_var }) });
+        call_args.push(MethodCall { recv: Ident { name: values_name }, method: "get", args: vec_of(Ident { name: loop_var }) });
+        let call_stmt = ExprStmt { expr: Call { callee: apply_fn_name_ecs(t, true), args: call_args }, line: 0 };
+        body.push(For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(call_stmt), line: 0 });
+        body.push(ExprStmt { expr: MethodCall { recv: Ident { name: entities_name }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+        body.push(ExprStmt { expr: MethodCall { recv: Ident { name: values_name }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+        ai = ai + 1;
+    }
+    var ri = 0;
+    while ri < remove_types.length() {
+        let t2 = remove_types.get(ri);
+        let entities_name2 = pending_remove_entities_name_ecs(t2);
+        let loop_var2 = "__flush_i" + JString::valueOf(loop_idx);
+        loop_idx = loop_idx + 1;
+        let n_expr2 = MethodCall { recv: Ident { name: entities_name2 }, method: "length", args: empty_expr_vec_cg() };
+        let get_expr2 = MethodCall { recv: Ident { name: entities_name2 }, method: "get", args: vec_of(Ident { name: loop_var2 }) };
+        let call_stmt2 = ExprStmt { expr: Call { callee: apply_fn_name_ecs(t2, false), args: vec_of(get_expr2) }, line: 0 };
+        body.push(For { var_name: loop_var2, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr2, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(call_stmt2), line: 0 });
+        body.push(ExprStmt { expr: MethodCall { recv: Ident { name: entities_name2 }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+        ri = ri + 1;
+    }
+    return body;
+}
+
+pub fn build_despawn_stmts_ecs(src_sig: &Vec<String>) -> Vec<Stmt> {
+    let src_static = archetype_static_name_ecs(src_sig);
+    var stmts = empty_stmt_vec2();
+    stmts.push(Let { name: "__row", mutable: false, init: MethodCall { recv: Ident { name: "__entity_row" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, declared_type: none_string2(), line: 0 });
+    stmts.push(Let { name: "__last", mutable: false, init: Binary { op: "-", left: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "length", args: empty_expr_vec_cg() }, right: IntLit { value: 1 } }, declared_type: none_string2(), line: 0 });
+    stmts.push(Let { name: "__moved", mutable: false, init: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "get", args: vec_of(Ident { name: "__last" }) }, declared_type: none_string2(), line: 0 });
+    var set_args = vec_of(Ident { name: "__row" });
+    set_args.push(Ident { name: "__moved" });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "set", args: set_args }, line: 0 });
+    stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: "entities" }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+    var k = 0;
+    while k < src_sig.length() {
+        let src_field = archetype_field_name_ecs(k);
+        var kset_args = vec_of(Ident { name: "__row" });
+        kset_args.push(MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "get", args: vec_of(Ident { name: "__last" }) });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "set", args: kset_args }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+        let src_field_changed = archetype_field_changed_name_ecs(k);
+        var kc_args = vec_of(Ident { name: "__row" });
+        kc_args.push(MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "get", args: vec_of(Ident { name: "__last" }) });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "set", args: kc_args }, line: 0 });
+        stmts.push(ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: src_static }, field: src_field_changed }, method: "pop", args: empty_expr_vec_cg() }, line: 0 });
+        k = k + 1;
+    }
+    var moved_row_args = vec_of(Ident { name: "__moved" });
+    moved_row_args.push(Ident { name: "__row" });
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_row" }, method: "set", args: moved_row_args }, line: 0 });
+    var dead_args = vec_of(Ident { name: "__entity" });
+    dead_args.push(IntLit { value: -1 });
+    stmts.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "set", args: dead_args }, line: 0 });
+    return stmts;
+}
+
+pub fn synthesize_apply_despawn_fn_ecs(closed_sigs: &Vec<Vec<String>>) -> FnDecl {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    var body = empty_stmt_vec2();
+    if closed_sigs.length() > 0 {
+        var inner = empty_stmt_vec2();
+        var si = 0;
+        while si < closed_sigs.length() {
+            let src_sig = closed_sigs.get(si);
+            let cond = Binary { op: "==", left: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, right: IntLit { value: si } };
+            inner.push(If { cond: cond, then_body: build_despawn_stmts_ecs(&src_sig), else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+            si = si + 1;
+        }
+        let in_range = Binary { op: "&&", left: Binary { op: ">=", left: Ident { name: "__entity" }, right: IntLit { value: 0 } }, right: Binary { op: "<", left: Ident { name: "__entity" }, right: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "length", args: empty_expr_vec_cg() } } };
+        body.push(If { cond: in_range, then_body: inner, else_body: none_stmt_list_cg(), line: 0, narrow_name: "", narrow_is_eq: false });
+    }
+    return FnDecl { name: "__world_apply_despawn", params: params, ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn despawn_params_ecs() -> Vec<Param> {
+    var params = empty_param_vec2();
+    params.push(Param { name: "__entity", type_name: "Int", is_ref: false, is_mut_ref: false });
+    return params;
+}
+
+pub fn synthesize_queue_despawn_fn_ecs() -> FnDecl {
+    var body = empty_stmt_vec2();
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__pending_despawn" }, method: "push", args: vec_of(Ident { name: "__entity" }) }, line: 0 });
+    return FnDecl { name: "__world_despawn", params: despawn_params_ecs(), ret_type: none_string2(), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn synthesize_alive_fn_ecs(has_entities: Bool) -> FnDecl {
+    var body = empty_stmt_vec2();
+    if has_entities {
+        let in_range = Binary { op: "&&", left: Binary { op: ">=", left: Ident { name: "__entity" }, right: IntLit { value: 0 } }, right: Binary { op: "<", left: Ident { name: "__entity" }, right: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "length", args: empty_expr_vec_cg() } } };
+        let live = Binary { op: ">=", left: MethodCall { recv: Ident { name: "__entity_archetype_id" }, method: "get", args: vec_of(Ident { name: "__entity" }) }, right: IntLit { value: 0 } };
+        body.push(Return { value: some_expr_cg(Binary { op: "&&", left: in_range, right: live }), line: 0 });
+    } else {
+        body.push(Return { value: some_expr_cg(BoolLit { value: false }), line: 0 });
+    }
+    return FnDecl { name: "__world_alive", params: despawn_params_ecs(), ret_type: some_string2("Bool"), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn build_flush_despawn_stmts_ecs() -> Vec<Stmt> {
+    var body = empty_stmt_vec2();
+    let n_expr = MethodCall { recv: Ident { name: "__pending_despawn" }, method: "length", args: empty_expr_vec_cg() };
+    let get_expr = MethodCall { recv: Ident { name: "__pending_despawn" }, method: "get", args: vec_of(Ident { name: "__flush_d" }) };
+    let call_stmt = ExprStmt { expr: Call { callee: "__world_apply_despawn", args: vec_of(get_expr) }, line: 0 };
+    body.push(For { var_name: "__flush_d", is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(call_stmt), line: 0 });
+    body.push(ExprStmt { expr: MethodCall { recv: Ident { name: "__pending_despawn" }, method: "clear", args: empty_expr_vec_cg() }, line: 0 });
+    return body;
+}
+
+pub fn world_query_fn_name_ecs(op: String) -> String {
+    let colon = op.indexOf(":");
+    if colon < 0 { return "__world_" + op + "_all"; }
+    return "__world_" + op.substring(0, colon) + "_" + op.substring(colon + 1);
+}
+
+pub fn build_world_query_fn_ecs(op: String, archetype_signatures: &Vec<Vec<String>>, structs: &Vec<StructDecl>) -> FnDecl {
+    let colon = op.indexOf(":");
+    var kind = op;
+    var comp = "";
+    if colon >= 0 {
+        kind = op.substring(0, colon);
+        comp = op.substring(colon + 1);
+    }
+    var body = empty_stmt_vec2();
+    var ret = "Int";
+    if kind == "count" {
+        body.push(Let { name: "__wq_n", mutable: true, init: IntLit { value: 0 }, declared_type: none_string2(), line: 0 });
+    } else {
+        ret = "Vec$Int";
+        body.push(Let { name: "__wq_out", mutable: true, init: empty_vec_expr_ecs("Int", structs), declared_type: none_string2(), line: 0 });
+    }
+    var ai = 0;
+    while ai < archetype_signatures.length() {
+        let sig = archetype_signatures.get(ai);
+        if comp == "" || str_vec_index_of_ecs(&sig, comp) >= 0 {
+            let static_name = archetype_static_name_ecs(&sig);
+            let ents = FieldAccess { obj: Ident { name: static_name }, field: "entities" };
+            if kind == "count" {
+                let len_expr = MethodCall { recv: ents, method: "length", args: empty_expr_vec_cg() };
+                body.push(ExprStmt { expr: Assign { name: "__wq_n", value: Binary { op: "+", left: Ident { name: "__wq_n" }, right: len_expr } }, line: 0 });
+            } else {
+                let loop_var = "__wq_i" + JString::valueOf(ai);
+                let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "length", args: empty_expr_vec_cg() };
+                let id_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "get", args: vec_of(Ident { name: loop_var }) };
+                let push_stmt = ExprStmt { expr: MethodCall { recv: Ident { name: "__wq_out" }, method: "push", args: vec_of(id_get) }, line: 0 };
+                body.push(For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: vec_of(push_stmt), line: 0 });
+            }
+        }
+        ai = ai + 1;
+    }
+    if kind == "count" {
+        body.push(Return { value: some_expr_cg(Ident { name: "__wq_n" }), line: 0 });
+    } else {
+        body.push(Return { value: some_expr_cg(Ident { name: "__wq_out" }), line: 0 });
+    }
+    return FnDecl { name: world_query_fn_name_ecs(op), params: empty_param_vec2(), ret_type: some_string2(ret), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}

@@ -1,0 +1,551 @@
+module hc.selfhost.codegen;
+
+pub fn comparison_opcode(op: String) -> Int {
+    if op == "==" { return 159; } 
+    if op == "!=" { return 160; } 
+    if op == "<" { return 161; }  
+    if op == ">=" { return 162; } 
+    if op == ">" { return 163; }  
+    return 164; 
+}
+
+pub fn single_cmp_opcode(op: String) -> Int {
+    if op == "==" { return 153; } 
+    if op == "!=" { return 154; } 
+    if op == "<" { return 155; }  
+    if op == ">=" { return 156; } 
+    if op == ">" { return 157; }  
+    return 158; 
+}
+
+pub fn ref_cmp_opcode(op: String) -> Int {
+    if op == "==" { return 165; } 
+    return 166; 
+}
+
+pub fn is_ref_type(name: String) -> Bool {
+    if is_ranged_int_type_name_cg(name) { return false; }
+    return name != "Int" && name != "Bool" && name != "Long" && name != "Float" && name != "Double" && name != "Char" && name != "Byte";
+}
+
+pub fn box_class_for(ty: String) -> String {
+    if ty == "Bool" { return "java/lang/Boolean"; }
+    if ty == "Long" { return "java/lang/Long"; }
+    if ty == "Float" { return "java/lang/Float"; }
+    if ty == "Double" { return "java/lang/Double"; }
+    if ty == "Char" { return "java/lang/Character"; }
+    if ty == "Byte" { return "java/lang/Byte"; }
+    return "java/lang/Integer";
+}
+
+pub fn box_desc_for(ty: String) -> String {
+    if ty == "Bool" { return "(Z)Ljava/lang/Boolean;"; }
+    if ty == "Long" { return "(J)Ljava/lang/Long;"; }
+    if ty == "Float" { return "(F)Ljava/lang/Float;"; }
+    if ty == "Double" { return "(D)Ljava/lang/Double;"; }
+    if ty == "Char" { return "(C)Ljava/lang/Character;"; }
+    if ty == "Byte" { return "(B)Ljava/lang/Byte;"; }
+    return "(I)Ljava/lang/Integer;";
+}
+
+pub fn unbox_method_for(ty: String) -> String {
+    if ty == "Bool" { return "booleanValue"; }
+    if ty == "Long" { return "longValue"; }
+    if ty == "Float" { return "floatValue"; }
+    if ty == "Double" { return "doubleValue"; }
+    if ty == "Char" { return "charValue"; }
+    if ty == "Byte" { return "byteValue"; }
+    return "intValue";
+}
+
+pub fn unbox_desc_for(ty: String) -> String {
+    if ty == "Bool" { return "()Z"; }
+    if ty == "Long" { return "()J"; }
+    if ty == "Float" { return "()F"; }
+    if ty == "Double" { return "()D"; }
+    if ty == "Char" { return "()C"; }
+    if ty == "Byte" { return "()B"; }
+    return "()I";
+}
+
+pub fn load_opcode(ty: String) -> Int {
+    if ty == "Long" { return 22; } 
+    if ty == "Float" { return 23; } 
+    if ty == "Double" { return 24; } 
+    if is_ref_type(ty) { return 25; } 
+    return 21; 
+}
+
+pub fn store_opcode(ty: String) -> Int {
+    if ty == "Long" { return 55; } 
+    if ty == "Float" { return 56; } 
+    if ty == "Double" { return 57; } 
+    if is_ref_type(ty) { return 58; } 
+    return 54; 
+}
+
+pub fn array_load_opcode_cg(ty: String) -> Int {
+    if ty == "Long" { return 47; } 
+    if ty == "Float" { return 48; } 
+    if ty == "Double" { return 49; } 
+
+    if ty == "Byte" { return 51; } 
+    if ty == "Char" { return 52; } 
+    if is_ref_type(ty) { return 50; } 
+    return 46; 
+}
+
+pub fn array_store_opcode_cg(ty: String) -> Int {
+    if ty == "Long" { return 80; } 
+    if ty == "Float" { return 81; } 
+    if ty == "Double" { return 82; } 
+    if ty == "Byte" { return 84; } 
+    if ty == "Char" { return 85; } 
+    if is_ref_type(ty) { return 83; } 
+    return 79; 
+}
+
+pub fn newarray_atype_cg(ty: String) -> Int {
+    if ty == "Int" || ty == "Bool" { return 10; } 
+    if ty == "Long" { return 11; } 
+    if ty == "Float" { return 6; } 
+    if ty == "Double" { return 7; } 
+    if ty == "Byte" { return 8; } 
+    if ty == "Char" { return 5; } 
+    return -1;
+}
+
+pub fn empty_str_vec4() -> Vec<String> {
+    var v = vec_of("__init__");
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn empty_label_vec_cg() -> Vec<Label> {
+    var v = vec_of(Label::new());
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn empty_str_vec_vec() -> Vec<Vec<String>> {
+    var v = vec_of(empty_str_vec4());
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn empty_int_vec() -> Vec<Int> {
+    var v = vec_of(0);
+    return Vec { data: v.data, len: 0 };
+}
+
+extern class CodegenError = "java.lang.RuntimeException" {
+    fn new(msg: String) -> Self;
+}
+
+pub fn classfile_major_for_target(target: Int) -> Int {
+    return 44 + target;
+}
+
+pub fn info_share(b: &ProgramInfo) -> ProgramInfo {
+    return ProgramInfo { target: b.target, fn_names: b.fn_names, fn_descs_list: b.fn_descs_list, fn_rettys_list: b.fn_rettys_list, fn_param_types_list: b.fn_param_types_list, fn_param_names_list: b.fn_param_names_list, static_names: b.static_names, static_type_names: b.static_type_names, generic_fn_names: b.generic_fn_names, generic_fn_infer_idx: b.generic_fn_infer_idx, generic_fn_infer_idx2: b.generic_fn_infer_idx2, generic_fn_infer_unwrap2: b.generic_fn_infer_unwrap2, generic_fn_infer_unwrap: b.generic_fn_infer_unwrap, generic_struct_infer_names: b.generic_struct_infer_names, generic_struct_infer_fields: b.generic_struct_infer_fields, generic_enum_infer_variant_names: b.generic_enum_infer_variant_names, generic_enum_infer_owner_names: b.generic_enum_infer_owner_names, generic_enum_infer_field_names: b.generic_enum_infer_field_names, enum_names: b.enum_names, struct_names: b.struct_names, struct_field_names_list: b.struct_field_names_list, struct_field_types_list: b.struct_field_types_list, method_keys: b.method_keys, method_descs_list: b.method_descs_list, method_rettys_list: b.method_rettys_list, method_param_types_list: b.method_param_types_list, variant_owner_names: b.variant_owner_names, variant_owner_enums: b.variant_owner_enums, variant_tag_keys: b.variant_tag_keys, variant_tag_list: b.variant_tag_list, extern_alias_names: b.extern_alias_names, extern_binary_names: b.extern_binary_names, extern_alias_is_interface: b.extern_alias_is_interface, extern_method_keys: b.extern_method_keys, extern_method_descs_list: b.extern_method_descs_list, extern_method_rettys_list: b.extern_method_rettys_list, extern_method_static_list: b.extern_method_static_list, extern_method_ctor_list: b.extern_method_ctor_list, extern_method_param_types_list: b.extern_method_param_types_list, extern_field_keys: b.extern_field_keys, extern_field_descs_list: b.extern_field_descs_list, extern_field_type_names_list: b.extern_field_type_names_list, extern_field_static_list: b.extern_field_static_list, struct_extends_names: b.struct_extends_names, struct_extends_targets: b.struct_extends_targets, variant_field_keys: b.variant_field_keys, variant_field_names_list: b.variant_field_names_list, variant_field_types_list: b.variant_field_types_list, module_names: b.module_names, module_values: b.module_values, interfaces_raw: b.interfaces_raw, sendable_struct_names: b.sendable_struct_names, tables: b.tables };
+}
+
+static CG_BASE_INFO: Vec<ProgramInfo> = Vec<ProgramInfo> { data: [], len: 0 };
+static CG_BASE_KEY: Int = -1;
+
+pub fn forget_cached_program_info() {
+    CG_BASE_INFO = Vec<ProgramInfo> { data: [], len: 0 };
+    CG_BASE_KEY = -1;
+}
+
+pub fn build_program_info_cached(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDecl>, impls: &Vec<ImplDecl>, enums: &Vec<EnumDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, sendable_struct_names: &Vec<String>, default_package: String) -> ProgramInfo {
+    var key = target;
+    key = key * 31 + fns.length();
+    key = key * 31 + structs.length();
+    key = key * 31 + impls.length();
+    key = key * 31 + enums.length();
+    key = key * 31 + mono_names.length();
+    key = key * 31 + fn_mono_names.length();
+    key = key * 31 + method_mono_names.length();
+    key = key * 31 + statics.length();
+    key = key * 31 + externs.length();
+    key = key * 31 + interfaces.length();
+    key = key * 31 + sendable_struct_names.length();
+    key = key * 31 + default_package.length();
+    if CG_BASE_KEY == key && CG_BASE_INFO.length() > 0 {
+        return info_share(&CG_BASE_INFO.get(0));
+    }
+    let made = build_program_info(target, fns, structs, impls, enums, mono_names, fn_mono_names, method_mono_names, statics, externs, interfaces, sendable_struct_names, default_package);
+    CG_BASE_INFO = Vec<ProgramInfo> { data: [], len: 0 };
+    CG_BASE_INFO.push(made);
+    CG_BASE_KEY = key;
+    return info_share(&CG_BASE_INFO.get(0));
+}
+
+pub fn build_codegen(mv: MethodVisitor2, owner: String, ret_type_name: String, info: ProgramInfo, fn_identity: String) -> CodeGen {
+    
+    if info.tables.length() > 0 {
+        var template = info.tables.get(0);
+        var shared = template.clone_codegen_for_lambda(mv, ret_type_name, fn_identity);
+        shared.owner = owner;
+        return shared;
+    }
+    var descs = registry_new("__init__", "");
+    var rettys = registry_new("__init__", "");
+    var fnparamtypes = registry_new("__init__", empty_str_vec4());
+    var fnparamnames = registry_new("__init__", empty_str_vec4());
+    var ki = 0;
+    while ki < info.fn_names.length() {
+        descs.register(info.fn_names.get(ki), info.fn_descs_list.get(ki));
+        rettys.register(info.fn_names.get(ki), info.fn_rettys_list.get(ki));
+        fnparamtypes.register(info.fn_names.get(ki), info.fn_param_types_list.get(ki));
+        fnparamnames.register(info.fn_names.get(ki), info.fn_param_names_list.get(ki));
+        ki = ki + 1;
+    }
+    var sfields = registry_new("__init__", empty_str_vec4());
+    var sftypes = registry_new("__init__", empty_str_vec4());
+    var si = 0;
+    while si < info.struct_names.length() {
+        sfields.register(info.struct_names.get(si), info.struct_field_names_list.get(si));
+        sftypes.register(info.struct_names.get(si), info.struct_field_types_list.get(si));
+        si = si + 1;
+    }
+    var smethods = registry_new("__init__", "");
+    var smethod_rettys = registry_new("__init__", "");
+    var smethod_param_types = registry_new("__init__", empty_str_vec4());
+    var mi = 0;
+    while mi < info.method_keys.length() {
+        smethods.register(info.method_keys.get(mi), info.method_descs_list.get(mi));
+        smethod_rettys.register(info.method_keys.get(mi), info.method_rettys_list.get(mi));
+        smethod_param_types.register(info.method_keys.get(mi), info.method_param_types_list.get(mi));
+        mi = mi + 1;
+    }
+    var sendable_structs = registry_new("__init__", false);
+    var sdi = 0;
+    while sdi < info.sendable_struct_names.length() {
+        sendable_structs.register(info.sendable_struct_names.get(sdi), true);
+        sdi = sdi + 1;
+    }
+    var vowner = registry_new("__init__", "");
+    var vi = 0;
+    while vi < info.variant_owner_names.length() {
+        vowner.register(info.variant_owner_names.get(vi), info.variant_owner_enums.get(vi));
+        vi = vi + 1;
+    }
+    var vtags = registry_new("__init__", -1);
+    var vti = 0;
+    while vti < info.variant_tag_keys.length() {
+        vtags.register(info.variant_tag_keys.get(vti), info.variant_tag_list.get(vti));
+        vti = vti + 1;
+    }
+    var ebinary = registry_new("__init__", "");
+    var eisiface = registry_new("__init__", 0);
+    var ebi = 0;
+    while ebi < info.extern_alias_names.length() {
+        ebinary.register(info.extern_alias_names.get(ebi), info.extern_binary_names.get(ebi));
+        eisiface.register(info.extern_alias_names.get(ebi), info.extern_alias_is_interface.get(ebi));
+        ebi = ebi + 1;
+    }
+    var emdescs = registry_new("__init__", "");
+    var emrettys = registry_new("__init__", "");
+    var emstatic = registry_new("__init__", 0);
+    var emctor = registry_new("__init__", 0);
+    var emparamtypes = registry_new("__init__", empty_str_vec4());
+    var emi = 0;
+    while emi < info.extern_method_keys.length() {
+        emdescs.register(info.extern_method_keys.get(emi), info.extern_method_descs_list.get(emi));
+        emrettys.register(info.extern_method_keys.get(emi), info.extern_method_rettys_list.get(emi));
+        emstatic.register(info.extern_method_keys.get(emi), info.extern_method_static_list.get(emi));
+        emctor.register(info.extern_method_keys.get(emi), info.extern_method_ctor_list.get(emi));
+        emparamtypes.register(info.extern_method_keys.get(emi), info.extern_method_param_types_list.get(emi));
+        emi = emi + 1;
+    }
+    var efdescs = registry_new("__init__", "");
+    var eftypenames = registry_new("__init__", "");
+    var efstatic = registry_new("__init__", 0);
+    var efi = 0;
+    while efi < info.extern_field_keys.length() {
+        efdescs.register(info.extern_field_keys.get(efi), info.extern_field_descs_list.get(efi));
+        eftypenames.register(info.extern_field_keys.get(efi), info.extern_field_type_names_list.get(efi));
+        efstatic.register(info.extern_field_keys.get(efi), info.extern_field_static_list.get(efi));
+        efi = efi + 1;
+    }
+    var sextends = registry_new("__init__", "");
+    var sxi = 0;
+    while sxi < info.struct_extends_names.length() {
+        sextends.register(info.struct_extends_names.get(sxi), info.struct_extends_targets.get(sxi));
+        sxi = sxi + 1;
+    }
+    var ginfer = registry_new("__init__", -1);
+    var ginferunwrap = registry_new("__init__", 0);
+    var ginfer2 = registry_new("__init__", -1);
+    var ginferunwrap2 = registry_new("__init__", 0);
+    var gfi = 0;
+    while gfi < info.generic_fn_names.length() {
+        ginfer.register(info.generic_fn_names.get(gfi), info.generic_fn_infer_idx.get(gfi));
+        ginferunwrap.register(info.generic_fn_names.get(gfi), info.generic_fn_infer_unwrap.get(gfi));
+        ginfer2.register(info.generic_fn_names.get(gfi), info.generic_fn_infer_idx2.get(gfi));
+        ginferunwrap2.register(info.generic_fn_names.get(gfi), info.generic_fn_infer_unwrap2.get(gfi));
+        gfi = gfi + 1;
+    }
+    var gstructinfer = registry_new("__init__", "");
+    var gsii = 0;
+    while gsii < info.generic_struct_infer_names.length() {
+        gstructinfer.register(info.generic_struct_infer_names.get(gsii), info.generic_struct_infer_fields.get(gsii));
+        gsii = gsii + 1;
+    }
+    var genuminferowner = registry_new("__init__", "");
+    var genuminferfield = registry_new("__init__", "");
+    var geii = 0;
+    while geii < info.generic_enum_infer_variant_names.length() {
+        genuminferowner.register(info.generic_enum_infer_variant_names.get(geii), info.generic_enum_infer_owner_names.get(geii));
+        genuminferfield.register(info.generic_enum_infer_variant_names.get(geii), info.generic_enum_infer_field_names.get(geii));
+        geii = geii + 1;
+    }
+    var static_types = registry_new("__init__", "");
+    var sti2 = 0;
+    while sti2 < info.static_names.length() {
+        static_types.register(info.static_names.get(sti2), info.static_type_names.get(sti2));
+        sti2 = sti2 + 1;
+    }
+    var enum_names_reg = registry_new("__init__", true);
+    var eni = 0;
+    while eni < info.enum_names.length() {
+        enum_names_reg.register(info.enum_names.get(eni), true);
+        eni = eni + 1;
+    }
+    var vfnames = registry_new("__init__", empty_str_vec4());
+    var vftypes = registry_new("__init__", empty_str_vec4());
+    var vfi = 0;
+    while vfi < info.variant_field_keys.length() {
+        vfnames.register(info.variant_field_keys.get(vfi), info.variant_field_names_list.get(vfi));
+        vftypes.register(info.variant_field_keys.get(vfi), info.variant_field_types_list.get(vfi));
+        vfi = vfi + 1;
+    }
+    let enum_variant_names_reg = group_variant_names_by_enum_cg(&info.variant_tag_keys);
+    var module_of = registry_new("__init__", "");
+    var moi = 0;
+    while moi < info.module_names.length() {
+        module_of.register(info.module_names.get(moi), info.module_values.get(moi));
+        moi = moi + 1;
+    }
+    var slot_scopes_seed2 = vec_of(registry_new("__init__", -1));
+    var var_type_scopes_seed2 = vec_of(registry_new("__init__", "Int"));
+    var made_gen = CodeGen { mv: mv, target: info.target, slots: registry_new("__init__", -1), slot_scopes: Vec { data: slot_scopes_seed2.data, len: 0 }, next_slot: 0, owner: owner, fn_descs: descs, fn_ret_tys: rettys, fn_param_types: fnparamtypes, fn_param_names: fnparamnames, var_types: registry_new("__init__", "Int"), var_type_scopes: Vec { data: var_type_scopes_seed2.data, len: 0 }, ret_ty: ret_type_name, struct_fields: sfields, struct_ftypes: sftypes, struct_methods: smethods, struct_method_rettys: smethod_rettys, struct_method_param_types: smethod_param_types, sendable_structs: sendable_structs, variant_owner: vowner, variant_tags: vtags, extern_binary: ebinary, extern_is_interface: eisiface, extern_method_descs: emdescs, extern_method_rettys: emrettys, extern_method_static: emstatic, extern_method_ctor: emctor, extern_method_param_types: emparamtypes, extern_field_descs: efdescs, extern_field_type_names: eftypenames, extern_field_static: efstatic, struct_extends: sextends, generic_fn_infer_idx: ginfer, generic_fn_infer_unwrap: ginferunwrap, generic_fn_infer_idx2: ginfer2, generic_fn_infer_unwrap2: ginferunwrap2, generic_struct_infer_field: gstructinfer, generic_enum_infer_owner: genuminferowner, generic_enum_infer_field: genuminferfield, static_types: static_types, enum_names: enum_names_reg, cur_loop_start: Label::new(), cur_loop_end: Label::new(), variant_field_names: vfnames, variant_field_types: vftypes, enum_variant_names: enum_variant_names_reg, last_emitted_line: -1, module_of: module_of, interfaces_raw: info.interfaces_raw, fn_identity: fn_identity, lambda_counter: 0 };
+    info.tables.push(made_gen.clone_codegen_for_lambda(made_gen.mv, ret_type_name, fn_identity));
+    return made_gen;
+}
+
+pub fn group_variant_names_by_enum_cg(keys: &Vec<String>) -> Registry<Vec<String>> {
+
+    var enum_key_list = empty_str_vec4(); 
+    var i = 0;
+    while i < keys.length() {
+        let k = keys.get(i);
+        let hash_idx = k.indexOf("#");
+        let ename = k.substring(0, hash_idx);
+        var already_seen = false;
+        var j = 0;
+        while j < enum_key_list.length() {
+            if enum_key_list.get(j) == ename { already_seen = true; }
+            j = j + 1;
+        }
+        if !already_seen { enum_key_list.push(ename); }
+        i = i + 1;
+    }
+    var reg = registry_new("__init__", empty_str_vec4());
+    var k2 = 0;
+    while k2 < enum_key_list.length() {
+        let ename2 = enum_key_list.get(k2);
+        var variants_for_this = empty_str_vec4();
+        var m = 0;
+        while m < keys.length() {
+            let k3 = keys.get(m);
+            let hash_idx3 = k3.indexOf("#");
+            let ename3 = k3.substring(0, hash_idx3);
+            if ename3 == ename2 {
+                variants_for_this.push(k3.substring(hash_idx3 + 1, k3.length()));
+            }
+            m = m + 1;
+        }
+        reg.register(ename2, variants_for_this);
+        k2 = k2 + 1;
+    }
+    return reg;
+}
+
+pub fn find_struct_module_cg(name: String, structs: &Vec<StructDecl>) -> Option<String> {
+    var base = name;
+    if is_mono_name_cg(name) { base = mono_base_cg(name); }
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.name == base {
+            return sd.module_name;
+        }
+        i = i + 1;
+    }
+    return none_string();
+}
+
+pub fn find_enum_module_cg(name: String, enums: &Vec<EnumDecl>) -> Option<String> {
+    var base = name;
+    if is_mono_name_cg(name) { base = mono_base_cg(name); }
+    var i = 0;
+    while i < enums.length() {
+        let ed = enums.get(i);
+        if ed.name == base {
+            return ed.module_name;
+        }
+        i = i + 1;
+    }
+    return none_string();
+}
+
+pub fn qualify_with_opt_module_cg(name: String, module_name: Option<String>, default_package: String) -> String {
+    if let Some { value: m } = module_name {
+        return dot_to_slash_cg(m) + "/" + name;
+    } else {
+        if default_package != "" {
+            return dot_to_slash_cg(default_package) + "/" + name;
+        }
+    }
+    return name;
+}
+
+pub fn gen_fn(cw: &mut ClassWriter2, owner: String, name: String, param_names: Vec<String>, param_type_names: Vec<String>, ret_type_name: String, body: Vec<Stmt>, info: ProgramInfo, annotation: Option<Annotation>, access: Int, classpath: &Vec<String>) {
+    let param_count = param_names.length();
+
+    var desc = "(";
+    var di = 0;
+    
+    while di < param_type_names.length() {
+        if param_type_names.get(di) == "Bool" {
+            desc = desc + "Z";
+        } else {
+            desc = desc + descriptor_of_type(param_type_names.get(di), &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+        }
+        di = di + 1;
+    }
+    if ret_type_name == "Bool" {
+        desc = desc + ")Z";
+    } else {
+        desc = desc + ")" + descriptor_of_type(ret_type_name, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+    }
+    var fn_flags = access;
+    if annotation_is_varargs(&annotation) { fn_flags = access + 128; } 
+    var mv0 = cg_visit_method_no_sig(&mut cw, fn_flags, name, desc, ["x"; 0]); 
+    if let Some { value: ann0 } = annotation {
+        emit_method_annotation(&mut mv0, ann0, classpath);
+    }
+    var gen = build_codegen(mv0, owner, ret_type_name, info, name);
+    var i = 0;
+    while i < param_count {
+        gen.alloc_slot(param_names.get(i), param_type_names.get(i));
+
+        var pty_g = param_type_names.get(i);
+        if is_ranged_int_type_name_cg(pty_g) { pty_g = "Int"; }
+        gen.var_types.register(param_names.get(i), pty_g);
+        i = i + 1;
+    }
+    gen.mv.visitCode();
+    gen.gen_block(body);
+    gen_fallback_return(&mut gen, ret_type_name); 
+    gen.mv.visitMaxs(0, 0); 
+    gen.mv.visitEnd();
+}
+
+pub fn gen_static_init(cw: &mut ClassWriter2, owner: String, statics: &Vec<StaticDecl>, info: ProgramInfo) {
+    let mv0 = cg_visit_method_no_sig(&mut cw, 8, "<clinit>", "()V", ["x"; 0]); 
+    var gen = build_codegen(mv0, owner, "Unit", info, "clinit");
+    gen.mv.visitCode();
+
+    gen.mv.visitTypeInsn(187, "java/io/BufferedReader"); 
+    gen.mv.visitInsn(89); 
+    gen.mv.visitTypeInsn(187, "java/io/InputStreamReader"); 
+    gen.mv.visitInsn(89); 
+    gen.mv.visitFieldInsn(178, "java/lang/System", "in", "Ljava/io/InputStream;"); 
+    gen.mv.visitMethodInsn(183, "java/io/InputStreamReader", "<init>", "(Ljava/io/InputStream;)V", false); 
+    gen.mv.visitMethodInsn(183, "java/io/BufferedReader", "<init>", "(Ljava/io/Reader;)V", false); 
+    gen.mv.visitFieldInsn(179, gen.owner, "$stdin", "Ljava/io/BufferedReader;"); 
+    var i = 0;
+    while i < statics.length() {
+        let s = statics.get(i);
+
+        if !str_starts_with(s.name, "__resource_") {
+            let s2 = statics.get(i); 
+            gen.gen_expr(s2.value);
+            gen.mv.visitFieldInsn(179, gen.owner, s.name, gen.resolve_descriptor(s.type_name)); 
+        }
+        i = i + 1;
+    }
+    gen.mv.visitInsn(177); 
+    gen.mv.visitMaxs(0, 0);
+    gen.mv.visitEnd();
+}
+
+pub fn annotation_is_varargs(annotation: &Option<Annotation>) -> Bool {
+    match annotation {
+        Some { value: a } => { return a.binary_name == "java.lang.SafeVarargs"; }
+        None => { return false; }
+    }
+}
+
+pub fn gen_method(cw: &mut ClassWriter2, binary_name: String, struct_name: String, name: String, param_names: Vec<String>, param_type_names: Vec<String>, ret_type_name: String, body: Vec<Stmt>, info: ProgramInfo, annotation: Option<Annotation>, classpath: &Vec<String>, real_override: Option<ReflectedMethod>) {
+    var desc = "(";
+    var di = 0;
+    while di < param_type_names.length() {
+        let pty0 = param_type_names.get(di);
+        var pdesc0 = descriptor_of_type(pty0, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+        if pty0 == "Bool" { pdesc0 = "Z"; }
+        desc = desc + pdesc0;
+        di = di + 1;
+    }
+    var rdesc0 = descriptor_of_type(ret_type_name, &info.extern_alias_names, &info.extern_binary_names, &info.module_names, &info.module_values);
+    if ret_type_name == "Bool" { rdesc0 = "Z"; }
+    desc = desc + ")" + rdesc0;
+    
+    var method_flags = 1; 
+    if annotation_is_varargs(&annotation) { method_flags = 129; }
+    var mv0 = cg_visit_method_no_sig(&mut cw, method_flags, name, desc, ["x"; 0]);
+
+    if let Some { value: ann0m } = annotation {
+        emit_method_annotation(&mut mv0, ann0m, classpath);
+    }
+
+    var gen = build_codegen(mv0, binary_name, ret_type_name, info, struct_name + "_" + name);
+    gen.alloc_slot("self", struct_name); 
+    gen.var_types.register("self", struct_name);
+    var i = 0;
+    while i < param_names.length() {
+        gen.alloc_slot(param_names.get(i), param_type_names.get(i));
+
+        var pty_g2 = param_type_names.get(i);
+        if is_ranged_int_type_name_cg(pty_g2) { pty_g2 = "Int"; }
+        gen.var_types.register(param_names.get(i), pty_g2);
+        i = i + 1;
+    }
+    gen.mv.visitCode();
+    gen.gen_block(body);
+    gen_fallback_return(&mut gen, ret_type_name); 
+    gen.mv.visitMaxs(0, 0);
+    gen.mv.visitEnd();
+}
+
+pub fn gen_fallback_return(gen: &mut CodeGen, ret_type_name: String) {
+    if ret_type_name == "Unit" {
+        gen.mv.visitInsn(177); 
+    } else if ret_type_name == "Long" {
+        gen.mv.visitInsn(9); 
+        gen.mv.visitInsn(173); 
+    } else if ret_type_name == "Float" {
+        gen.mv.visitInsn(11); 
+        gen.mv.visitInsn(174); 
+    } else if ret_type_name == "Double" {
+        gen.mv.visitInsn(14); 
+        gen.mv.visitInsn(175); 
+    } else if is_ref_type(ret_type_name) {
+        gen.mv.visitInsn(1); 
+        gen.mv.visitInsn(176); 
+    } else {
+        gen.mv.visitInsn(3); 
+        gen.mv.visitInsn(172); 
+    }
+}

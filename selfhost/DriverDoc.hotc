@@ -1,0 +1,202 @@
+module hc.selfhost.driver;
+
+pub fn render_doc_section(title: String, names: Vec<String>, docs: Vec<DocComment>) -> String {
+    let nl = codepoint_to_string(CP_NEWLINE);
+    var out = "";
+    if names.length() == 0 { return out; }
+    out = out + "## " + title + nl + nl;
+    var i = 0;
+    while i < names.length() {
+        let name = names.get(i);
+        let d = docs.get(i);
+        out = out + "### `" + name + "`" + nl + nl;
+        if d.summary != "" {
+            out = out + d.summary + nl + nl;
+        }
+        if d.param_names.length() > 0 {
+            out = out + "**Parameters:**" + nl;
+            var pi = 0;
+            while pi < d.param_names.length() {
+                out = out + "- `" + d.param_names.get(pi) + "` -- " + d.param_texts.get(pi) + nl;
+                pi = pi + 1;
+            }
+            out = out + nl;
+        }
+        if d.returns_text != "" {
+            out = out + "**Returns:** " + d.returns_text + nl + nl;
+        }
+        if d.example_text != "" {
+            out = out + "**Example:** " + d.example_text + nl + nl;
+        }
+        if d.warning_text != "" {
+            out = out + "> **Warning:** " + d.warning_text + nl + nl;
+        }
+        if d.has_deprecated {
+            if d.deprecated_text != "" {
+                out = out + "**Deprecated:** " + d.deprecated_text + nl + nl;
+            } else {
+                out = out + "**Deprecated.**" + nl + nl;
+            }
+        }
+        if d.see_targets.length() > 0 {
+            out = out + "**See also:** ";
+            var si = 0;
+            while si < d.see_targets.length() {
+                if si > 0 { out = out + ", "; }
+                out = out + "`" + d.see_targets.get(si) + "`";
+                si = si + 1;
+            }
+            out = out + nl + nl;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn render_doc_markdown(struct_names: Vec<String>, struct_docs: Vec<DocComment>, fn_names: Vec<String>, fn_docs: Vec<DocComment>) -> String {
+    let nl = codepoint_to_string(CP_NEWLINE);
+    var out = "# API Documentation" + nl + nl;
+    out = out + render_doc_section("Structs", struct_names, struct_docs);
+    out = out + render_doc_section("Functions", fn_names, fn_docs);
+    return out;
+}
+
+pub fn run_doc_cli(args: [String], off: Int, target: Int, explain_schedule: Bool, quiet_schedule: Bool, classpath: Vec<String>, dev_mode: Bool) {
+    let doc_path = args[off + 1];
+    var doc_out = "api.md";
+    if args.length > off + 2 { doc_out = args[off + 2]; }
+    let df = JFileCli::new(doc_path);
+    var dprog = parse_source_string("");
+    if df.isDirectory() {
+        dprog = parse_directory(doc_path);
+    } else {
+        dprog = parse_source_file(doc_path);
+    }
+    dprog = merge_program(resolve_stdlib_modules(dprog.uses, target), dprog);
+    dprog = strip_dev_code(dprog, dev_mode);
+    dprog = fold_consts(dprog);
+    let dname0 = base_name_no_ext(doc_path);
+    var dname = dname0;
+    if name_collides_with_decl(dname0, &dprog.structs, &dprog.enums) {
+        dname = dname0 + "$Program";
+    }
+    let dclass_out = dname + ".class";
+    let dempty_args = driver_empty_int_vec();
+    let derrors = compile_program(
+        dprog.fns, dprog.structs, dprog.impls, dprog.enums, dprog.externs, dprog.statics, dprog.interfaces,
+        dname, "__selfcompile_probe_entry", dempty_args, dclass_out,
+        dprog.struct_annotation_names, dprog.struct_annotation_data, dprog.fn_annotation_names, dprog.fn_annotation_data, dprog.method_annotation_names, dprog.method_annotation_data,
+        dprog.extend_decls, dprog.must_use_fn_names,
+        dprog.struct_doc_names, dprog.struct_doc_data, dprog.fn_doc_names, dprog.fn_doc_data, dprog.sendable_struct_names,
+        dprog.components, dprog.systems, target, explain_schedule, classpath, dprog.resources, quiet_schedule,
+        dprog.pub_struct_names, dprog.pub_enum_names, dprog.pub_interface_names, dprog.pub_fn_names, dprog.pub_static_names,
+        "",
+    );
+    if report_errors(derrors) {
+        let md = render_doc_markdown(dprog.struct_doc_names, dprog.struct_doc_data, dprog.fn_doc_names, dprog.fn_doc_data);
+        write_text_file(doc_out, md);
+        print("wrote " + doc_out);
+    }
+}
+
+pub fn doc_percent(done: Int, total: Int) -> Int {
+    if total == 0 { return 100; }
+    return done * 100 / total;
+}
+
+pub fn str_vec_has(v: &Vec<String>, s: String) -> Bool {
+    var i = 0;
+    while i < v.length() {
+        if v.get(i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn doc_pad(s: String, width: Int) -> String {
+    var out = s;
+    while out.length() < width { out = out + " "; }
+    return out;
+}
+
+pub fn run_doc_check_cli(args: [String], off: Int) {
+    var minimum = -1;
+    var path = "";
+    var i = off + 2;
+    while i < args.length {
+        if args[i] == "--minimum" {
+            if i + 1 >= args.length { throw ParseError::new("--minimum takes a percentage (0-100)"); }
+            minimum = JInteger::parseInt(args[i + 1]);
+            i = i + 2;
+        } else {
+            path = args[i];
+            i = i + 1;
+        }
+    }
+    if path == "" { throw ParseError::new("usage: hc doc --check [--minimum N] <path>"); }
+    var files = empty_str_vec2();
+    if JFileCli::new(path).isDirectory() {
+        files = sort_str_vec(collect_hotc_files(path));
+    } else {
+        files.push(path);
+    }
+    var fn_total = 0;
+    var fn_done = 0;
+    var st_total = 0;
+    var st_done = 0;
+    var missing = empty_str_vec2();
+    var fi = 0;
+    while fi < files.length() {
+        let file = files.get(fi);
+        let prog = parse_source_file(file);
+        var k = 0;
+        while k < prog.fns.length() {
+            let name = prog.fns.get(k).name;
+            let line = fn_decl_line(name);
+            
+            if line > 0 && !name.startsWith("__") {
+                fn_total = fn_total + 1;
+                if str_vec_has(&prog.fn_doc_names, name) {
+                    fn_done = fn_done + 1;
+                } else {
+                    missing.push(file + ":" + JString4::valueOf(line) + "  fn " + name + "(...)");
+                }
+            }
+            k = k + 1;
+        }
+        var s = 0;
+        while s < prog.structs.length() {
+            let name = prog.structs.get(s).name;
+            if !name.startsWith("__") {
+                st_total = st_total + 1;
+                if str_vec_has(&prog.struct_doc_names, name) {
+                    st_done = st_done + 1;
+                } else {
+                    missing.push(file + "  struct " + name);
+                }
+            }
+            s = s + 1;
+        }
+        fi = fi + 1;
+    }
+    let fn_pct = doc_percent(fn_done, fn_total);
+    let st_pct = doc_percent(st_done, st_total);
+    print("Documentation coverage");
+    print("");
+    print(doc_pad("Functions", 10) + " " + JString4::valueOf(fn_pct) + "%  (" + JString4::valueOf(fn_done) + "/" + JString4::valueOf(fn_total) + ")");
+    print(doc_pad("Structs", 10) + " " + JString4::valueOf(st_pct) + "%  (" + JString4::valueOf(st_done) + "/" + JString4::valueOf(st_total) + ")");
+    if missing.length() > 0 {
+        print("");
+        print("Missing documentation:");
+        var m = 0;
+        while m < missing.length() {
+            print("  " + missing.get(m));
+            m = m + 1;
+        }
+    }
+    if minimum >= 0 && (fn_pct < minimum || st_pct < minimum) {
+        print("");
+        print("coverage is below the required minimum of " + JString4::valueOf(minimum) + "%");
+        JSystemCli::exit(1);
+    }
+}

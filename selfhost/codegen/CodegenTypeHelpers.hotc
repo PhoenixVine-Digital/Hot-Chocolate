@@ -1,0 +1,717 @@
+module hc.selfhost.codegen;
+
+pub fn int_descriptor(param_count: Int) -> String {
+    var d = "(";
+    var i = 0;
+    while i < param_count {
+        d = d + "I";
+        i = i + 1;
+    }
+    return d + ")I";
+}
+
+extern class JStringCg = "java.lang.String" {
+    fn length(&self) -> Int;
+    fn codePointAt(&self, index: Int) -> Int;
+    fn substring(&self, start: Int, end: Int) -> String;
+    fn indexOf(&self, s: String) -> Int;
+}
+
+pub fn capitalize_first_cg(s: String) -> String {
+    if s.length() == 0 { return s; }
+    let c0 = s.codePointAt(0);
+    var cap0 = c0;
+    if c0 >= 97 && c0 <= 122 { cap0 = c0 - 32; }
+    return codepoint_to_string(cap0) + s.substring(1, s.length());
+}
+
+pub fn dot_to_slash_cg(name: String) -> String {
+    var out = "";
+    var i = 0;
+    while i < name.length() {
+        let c = name.substring(i, i + 1);
+        if c == "." {
+            out = out + "/";
+        } else {
+            out = out + c;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn emit_annotation_args(av: &mut AnnotationVisitor2, ann: Annotation) {
+    var i = 0;
+    while i < ann.args.length() {
+        let arg = ann.args.get(i);
+        emit_ann_value(av, arg.name, arg.value);
+        i = i + 1;
+    }
+}
+
+pub fn emit_ann_value(av: &mut AnnotationVisitor2, name: String, value: AnnValue) {
+    match value {
+        AnnStr { value: v } => { av.visit(name, v as JObject4); }
+        AnnEnumConst { binary_name, const_name } => {
+            av.visitEnum(name, "L" + dot_to_slash_cg(binary_name) + ";", const_name);
+        }
+        AnnClass { binary_name } => {
+            let tobj = JAsmType::getObjectType(dot_to_slash_cg(binary_name));
+            av.visit(name, tobj as JObject4);
+        }
+        AnnAnnotation { ann } => {
+            let ndesc = "L" + dot_to_slash_cg(ann.binary_name) + ";";
+            var nav = av.visitAnnotation(name, ndesc);
+            emit_annotation_args(&mut nav, ann);
+            nav.visitEnd();
+        }
+        AnnArray { values } => {
+            var sub = av.visitArray(name);
+            var j = 0;
+            while j < values.length() {
+                emit_ann_array_elem(&mut sub, values.get(j));
+                j = j + 1;
+            }
+            sub.visitEnd();
+        }
+    }
+}
+
+pub fn emit_ann_array_elem(av: &mut AnnotationVisitor2, value: AnnValue) {
+    match value {
+        AnnStr { value: v } => { cg_visit_array_string(av, v); }
+        AnnEnumConst { binary_name, const_name } => {
+            cg_visit_array_enum(av, "L" + dot_to_slash_cg(binary_name) + ";", const_name);
+        }
+        AnnClass { binary_name } => {
+            cg_visit_array_class(av, dot_to_slash_cg(binary_name));
+        }
+        AnnAnnotation { ann } => {
+            let ndesc2 = "L" + dot_to_slash_cg(ann.binary_name) + ";";
+            var nav2 = cg_visit_array_annotation(av, ndesc2);
+            emit_annotation_args(&mut nav2, ann);
+            nav2.visitEnd();
+        }
+        AnnArray { values } => {
+            throw CodegenError::new("codegen: nested annotation arrays aren't supported");
+        }
+    }
+}
+
+extern class JAnnRetentionClassCg = "java.lang.Class" {
+    static fn forName(name: String) -> JAnnRetentionClassCg;
+    fn isAnnotationPresent(&self, annotationClass: JAnnRetentionClassCg) -> Bool;
+
+    fn getAnnotation(&self, annotationClass: JAnnRetentionClassCg) -> JAnnRetentionAnnotationCg;
+}
+extern class JAnnRetentionAnnotationCg = "java.lang.annotation.Annotation" interface {}
+extern class JAnnRetentionLoaderCg = "java.net.URLClassLoader" {
+    fn new(urls: [JAnnRetentionURLCg]) -> Self;
+    fn loadClass(&self, name: String) -> JAnnRetentionClassCg;
+}
+extern class JAnnRetentionFileCg = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn toURI(&self) -> JAnnRetentionURICg;
+}
+extern class JAnnRetentionURICg = "java.net.URI" {
+    fn toURL(&self) -> JAnnRetentionURLCg;
+}
+extern class JAnnRetentionURLCg = "java.net.URL" {}
+extern class JAnnRetentionExceptionCg = "java.lang.ReflectiveOperationException" {} 
+
+extern class JRetentionAnnCg = "java.lang.annotation.Retention" interface {
+    fn value(&self) -> JRetentionPolicyCg;
+}
+extern class JRetentionPolicyCg = "java.lang.annotation.RetentionPolicy" {
+    fn name(&self) -> String;
+}
+
+fn build_annotation_retention_loader(classpath: &Vec<String>) -> JAnnRetentionLoaderCg {
+    let seed_file = JAnnRetentionFileCg::new(classpath.get(0));
+    let seed_uri = seed_file.toURI();
+    var urls = [seed_uri.toURL(); classpath.length()];
+    var i = 0;
+    while i < classpath.length() {
+        let f = JAnnRetentionFileCg::new(classpath.get(i));
+        let uri = f.toURI();
+        urls[i] = uri.toURL();
+        i = i + 1;
+    }
+    return JAnnRetentionLoaderCg::new(urls);
+}
+
+fn annotation_needs_invisible_retention(binary_name: String, classpath: &Vec<String>) -> Bool {
+    if classpath.length() == 0 { return false; }
+    try {
+        let loader = build_annotation_retention_loader(classpath);
+        let ann_class = loader.loadClass(binary_name);
+        let retention_class = JAnnRetentionClassCg::forName("java.lang.annotation.Retention");
+        if !ann_class.isAnnotationPresent(retention_class) { return false; }
+        let retention_obj = ann_class.getAnnotation(retention_class);
+        let policy = (retention_obj as JRetentionAnnCg).value();
+        return policy.name() != "RUNTIME";
+    } catch (e: JAnnRetentionExceptionCg) {
+        return false;
+    }
+}
+
+pub fn emit_class_annotation(cw: &mut ClassWriter2, ann: Annotation, classpath: &Vec<String>) {
+    let descriptor = "L" + dot_to_slash_cg(ann.binary_name) + ";";
+    let visible = !annotation_needs_invisible_retention(ann.binary_name, classpath);
+    var av = cw.visitAnnotation(descriptor, visible);
+    emit_annotation_args(&mut av, ann);
+    av.visitEnd();
+}
+
+pub fn emit_method_annotation(mv: &mut MethodVisitor2, ann: Annotation, classpath: &Vec<String>) {
+    let descriptor = "L" + dot_to_slash_cg(ann.binary_name) + ";";
+    let visible = !annotation_needs_invisible_retention(ann.binary_name, classpath);
+    var av = mv.visitAnnotation(descriptor, visible);
+    emit_annotation_args(&mut av, ann);
+    av.visitEnd();
+}
+
+pub fn none_annotation2() -> Option<Annotation> {
+    return None;
+}
+pub fn some_annotation2(a: Annotation) -> Option<Annotation> {
+    return Some { value: a };
+}
+
+pub fn none_reflected_method_opt() -> Option<ReflectedMethod> {
+    return None;
+}
+pub fn some_reflected_method_opt(rm: ReflectedMethod) -> Option<ReflectedMethod> {
+    return Some { value: rm };
+}
+
+pub fn find_annotation_cg(names: &Vec<String>, anns: &Vec<Annotation>, target: String) -> Option<Annotation> {
+    var i = 0;
+    while i < names.length() {
+        if names.get(i) == target {
+            return some_annotation2(anns.get(i));
+        }
+        i = i + 1;
+    }
+    return none_annotation2();
+}
+
+pub fn arity_str_cg(n: Int) -> String {
+    if n == 0 { return "0"; }
+    var v = n;
+    var s = "";
+    while v > 0 {
+        let d = v % 10;
+        s = codepoint_to_string(48 + d) + s;
+        v = v / 10;
+    }
+    return s;
+}
+
+pub fn join_type_names_cg(names: Vec<String>) -> String {
+    var out = "";
+    var i = 0;
+    while i < names.length() {
+        if i > 0 { out = out + ","; }
+        out = out + names.get(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+extern class JIntegerCg = "java/lang/Integer" {
+    static fn valueOf(v: Int) -> JIntegerCg;
+
+    static fn parseInt(s: String) -> Int;
+}
+
+extern class JFloatCg = "java/lang/Float" {
+    static fn valueOf(s: String) -> JFloatCg;
+}
+extern class JDoubleCg = "java/lang/Double" {
+    static fn valueOf(s: String) -> JDoubleCg;
+}
+
+extern class JLongCg = "java/lang/Long" {
+    static fn valueOf(s: String) -> JLongCg;
+}
+
+pub fn is_array_type_name_cg(name: String) -> Bool {
+    if name.length() < 2 { return false; }
+    return name.codePointAt(0) == 91 && name.codePointAt(name.length() - 1) == 93; 
+}
+
+pub fn array_elem_type_name_cg(name: String) -> String {
+    return name.substring(1, name.length() - 1);
+}
+
+pub fn is_nullable_type_name_cg(name: String) -> Bool {
+    if name.length() < 2 { return false; }
+    return name.codePointAt(name.length() - 1) == 63; 
+}
+
+pub fn strip_nullable_cg(name: String) -> String {
+    return name.substring(0, name.length() - 1);
+}
+
+pub fn is_phoenix_background_iface_cg(name: String) -> Bool {
+    return name == "PhoenixCallable" || name == "PhoenixSupplier" || name == "PhoenixFunction";
+}
+
+pub fn is_sendable_type_cg(ty: String, sendable_structs: &Registry<Bool>) -> Bool {
+    if is_numeric_ty_name_cg(ty) { return true; }
+    if ty == "String" { return true; }
+    if ty == "?" { return true; }
+    let found = sendable_structs.get(ty);
+    if let Some { value: v } = found { return v; }
+    return false;
+}
+
+pub fn is_numeric_ty_name_cg(name: String) -> Bool {
+    return name == "Int" || name == "Long" || name == "Float" || name == "Double" || name == "Char" || name == "Byte";
+}
+
+pub fn numeric_widen_result_cg(lt: String, rt: String) -> String {
+    if !is_numeric_ty_name_cg(lt) || !is_numeric_ty_name_cg(rt) { return ""; }
+    if lt == rt { return lt; }
+    if lt == "Double" || rt == "Double" { return "Double"; }
+    if lt == "Float" || rt == "Float" { return "Float"; }
+    return "";
+}
+
+pub fn operator_method_name_cg(op: String) -> String {
+    if op == "+" { return "add"; }
+    if op == "-" { return "sub"; }
+    if op == "*" { return "mul"; }
+    if op == "/" { return "div"; }
+    if op == "%" { return "rem"; }
+    if op == "==" { return "eq"; }
+    if op == "!=" { return "eq"; }
+    if op == "<" { return "lt"; }
+    if op == "<=" { return "le"; }
+    if op == ">" { return "gt"; }
+    if op == ">=" { return "ge"; }
+    return "";
+}
+
+pub fn is_dyn_type_name_cg(name: String) -> Bool {
+    if name.length() < 4 { return false; }
+    return name.substring(0, 4) == "dyn ";
+}
+
+pub fn dyn_interface_name_cg(name: String) -> String {
+    return name.substring(4, name.length());
+}
+
+pub fn is_arena_type_name_cg(name: String) -> Bool {
+    if name.length() < 6 { return false; }
+    return name.substring(0, 6) == "arena ";
+}
+
+pub fn is_ranged_int_type_name_cg(name: String) -> Bool {
+    if name.length() < 5 { return false; }
+    return name.substring(0, 4) == "Int<";
+}
+
+pub fn ranged_int_lo_cg(name: String) -> Int {
+    let inner = name.substring(4, name.length() - 1);
+    let dd = inner.indexOf("..");
+    return JIntegerCg::parseInt(inner.substring(0, dd));
+}
+
+pub fn ranged_int_hi_cg(name: String) -> Int {
+    let inner = name.substring(4, name.length() - 1);
+    let dd = inner.indexOf("..");
+    var hi_start = dd + 2;
+    if inner.substring(dd + 2, dd + 3) == "=" { hi_start = dd + 3; }
+    return JIntegerCg::parseInt(inner.substring(hi_start, inner.length()));
+}
+
+pub fn ranged_int_inclusive_cg(name: String) -> Bool {
+    let inner = name.substring(4, name.length() - 1);
+    let dd = inner.indexOf("..");
+    return inner.substring(dd + 2, dd + 3) == "=";
+}
+
+pub fn arena_struct_name_cg(name: String) -> String {
+    return name.substring(6, name.length());
+}
+
+pub fn substitute_field_type_cg(ftype: String, type_param: String, arg: String) -> String {
+    if type_param.indexOf("|") >= 0 {
+        return substitute_field_type_pack(ftype, type_param, arg);
+    }
+    if is_array_type_name_cg(ftype) {
+        let elem = array_elem_type_name_cg(ftype);
+        return "[" + substitute_field_type_cg(elem, type_param, arg) + "]";
+    }
+    if !is_mono_name_cg(ftype) {
+        if ftype == type_param { return arg; }
+        return ftype;
+    }
+    var result = "";
+    var remaining = ftype;
+    var first = true;
+    var keep_going = true;
+    while keep_going {
+        let idx = remaining.indexOf("$");
+        var seg = remaining;
+        var has_more = false;
+        if idx >= 0 {
+            seg = remaining.substring(0, idx);
+            remaining = remaining.substring(idx + 1, remaining.length());
+            has_more = true;
+        }
+        var out_seg = seg;
+        if !first && seg == type_param {
+            out_seg = arg;
+        }
+        if first {
+            result = out_seg;
+        } else {
+            result = result + "$" + out_seg;
+        }
+        first = false;
+        if !has_more { keep_going = false; }
+    }
+    return result;
+}
+
+pub fn empty_expr_vec_cg() -> Vec<Expr> {
+    var v = vec_of(IntLit { value: 0 });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn empty_matcharm_vec_cg() -> Vec<MatchArm> {
+    var v = vec_of(MatchArm { variant_name: "_", field_names: empty_str_vec4(), bind_names: empty_str_vec4(), body: empty_stmt_vec2(), is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn subst_expr_cg(e: &Expr, type_param: String, arg: String) -> Expr {
+    match e {
+        IntLit { value } => { return IntLit { value: value }; }
+        FloatLit { text } => { return FloatLit { text: text }; }
+        DoubleLit { text } => { return DoubleLit { text: text }; }
+        LongLit { text } => { return LongLit { text: text }; }
+        CharLit { value } => { return CharLit { value: value }; }
+        StringLit { value } => { return StringLit { value: value }; }
+        StringInterp { literals, exprs } => { return StringInterp { literals: literals, exprs: subst_expr_list_cg(exprs, type_param, arg) }; }
+        BoolLit { value } => { return BoolLit { value: value }; }
+        Ident { name } => { return Ident { name: name }; }
+        Binary { op, left, right } => { return Binary { op: op, left: subst_expr_cg(left, type_param, arg), right: subst_expr_cg(right, type_param, arg) }; }
+        Unary { op, expr } => { return Unary { op: op, expr: subst_expr_cg(expr, type_param, arg) }; }
+        Call { callee, args } => { return Call { callee: callee, args: subst_expr_list_cg(args, type_param, arg) }; }
+        FieldAccess { obj, field } => { return FieldAccess { obj: subst_expr_cg(obj, type_param, arg), field: field }; }
+        MethodCall { recv, method, args } => { return MethodCall { recv: subst_expr_cg(recv, type_param, arg), method: method, args: subst_expr_list_cg(args, type_param, arg) }; }
+        Assign { name, value } => { return Assign { name: name, value: subst_expr_cg(value, type_param, arg) }; }
+        FieldAssign { obj, field, value } => { return FieldAssign { obj: subst_expr_cg(obj, type_param, arg), field: field, value: subst_expr_cg(value, type_param, arg) }; }
+        StructLit { name, field_names, field_values, generic_base } => {
+            let new_name = substitute_field_type_cg(name, type_param, arg);
+            var new_gb = none_string2();
+            if let Some { value: gb } = generic_base {
+                new_gb = some_string2(substitute_field_type_cg(gb, type_param, arg));
+            }
+            return StructLit { name: new_name, field_names: field_names, field_values: subst_expr_list_cg(field_values, type_param, arg), generic_base: new_gb };
+        }
+        ArrayLit { elements } => { return ArrayLit { elements: subst_expr_list_cg(elements, type_param, arg) }; }
+        ArrayRepeat { value, count } => { return ArrayRepeat { value: subst_expr_cg(value, type_param, arg), count: subst_expr_cg(count, type_param, arg) }; }
+        ArenaNew { struct_name, count } => { return ArenaNew { struct_name: struct_name, count: subst_expr_cg(count, type_param, arg) }; }
+        Index { arr, index } => { return Index { arr: subst_expr_cg(arr, type_param, arg), index: subst_expr_cg(index, type_param, arg) }; }
+        Slice { arr, start, end, inclusive } => { return Slice { arr: subst_expr_cg(arr, type_param, arg), start: subst_expr_cg(start, type_param, arg), end: subst_expr_cg(end, type_param, arg), inclusive: inclusive }; }
+        IndexAssign { arr, index, value } => { return IndexAssign { arr: subst_expr_cg(arr, type_param, arg), index: subst_expr_cg(index, type_param, arg), value: subst_expr_cg(value, type_param, arg) }; }
+        IndexFieldGet { arr_name, index, field } => { return IndexFieldGet { arr_name: arr_name, index: subst_expr_cg(index, type_param, arg), field: field }; }
+        IndexFieldSet { arr_name, index, field, value } => { return IndexFieldSet { arr_name: arr_name, index: subst_expr_cg(index, type_param, arg), field: field, value: subst_expr_cg(value, type_param, arg) }; }
+        StaticCall { type_name, method, args } => { return StaticCall { type_name: substitute_field_type_cg(type_name, type_param, arg), method: method, args: subst_expr_list_cg(args, type_param, arg) }; }
+        ExternStaticFieldGet { type_name, field } => { return ExternStaticFieldGet { type_name: type_name, field: field }; }
+        ExternStaticFieldSet { type_name, field, value } => { return ExternStaticFieldSet { type_name: type_name, field: field, value: subst_expr_cg(value, type_param, arg) }; }
+        Cast { expr, target_type } => { return Cast { expr: subst_expr_cg(expr, type_param, arg), target_type: target_type }; }
+        IsCheck { expr, target_type } => { return IsCheck { expr: subst_expr_cg(expr, type_param, arg), target_type: target_type }; }
+        Lambda { params, body } => { return Lambda { params: params, body: subst_stmt_list_cg(body, type_param, arg) }; }
+        TryOp { expr } => { return TryOp { expr: subst_expr_cg(expr, type_param, arg) }; }
+        NamedArg { name, value } => { return NamedArg { name: name, value: subst_expr_cg(value, type_param, arg) }; }
+        NullLit => { return NullLit; }
+        ClassLit { binary_name } => { return ClassLit { binary_name: binary_name }; }
+        SafeCall { recv, method, args } => { return SafeCall { recv: subst_expr_cg(recv, type_param, arg), method: method, args: subst_expr_list_cg(args, type_param, arg) }; }
+        SafeFieldAccess { recv, field } => { return SafeFieldAccess { recv: subst_expr_cg(recv, type_param, arg), field: field }; }
+        Elvis { left, right } => { return Elvis { left: subst_expr_cg(left, type_param, arg), right: subst_expr_cg(right, type_param, arg) }; }
+        Comprehension { result_expr, var_name, iter_expr, cond } => {
+            var new_cond2 = none_expr_cg();
+            if let Some { value: c } = cond { new_cond2 = some_expr_cg(subst_expr_cg(c, type_param, arg)); }
+            return Comprehension { result_expr: subst_expr_cg(result_expr, type_param, arg), var_name: var_name, iter_expr: subst_expr_cg(iter_expr, type_param, arg), cond: new_cond2 };
+        }
+    }
+}
+
+pub fn subst_expr_list_cg(es: Vec<Expr>, type_param: String, arg: String) -> Vec<Expr> {
+    var out = empty_expr_vec_cg();
+    var i = 0;
+    while i < es.length() {
+        out.push(subst_expr_cg(es.get(i), type_param, arg));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn subst_stmt_cg(s: Stmt, type_param: String, arg: String) -> Stmt {
+    match s {
+        Let { name, mutable, init, declared_type, line } => { return Let { name: name, mutable: mutable, init: subst_expr_cg(init, type_param, arg), declared_type: declared_type, line: line }; }
+        ExprStmt { expr, line } => { return ExprStmt { expr: subst_expr_cg(expr, type_param, arg), line: line }; }
+        Return { value, line } => {
+            var new_val = none_expr_cg();
+            if let Some { value: v } = value { new_val = some_expr_cg(subst_expr_cg(v, type_param, arg)); }
+            return Return { value: new_val, line: line };
+        }
+        If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+            var new_else = none_stmt_list_cg();
+            if let Some { value: eb } = else_body { new_else = some_stmt_list_cg(subst_stmt_list_cg(eb, type_param, arg)); }
+            return If { cond: subst_expr_cg(cond, type_param, arg), then_body: subst_stmt_list_cg(then_body, type_param, arg), else_body: new_else, line: line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+        }
+        While { cond, body, line } => { return While { cond: subst_expr_cg(cond, type_param, arg), body: subst_stmt_list_cg(body, type_param, arg), line: line }; }
+        For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+            return For { var_name: var_name, is_range: is_range, range_start: subst_expr_cg(range_start, type_param, arg), range_end: subst_expr_cg(range_end, type_param, arg), inclusive: inclusive, arr_expr: subst_expr_cg(arr_expr, type_param, arg), body: subst_stmt_list_cg(body, type_param, arg), line: line };
+        }
+        Match { subject, arms, line } => { return Match { subject: subst_expr_cg(subject, type_param, arg), arms: subst_arm_list_cg(arms, type_param, arg), line: line }; }
+        Throw { value, line } => { return Throw { value: subst_expr_cg(value, type_param, arg), line: line }; }
+        Break { line } => { return Break { line: line }; }
+        Continue { line } => { return Continue { line: line }; }
+        Try { try_block, catches, finally_block, line } => {
+            return Try { try_block: subst_stmt_list_cg(try_block, type_param, arg), catches: subst_catches_cg(catches, type_param, arg), finally_block: subst_stmt_list_cg(finally_block, type_param, arg), line: line };
+        }
+        Defer { expr, line } => { return Defer { expr: subst_expr_cg(expr, type_param, arg), line: line }; }
+    }
+}
+
+pub fn subst_stmt_list_cg(ss: Vec<Stmt>, type_param: String, arg: String) -> Vec<Stmt> {
+    var out = empty_stmt_vec2();
+    var i = 0;
+    while i < ss.length() {
+        out.push(subst_stmt_cg(ss.get(i), type_param, arg));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn subst_catches_cg(cs: Vec<CatchClause>, type_param: String, arg: String) -> Vec<CatchClause> {
+    var out = empty_catchclause_vec_cg();
+    var i = 0;
+    while i < cs.length() {
+        let c = cs.get(i);
+        out.push(CatchClause { catch_var: c.catch_var, catch_type: c.catch_type, catch_block: subst_stmt_list_cg(c.catch_block, type_param, arg) });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn empty_catchclause_vec_cg() -> Vec<CatchClause> {
+    var v = vec_of(CatchClause { catch_var: "_", catch_type: "_", catch_block: empty_stmt_vec2() });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn subst_arm_list_cg(arms: Vec<MatchArm>, type_param: String, arg: String) -> Vec<MatchArm> {
+    var out = empty_matcharm_vec_cg();
+    var i = 0;
+    while i < arms.length() {
+        let a = arms.get(i);
+        out.push(MatchArm { variant_name: a.variant_name, field_names: a.field_names, bind_names: a.bind_names, body: subst_stmt_list_cg(a.body, type_param, arg), is_literal: a.is_literal, literal: subst_expr_cg(a.literal, type_param, arg), is_positional: a.is_positional });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn none_expr_cg() -> Option<Expr> {
+    return None;
+}
+
+pub fn some_expr_cg(e: Expr) -> Option<Expr> {
+    return Some { value: e };
+}
+
+pub fn none_stmt_list_cg() -> Option<Vec<Stmt>> {
+    return None;
+}
+
+pub fn some_stmt_list_cg(ss: Vec<Stmt>) -> Option<Vec<Stmt>> {
+    return Some { value: ss };
+}
+
+pub fn find_template_method_for_cg(impls: &Vec<ImplDecl>, owner: String, method: String) -> FnDecl {
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == owner {
+            var j = 0;
+            while j < im.methods.length() {
+                if im.methods.get(j).name == method { return im.methods.get(j); }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return find_template_method_cg(&impls, mono_base_cg(owner), method);
+}
+
+pub fn find_template_method_cg(impls: &Vec<ImplDecl>, base: String, method: String) -> FnDecl {
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == base {
+            var j = 0;
+            while j < im.methods.length() {
+                let m = im.methods.get(j);
+                if m.name == method {
+                    return m;
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return FnDecl { name: "_", params: empty_param_vec2(), ret_type: none_string2(), body: empty_stmt_vec2(), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn struct_type_param_cg(structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, base: String) -> String {
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.name == base {
+            var tp = "";
+            if let Some { value: t } = sd.type_param { tp = t; }
+            return tp;
+        }
+        i = i + 1;
+    }
+    var j = 0;
+    while j < enums.length() {
+        let ed = enums.get(j);
+        if ed.name == base {
+            var etp = "";
+            if let Some { value: et } = ed.type_param { etp = et; }
+            return etp;
+        }
+        j = j + 1;
+    }
+    return "";
+}
+
+pub fn struct_type_param2_cg(structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, base: String) -> String {
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.name == base {
+            var tp2 = "";
+            if let Some { value: t2 } = sd.type_param2 { tp2 = t2; }
+            return tp2;
+        }
+        i = i + 1;
+    }
+    var j = 0;
+    while j < enums.length() {
+        let ed = enums.get(j);
+        if ed.name == base {
+            var etp2 = "";
+            if let Some { value: et2 } = ed.type_param2 { etp2 = et2; }
+            return etp2;
+        }
+        j = j + 1;
+    }
+    return "";
+}
+
+pub fn monomorphized_method_params_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, owner: String, method: String) -> Vec<Param> {
+    let base = mono_base_cg(owner);
+    let arg = mono_arg_cg(owner);
+    let found_tp = struct_type_param_cg(&structs, &enums, base);
+
+    let tp2meth = struct_type_param2_cg(&structs, &enums, base);
+    let has_tp2meth = tp2meth != "";
+    var real_argmeth = arg;
+    var arg2meth = "";
+    if has_tp2meth {
+        real_argmeth = mono_arg1_of2_cg(owner);
+        arg2meth = mono_arg2_of2_cg(owner);
+    }
+    let tmpl = find_template_method_for_cg(&impls, owner, method);
+    var out = empty_param_vec2();
+    var i = 0;
+    while i < tmpl.params.length() {
+        let p = tmpl.params.get(i);
+        var pty = substitute_field_type_cg(p.type_name, found_tp, real_argmeth);
+        if has_tp2meth {
+            pty = substitute_field_type_cg(pty, tp2meth, arg2meth);
+        }
+        out.push(Param { name: p.name, type_name: pty, is_ref: p.is_ref, is_mut_ref: p.is_mut_ref });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn monomorphized_method_retty_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, owner: String, method: String) -> String {
+    let base = mono_base_cg(owner);
+    let arg = mono_arg_cg(owner);
+    let found_tp = struct_type_param_cg(&structs, &enums, base);
+    let tp2meth2 = struct_type_param2_cg(&structs, &enums, base);
+    let has_tp2meth2 = tp2meth2 != "";
+    var real_argmeth2 = arg;
+    var arg2meth2 = "";
+    if has_tp2meth2 {
+        real_argmeth2 = mono_arg1_of2_cg(owner);
+        arg2meth2 = mono_arg2_of2_cg(owner);
+    }
+    let tmpl = find_template_method_for_cg(&impls, owner, method);
+    let ret_str = opt_string_or(tmpl.ret_type, "Unit");
+    var subbed_ret = substitute_field_type_cg(ret_str, found_tp, real_argmeth2);
+    if has_tp2meth2 {
+        subbed_ret = substitute_field_type_cg(subbed_ret, tp2meth2, arg2meth2);
+    }
+    return subbed_ret;
+}
+
+pub fn monomorphized_method_body_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, owner: String, method: String) -> Vec<Stmt> {
+    let base = mono_base_cg(owner);
+    let arg = mono_arg_cg(owner);
+    let found_tp = struct_type_param_cg(&structs, &enums, base);
+    let tp2meth3 = struct_type_param2_cg(&structs, &enums, base);
+    let has_tp2meth3 = tp2meth3 != "";
+    var real_argmeth3 = arg;
+    var arg2meth3 = "";
+    if has_tp2meth3 {
+        real_argmeth3 = mono_arg1_of2_cg(owner);
+        arg2meth3 = mono_arg2_of2_cg(owner);
+    }
+    let tmpl = find_template_method_for_cg(&impls, owner, method);
+    var subbed_body = subst_stmt_list_cg(tmpl.body, found_tp, real_argmeth3);
+    if has_tp2meth3 {
+        subbed_body = subst_stmt_list_cg(subbed_body, tp2meth3, arg2meth3);
+    }
+    return subbed_body;
+}
+
+pub fn monomorphized_method_decl_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, owner: String, method: String) -> FnDecl {
+    let params = monomorphized_method_params_cg(&impls, &structs, &enums, owner, method);
+    let ret = monomorphized_method_retty_cg(&impls, &structs, &enums, owner, method);
+    let body = monomorphized_method_body_cg(&impls, &structs, &enums, owner, method);
+    let base2 = mono_base_cg(owner);
+    let tmpl2 = find_template_method_for_cg(&impls, owner, method);
+    return FnDecl { name: method, params: params, ret_type: some_string2(ret), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: tmpl2.self_is_mut, self_consumes: tmpl2.self_consumes, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+}
+
+pub fn monomorphized_methods_for_struct_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, method_mono_names: &Vec<String>, mono_name: String) -> Vec<FnDecl> {
+    var out = empty_fn_decl_vec2();
+    var i = 0;
+    while i < method_mono_names.length() {
+        let key = method_mono_names.get(i);
+        let idx = key.indexOf("#");
+        let owner = key.substring(0, idx);
+        let method = key.substring(idx + 1, key.length());
+        if owner == mono_name {
+            out.push(monomorphized_method_decl_cg(&impls, &structs, &enums, owner, method));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn non_null_type_cg(t: String) -> String {
+    if is_nullable_type_name_cg(t) { return strip_nullable_cg(t); }
+    return t;
+}

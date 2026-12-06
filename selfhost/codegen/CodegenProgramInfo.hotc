@@ -1,0 +1,538 @@
+module hc.selfhost.codegen;
+
+pub fn build_program_info(target: Int, fns: &Vec<FnDecl>, structs: &Vec<StructDecl>, impls: &Vec<ImplDecl>, enums: &Vec<EnumDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, sendable_struct_names: &Vec<String>, default_package: String) -> ProgramInfo {
+
+    var alias_names = extern_alias_list(&externs);
+    var alias_binaries = extern_binary_list(&externs);
+    var ebii = 0;
+    while ebii < interfaces.length() {
+        let ebifd = interfaces.get(ebii);
+        if let Some { value: ebbin } = ebifd.extern_binary_name {
+            alias_names.push(ebifd.name);
+            alias_binaries.push(dot_to_slash_cg(ebbin)); 
+        }
+        ebii = ebii + 1;
+    }
+
+    var module_names = empty_str_vec4();
+    var module_values = empty_str_vec4();
+    var msi = 0;
+    while msi < structs.length() {
+        let msd = structs.get(msi);
+        if let Some { value: mval } = msd.module_name {
+            module_names.push(msd.name);
+            module_values.push(mval);
+        } else {
+            if default_package != "" {
+                module_names.push(msd.name);
+                module_values.push(default_package);
+            }
+        }
+        msi = msi + 1;
+    }
+    var mei = 0;
+    while mei < enums.length() {
+        let med = enums.get(mei);
+        if let Some { value: mval2 } = med.module_name {
+            module_names.push(med.name);
+            module_values.push(mval2);
+        } else {
+            if default_package != "" {
+                module_names.push(med.name);
+                module_values.push(default_package);
+            }
+        }
+        mei = mei + 1;
+    }
+    var mii = 0;
+    while mii < interfaces.length() {
+        let mid = interfaces.get(mii);
+        if let Some { value: mval3 } = mid.module_name {
+            module_names.push(mid.name);
+            module_values.push(mval3);
+        } else {
+            if default_package != "" {
+                module_names.push(mid.name);
+                module_values.push(default_package);
+            }
+        }
+        mii = mii + 1;
+    }
+    var fn_names = empty_str_vec4();
+    var fn_descs_list = empty_str_vec4();
+    var fn_rettys_list = empty_str_vec4();
+
+    var fn_param_types_list = empty_str_vec_vec();
+
+    var fn_param_names_list = empty_str_vec_vec();
+    var static_names = empty_str_vec4();
+    var static_type_names = empty_str_vec4();
+    var sni = 0;
+    while sni < statics.length() {
+        let sd4 = statics.get(sni);
+        static_names.push(sd4.name);
+        static_type_names.push(sd4.type_name);
+        sni = sni + 1;
+    }
+
+    var generic_fn_names = empty_str_vec4();
+    var generic_fn_infer_idx = empty_int_vec();
+    var generic_fn_infer_unwrap = empty_int_vec();
+    var generic_fn_infer_idx2 = empty_int_vec();
+    var generic_fn_infer_unwrap2 = empty_int_vec();
+    var fi = 0;
+    while fi < fns.length() {
+        let g = fns.get(fi);
+        let g2 = fns.get(fi); 
+        let g2b = fns.get(fi); 
+        let g3 = fns.get(fi); 
+        let g4 = fns.get(fi); 
+        var g_is_generic = false;
+        var g_tp = "";
+        if let Some { value: tp } = g.type_param { g_is_generic = true; g_tp = tp; }
+        if g_is_generic {
+            generic_fn_names.push(g.name);
+            var infer_idx = -1;
+            var infer_unwrap = 0;
+            var pgi = 0;
+            while pgi < g2.params.length() {
+                let ptn = g2.params.get(pgi).type_name;
+                if ptn == g_tp && infer_idx < 0 {
+                    infer_idx = pgi;
+                    infer_unwrap = 0;
+                } else if is_mono_name_cg(ptn) && mono_arg_cg(ptn) == g_tp && infer_idx < 0 {
+                    
+                    infer_idx = pgi;
+                    infer_unwrap = 1;
+                } else if is_array_type_name_cg(ptn) && array_elem_type_name_cg(ptn) == g_tp && infer_idx < 0 {
+
+                    infer_idx = pgi;
+                    infer_unwrap = 2;
+                }
+                pgi = pgi + 1;
+            }
+            generic_fn_infer_idx.push(infer_idx);
+            generic_fn_infer_unwrap.push(infer_unwrap);
+
+            var g_has_tp2 = false;
+            var g_tp2 = "";
+            if let Some { value: tp2g } = g.type_param2 { g_has_tp2 = true; g_tp2 = tp2g; }
+            var infer_idx2 = -1;
+            var infer_unwrap2 = 0;
+            if g_has_tp2 {
+                var pgi2 = 0;
+                while pgi2 < g2b.params.length() {
+                    let ptn2 = g2b.params.get(pgi2).type_name;
+                    if ptn2 == g_tp2 && infer_idx2 < 0 {
+                        infer_idx2 = pgi2;
+                        infer_unwrap2 = 0;
+                    } else if is_mono_name_cg(ptn2) && mono_arg_cg(ptn2) == g_tp2 && infer_idx2 < 0 {
+                        infer_idx2 = pgi2;
+                        infer_unwrap2 = 1;
+                    } else if is_array_type_name_cg(ptn2) && array_elem_type_name_cg(ptn2) == g_tp2 && infer_idx2 < 0 {
+                        infer_idx2 = pgi2;
+                        infer_unwrap2 = 2;
+                    }
+                    pgi2 = pgi2 + 1;
+                }
+            }
+            generic_fn_infer_idx2.push(infer_idx2);
+            generic_fn_infer_unwrap2.push(infer_unwrap2);
+        } else {
+
+            let g_ret = opt_string_or(g.ret_type, "Unit");
+            fn_names.push(g.name);
+            fn_descs_list.push(fn_descriptor_m(param_type_names_of(g2.params), g_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+            fn_rettys_list.push(g_ret);
+            fn_param_types_list.push(param_type_names_of(g3.params));
+            fn_param_names_list.push(param_names_of(g4.params));
+        }
+        fi = fi + 1;
+    }
+
+    var fmn = 0;
+    while fmn < fn_mono_names.length() {
+        let fmono_name = fn_mono_names.get(fmn);
+        let mono_params = monomorphized_fn_params_cg(&fns, fmono_name);
+        let mono_ret = monomorphized_fn_retty_cg(&fns, fmono_name);
+        fn_names.push(fmono_name);
+        fn_descs_list.push(fn_descriptor_m(param_type_names_of(mono_params), mono_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+        fn_rettys_list.push(mono_ret);
+        fn_param_types_list.push(param_type_names_of(mono_params));
+        fn_param_names_list.push(param_names_of(mono_params));
+        fmn = fmn + 1;
+    }
+    var enum_names = empty_str_vec4();
+    var struct_names = empty_str_vec4();
+    var struct_field_names_list = empty_str_vec_vec();
+    var struct_field_types_list = empty_str_vec_vec();
+    var generic_struct_infer_names = empty_str_vec4();
+    var generic_struct_infer_fields = empty_str_vec4();
+    var si = 0;
+    while si < structs.length() {
+        let sd = structs.get(si);
+        let sd2 = structs.get(si); 
+        let sd3 = structs.get(si); 
+        var is_generic = false;
+        var g_tp2 = "";
+        if let Some { value: tp } = sd.type_param { is_generic = true; g_tp2 = tp; }
+        if !is_generic {
+            struct_names.push(sd.name);
+            struct_field_names_list.push(param_names_of(sd.fields));
+            struct_field_types_list.push(param_type_names_of(sd2.fields));
+        } else {
+            var gsi = 0;
+            var found_field = false;
+            while gsi < sd3.fields.length() && !found_field {
+                let gf = sd3.fields.get(gsi);
+                if gf.type_name == g_tp2 {
+                    generic_struct_infer_names.push(sd3.name);
+                    generic_struct_infer_fields.push(gf.name);
+                    found_field = true;
+                }
+                gsi = gsi + 1;
+            }
+        }
+        si = si + 1;
+    }
+    var variant_owner_names = empty_str_vec4();
+    var variant_owner_enums = empty_str_vec4();
+    var variant_tag_keys = empty_str_vec4();
+    var variant_tag_list = empty_int_vec();
+    var variant_field_keys = empty_str_vec4();
+    var variant_field_names_list = empty_str_vec_vec();
+    var variant_field_types_list = empty_str_vec_vec();
+
+    var mn = 0;
+    while mn < mono_names.length() {
+        let mono_name = mono_names.get(mn);
+        if is_generic_enum_mono(&enums, mono_name) {
+            let mono_variants = monomorphized_enum_variants(&enums, mono_name);
+            var eunion_names = empty_str_vec4();
+            var eunion_types = empty_str_vec4();
+            var evi = 0;
+            while evi < mono_variants.length() {
+                let ev = mono_variants.get(evi);
+                variant_tag_keys.push(mono_name + "#" + ev.name);
+                variant_tag_list.push(evi);
+                var v_field_names = empty_str_vec4();
+                var v_field_types = empty_str_vec4();
+                var efi = 0;
+                while efi < ev.fields.length() {
+                    let ef = ev.fields.get(efi);
+                    eunion_names.push(ef.name);
+                    eunion_types.push(ef.type_name);
+                    v_field_names.push(ef.name);
+                    v_field_types.push(ef.type_name);
+                    efi = efi + 1;
+                }
+                variant_field_keys.push(mono_name + "#" + ev.name);
+                variant_field_names_list.push(v_field_names);
+                variant_field_types_list.push(v_field_types);
+                evi = evi + 1;
+            }
+            struct_names.push(mono_name);
+            struct_field_names_list.push(eunion_names);
+            struct_field_types_list.push(eunion_types);
+            enum_names.push(mono_name);
+        } else {
+            struct_names.push(mono_name);
+            let mono_fields = monomorphized_fields(&structs, mono_name);
+            let mono_fields2 = monomorphized_fields(&structs, mono_name);
+            struct_field_names_list.push(param_names_of(mono_fields));
+            struct_field_types_list.push(param_type_names_of(mono_fields2));
+        }
+        mn = mn + 1;
+    }
+    var method_keys = empty_str_vec4();
+    var method_descs_list = empty_str_vec4();
+    var method_rettys_list = empty_str_vec4();
+    var method_param_types_list = empty_str_vec_vec();
+    var ii = 0;
+    while ii < impls.length() {
+        let impl_decl = impls.get(ii);
+
+        var impl_is_generic = false;
+        let impl_tp = struct_type_param_cg(&structs, &enums, impl_base_cg(impl_decl.struct_name));
+        if impl_tp != "" { impl_is_generic = true; }
+        var mi = 0;
+        while mi < impl_decl.methods.length() {
+            let m = impl_decl.methods.get(mi);
+            let m2 = impl_decl.methods.get(mi); 
+            if !impl_is_generic {
+                let m_ret = opt_string_or(m.ret_type, "Unit");
+                method_keys.push(impl_decl.struct_name + "#" + m.name);
+                method_descs_list.push(fn_descriptor_m(param_type_names_of(m.params), m_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+                method_rettys_list.push(m_ret);
+                method_param_types_list.push(param_type_names_of(m2.params));
+            }
+            mi = mi + 1;
+        }
+
+        var smi = 0;
+        while smi < impl_decl.static_methods.length() {
+            let sm = impl_decl.static_methods.get(smi);
+            let sm2 = impl_decl.static_methods.get(smi); 
+            let sm_ret = opt_string_or(sm.ret_type, "Unit");
+            method_keys.push(impl_decl.struct_name + "#" + sm.name);
+            method_descs_list.push(fn_descriptor_m(param_type_names_of(sm.params), sm_ret, &alias_names, &alias_binaries, &module_names, &module_values));
+            method_rettys_list.push(sm_ret);
+            method_param_types_list.push(param_type_names_of(sm2.params));
+            smi = smi + 1;
+        }
+        ii = ii + 1;
+    }
+
+    var ifi = 0;
+    while ifi < interfaces.length() {
+        let ifd = interfaces.get(ifi);
+
+        let ifd_methods = flatten_interface_methods(&interfaces, ifd.name);
+        var imi = 0;
+        while imi < ifd_methods.length() {
+            let im = ifd_methods.get(imi);
+            let im2 = ifd_methods.get(imi); 
+            method_keys.push("dyn " + ifd.name + "#" + im.name);
+
+            let no_iface_modules = empty_str_vec4();
+            let no_iface_module_vals = empty_str_vec4();
+
+            var is_extern_ifd = false;
+            match ifd.extern_binary_name {
+                Some { value: ifd_eb } => { is_extern_ifd = true; }
+                None => {}
+            }
+            if is_extern_ifd {
+                method_descs_list.push(extern_iface_fn_descriptor(param_type_names_of(im.params), im.ret_type, &alias_names, &alias_binaries, &no_iface_modules, &no_iface_module_vals));
+            } else {
+                method_descs_list.push(fn_descriptor_m(param_type_names_of(im.params), im.ret_type, &alias_names, &alias_binaries, &no_iface_modules, &no_iface_module_vals));
+            }
+            method_rettys_list.push(im.ret_type);
+            method_param_types_list.push(param_type_names_of(im2.params));
+            imi = imi + 1;
+        }
+        ifi = ifi + 1;
+    }
+
+    var mmn = 0;
+    while mmn < method_mono_names.length() {
+        let mkey = method_mono_names.get(mmn);
+        let midx = mkey.indexOf("#");
+        let mowner = mkey.substring(0, midx);
+        let mmethod = mkey.substring(midx + 1, mkey.length());
+        let mono_mparams = monomorphized_method_params_cg(&impls, &structs, &enums, mowner, mmethod);
+        let mono_mret = monomorphized_method_retty_cg(&impls, &structs, &enums, mowner, mmethod);
+        method_keys.push(mkey);
+        method_descs_list.push(fn_descriptor_m(param_type_names_of(mono_mparams), mono_mret, &alias_names, &alias_binaries, &module_names, &module_values));
+        method_rettys_list.push(mono_mret);
+        method_param_types_list.push(param_type_names_of(mono_mparams));
+        mmn = mmn + 1;
+    }
+
+    var generic_enum_infer_variant_names = empty_str_vec4();
+    var generic_enum_infer_owner_names = empty_str_vec4();
+    var generic_enum_infer_field_names = empty_str_vec4();
+    var ei = 0;
+    while ei < enums.length() {
+        let ed = enums.get(ei);
+        let ed2 = enums.get(ei); 
+        var ed_is_generic = false;
+        var e_tp = "";
+        if let Some { value: etp } = ed.type_param { ed_is_generic = true; e_tp = etp; }
+        if ed_is_generic {
+
+            var gei = 0;
+            while gei < ed2.variants.length() {
+                let gev = ed2.variants.get(gei);
+                var gefi = 0;
+                var ge_found_field = false;
+                while gefi < gev.fields.length() && !ge_found_field {
+                    let gevf = gev.fields.get(gefi);
+                    if gevf.type_name == e_tp {
+                        generic_enum_infer_variant_names.push(gev.name);
+                        generic_enum_infer_owner_names.push(ed2.name);
+                        generic_enum_infer_field_names.push(gevf.name);
+                        ge_found_field = true;
+                    }
+                    gefi = gefi + 1;
+                }
+                gei = gei + 1;
+            }
+            ei = ei + 1;
+            continue;
+        }
+        var union_names = empty_str_vec4();
+        var union_types = empty_str_vec4();
+        var vi = 0;
+        while vi < ed.variants.length() {
+            let v = ed.variants.get(vi);
+            variant_owner_names.push(v.name);
+            variant_owner_enums.push(ed.name);
+            variant_tag_keys.push(ed.name + "#" + v.name);
+            variant_tag_list.push(vi);
+            var v_field_names2 = empty_str_vec4();
+            var v_field_types2 = empty_str_vec4();
+            var fi2 = 0;
+            while fi2 < v.fields.length() {
+                let f = v.fields.get(fi2);
+                union_names.push(f.name);
+                union_types.push(f.type_name);
+                v_field_names2.push(f.name);
+                v_field_types2.push(f.type_name);
+                fi2 = fi2 + 1;
+            }
+            variant_field_keys.push(ed.name + "#" + v.name);
+            variant_field_names_list.push(v_field_names2);
+            variant_field_types_list.push(v_field_types2);
+            vi = vi + 1;
+        }
+        struct_names.push(ed.name);
+        struct_field_names_list.push(union_names);
+        struct_field_types_list.push(union_types);
+        enum_names.push(ed.name);
+
+        var has_singleton3 = false;
+        var hsi3 = 0;
+        while hsi3 < ed.variants.length() {
+            if ed.variants.get(hsi3).fields.length() == 0 { has_singleton3 = true; }
+            hsi3 = hsi3 + 1;
+        }
+        if has_singleton3 {
+            var vof_param_names = empty_str_vec4();
+            vof_param_names.push("String");
+            var vof_param_names2 = empty_str_vec4();
+            vof_param_names2.push("String");
+            method_keys.push(ed.name + "#valueOf");
+            method_descs_list.push(fn_descriptor(vof_param_names, ed.name, &alias_names, &alias_binaries, &module_names, &module_values));
+            method_rettys_list.push(ed.name);
+            method_param_types_list.push(vof_param_names2);
+            method_keys.push(ed.name + "#name");
+            method_descs_list.push(fn_descriptor(empty_str_vec4(), "String", &alias_names, &alias_binaries, &module_names, &module_values));
+            method_rettys_list.push("String");
+            method_param_types_list.push(empty_str_vec4());
+        }
+        ei = ei + 1;
+    }
+
+    var extern_alias_names = empty_str_vec4();
+    var extern_binary_names = empty_str_vec4();
+    var extern_alias_is_interface = empty_int_vec();
+    var xai = 0;
+    while xai < externs.length() {
+        let xda = externs.get(xai);
+        extern_alias_names.push(xda.name);
+        extern_binary_names.push(dot_to_slash_cg(xda.binary_name));
+        var xda_iface = 0;
+        if xda.is_interface { xda_iface = 1; }
+        extern_alias_is_interface.push(xda_iface);
+        xai = xai + 1;
+    }
+
+    var xaii = 0;
+    while xaii < interfaces.length() {
+        let xaifd = interfaces.get(xaii);
+        if let Some { value: xaibin } = xaifd.extern_binary_name {
+            extern_alias_names.push(xaifd.name);
+            extern_binary_names.push(dot_to_slash_cg(xaibin));
+
+            extern_alias_is_interface.push(0);
+        }
+        xaii = xaii + 1;
+    }
+    var extern_method_keys = empty_str_vec4();
+    var extern_method_descs_list = empty_str_vec4();
+    var extern_method_rettys_list = empty_str_vec4();
+    var extern_method_static_list = empty_int_vec();
+    var extern_method_ctor_list = empty_int_vec();
+
+    var extern_method_param_types_list = empty_str_vec_vec();
+    var xi = 0;
+    while xi < externs.length() {
+        let xd = externs.get(xi);
+        var xmi = 0;
+        while xmi < xd.methods.length() {
+            let xm = xd.methods.get(xmi);
+            let xm2 = xd.methods.get(xmi); 
+            let xm3 = xd.methods.get(xmi); 
+            var xm_desc = "";
+            var xm_retty = "";
+            if xm.is_ctor {
+                xm_desc = extern_ctor_descriptor(param_type_names_of(xm.params), &extern_alias_names, &extern_binary_names);
+                xm_retty = xd.name;
+            } else {
+                xm_desc = extern_method_descriptor(param_type_names_of(xm.params), xm.ret_type, dot_to_slash_cg(xd.binary_name), &extern_alias_names, &extern_binary_names);
+                if xm.ret_type == "Self" {
+                    xm_retty = xd.name;
+                } else {
+                    xm_retty = xm.ret_type;
+                }
+            }
+            var xm_static = 0;
+            if xm.is_static { xm_static = 1; }
+            var xm_ctor = 0;
+            if xm.is_ctor { xm_ctor = 1; }
+
+            let key = xd.name + "#" + xm.name + "#" + arity_str_cg(xm.params.length());
+            extern_method_keys.push(key);
+            extern_method_descs_list.push(xm_desc);
+            extern_method_rettys_list.push(xm_retty);
+            extern_method_static_list.push(xm_static);
+            extern_method_ctor_list.push(xm_ctor);
+            extern_method_param_types_list.push(param_type_names_of(xm2.params));
+            let sig_key = key + "#" + join_type_names_cg(param_type_names_of(xm.params));
+            extern_method_keys.push(sig_key);
+            extern_method_descs_list.push(xm_desc);
+            extern_method_rettys_list.push(xm_retty);
+            extern_method_static_list.push(xm_static);
+            extern_method_ctor_list.push(xm_ctor);
+            extern_method_param_types_list.push(param_type_names_of(xm3.params));
+            xmi = xmi + 1;
+        }
+        xi = xi + 1;
+    }
+    var extern_field_keys = empty_str_vec4();
+    var extern_field_descs_list = empty_str_vec4();
+    var extern_field_type_names_list = empty_str_vec4();
+    var extern_field_static_list = empty_int_vec();
+    var xfi = 0;
+    while xfi < externs.length() {
+        let xfd = externs.get(xfi);
+        var xffi = 0;
+        while xffi < xfd.fields.length() {
+            let xf = xfd.fields.get(xffi);
+            var xf_static = 0;
+            if xf.is_static { xf_static = 1; }
+            extern_field_keys.push(xfd.name + "#" + xf.name);
+
+            extern_field_descs_list.push(extern_descriptor_of_type(xf.type_name, &extern_alias_names, &extern_binary_names));
+            extern_field_type_names_list.push(xf.type_name);
+            extern_field_static_list.push(xf_static);
+            xffi = xffi + 1;
+        }
+        xfi = xfi + 1;
+    }
+    var struct_extends_names = empty_str_vec4();
+    var struct_extends_targets = empty_str_vec4();
+    var sxbi = 0;
+    while sxbi < structs.length() {
+        let sxbd = structs.get(sxbi);
+        if let Some { value: sxsup } = sxbd.super_class {
+            struct_extends_names.push(sxbd.name);
+            struct_extends_targets.push(sxsup);
+        }
+        sxbi = sxbi + 1;
+    }
+    var interfaces_raw = empty_interface_vec_cg();
+    var ifci = 0;
+    while ifci < interfaces.length() {
+        interfaces_raw.push(interfaces.get(ifci));
+        ifci = ifci + 1;
+    }
+    var sendable_names_owned = empty_str_vec4();
+    var sni = 0;
+    while sni < sendable_struct_names.length() {
+        sendable_names_owned.push(sendable_struct_names.get(sni));
+        sni = sni + 1;
+    }
+    return ProgramInfo { target: target, sendable_struct_names: sendable_names_owned, fn_names: fn_names, fn_descs_list: fn_descs_list, fn_rettys_list: fn_rettys_list, fn_param_types_list: fn_param_types_list, fn_param_names_list: fn_param_names_list, static_names: static_names, static_type_names: static_type_names, generic_fn_names: generic_fn_names, generic_fn_infer_idx: generic_fn_infer_idx, generic_fn_infer_unwrap: generic_fn_infer_unwrap, generic_fn_infer_idx2: generic_fn_infer_idx2, generic_fn_infer_unwrap2: generic_fn_infer_unwrap2, generic_struct_infer_names: generic_struct_infer_names, generic_struct_infer_fields: generic_struct_infer_fields, generic_enum_infer_variant_names: generic_enum_infer_variant_names, generic_enum_infer_owner_names: generic_enum_infer_owner_names, generic_enum_infer_field_names: generic_enum_infer_field_names, enum_names: enum_names, struct_names: struct_names, struct_field_names_list: struct_field_names_list, struct_field_types_list: struct_field_types_list, method_keys: method_keys, method_descs_list: method_descs_list, method_rettys_list: method_rettys_list, method_param_types_list: method_param_types_list, variant_owner_names: variant_owner_names, variant_owner_enums: variant_owner_enums, variant_tag_keys: variant_tag_keys, variant_tag_list: variant_tag_list, extern_alias_names: extern_alias_names, extern_binary_names: extern_binary_names, extern_alias_is_interface: extern_alias_is_interface, extern_method_keys: extern_method_keys, extern_method_descs_list: extern_method_descs_list, extern_method_rettys_list: extern_method_rettys_list, extern_method_static_list: extern_method_static_list, extern_method_ctor_list: extern_method_ctor_list, extern_method_param_types_list: extern_method_param_types_list, extern_field_keys: extern_field_keys, extern_field_descs_list: extern_field_descs_list, extern_field_type_names_list: extern_field_type_names_list, extern_field_static_list: extern_field_static_list, struct_extends_names: struct_extends_names, struct_extends_targets: struct_extends_targets, variant_field_keys: variant_field_keys, variant_field_names_list: variant_field_names_list, variant_field_types_list: variant_field_types_list, module_names: module_names, module_values: module_values, interfaces_raw: interfaces_raw, tables: Vec<CodeGen> { data: [], len: 0 } };
+}

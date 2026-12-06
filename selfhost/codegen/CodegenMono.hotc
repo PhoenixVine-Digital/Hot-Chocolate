@@ -1,0 +1,599 @@
+module hc.selfhost.codegen;
+
+pub fn descriptor_of_type(name0: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
+
+    var name = name0;
+    if is_nullable_type_name_cg(name) { name = strip_nullable_cg(name); }
+    if name == "String" { return "Ljava/lang/String;"; }
+    if name == "Unit" { return "V"; }
+    if name == "Int" { return "I"; }
+
+    if is_ranged_int_type_name_cg(name) { return "I"; }
+
+    if name == "Bool" { return "I"; }
+
+    if name == "Long" { return "J"; }
+    if name == "Float" { return "F"; }
+    if name == "Double" { return "D"; }
+    if name == "Char" { return "C"; }
+    if name == "Byte" { return "B"; }
+    if is_array_type_name_cg(name) { return "[" + descriptor_of_type(array_elem_type_name_cg(name), &alias_names, &alias_binaries, &module_names, &module_values); }
+    if is_dyn_type_name_cg(name) {
+
+        let bare2 = dyn_interface_name_cg(name);
+        var di = 0;
+        while di < alias_names.length() {
+            if alias_names.get(di) == bare2 {
+                return "L" + alias_binaries.get(di) + ";";
+            }
+            di = di + 1;
+        }
+        return "L" + qualify_names_cg(bare2, &module_names, &module_values) + ";";
+    }
+    if is_arena_type_name_cg(name) { return "Ljava/lang/foreign/MemorySegment;"; } 
+    var i = 0;
+    while i < alias_names.length() {
+        if alias_names.get(i) == name {
+            return "L" + alias_binaries.get(i) + ";";
+        }
+        i = i + 1;
+    }
+    return "L" + qualify_names_cg(name, &module_names, &module_values) + ";";
+}
+
+pub fn qualify_names_cg(name: String, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
+    var base = name;
+    if is_mono_name_cg(name) { base = mono_base_cg(name); }
+    var i = 0;
+    while i < module_names.length() {
+        if module_names.get(i) == base {
+            return dot_to_slash_cg(module_values.get(i)) + "/" + name;
+        }
+        i = i + 1;
+    }
+    return name;
+}
+
+pub fn extern_alias_list(externs: &Vec<ExternClassDecl>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < externs.length() {
+        out.push(externs.get(i).name);
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn extern_binary_list(externs: &Vec<ExternClassDecl>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < externs.length() {
+        out.push(dot_to_slash_cg(externs.get(i).binary_name));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn args_has_lambda_cg(args: &Vec<Expr>) -> Bool {
+    var i = 0;
+    while i < args.length() {
+        match args.get(i) {
+            Lambda { params, body } => { return true; }
+            ExternStaticFieldGet { type_name, field } => { return true; }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn synth_method_ref_lambda_params_cg(count: Int) -> Vec<String> {
+    var out = empty_str_vec4();
+    var i = 0;
+    while i < count {
+        out.push("mref_p" + arity_str_cg(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn synth_method_ref_args_cg(params: &Vec<String>) -> Vec<Expr> {
+    var out = empty_expr_vec_cg();
+    var i = 0;
+    while i < params.length() {
+        out.push(Ident { name: params.get(i) });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn str_vec_contains_cg(v: &Vec<String>, s: String) -> Bool {
+    var i = 0;
+    while i < v.length() {
+        if v.get(i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn is_mono_name_cg(name: String) -> Bool {
+    return name.indexOf("$") >= 0;
+}
+
+pub fn impl_base_cg(name: String) -> String {
+    let idx = name.indexOf("$");
+    if idx > 0 { return name.substring(0, idx); }
+    return name;
+}
+
+pub fn mono_base_cg(name: String) -> String {
+    let idx = name.indexOf("$");
+    return name.substring(0, idx);
+}
+
+pub fn mono_arg_cg(name: String) -> String {
+    let idx = name.indexOf("$");
+    return name.substring(idx + 1, name.length());
+}
+
+pub fn option_inner_type_cg(s: String) -> String {
+    return mono_arg_cg(s);
+}
+
+pub fn monomorphized_fields(structs: &Vec<StructDecl>, mono_name: String) -> Vec<Param> {
+    let base = mono_base_cg(mono_name);
+    let arg = mono_arg_cg(mono_name);
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.name == base {
+            var found_tp = "";
+            if let Some { value: tp } = sd.type_param {
+                found_tp = tp;
+            }
+
+            var has_tp2f = false;
+            var tp2f = "";
+            if let Some { value: tp2fv } = sd.type_param2 { has_tp2f = true; tp2f = tp2fv; }
+            var arg2f = "";
+            var real_argf = arg;
+            if has_tp2f {
+                real_argf = mono_arg1_of2_cg(mono_name);
+                arg2f = mono_arg2_of2_cg(mono_name);
+            }
+            var out = empty_param_vec2();
+            var j = 0;
+            while j < sd.fields.length() {
+                let f = sd.fields.get(j);
+                var ftype3 = substitute_field_type_cg(f.type_name, found_tp, real_argf);
+                if has_tp2f {
+                    ftype3 = substitute_field_type_cg(ftype3, tp2f, arg2f);
+                }
+                out.push(Param { name: f.name, type_name: ftype3, is_ref: false, is_mut_ref: false });
+                j = j + 1;
+            }
+            return out;
+        }
+        i = i + 1;
+    }
+    return empty_param_vec2();
+}
+
+pub fn monomorphized_fn_params_cg(fns: &Vec<FnDecl>, mono_name: String) -> Vec<Param> {
+    let base = mono_base_cg(mono_name);
+    let arg = mono_arg_cg(mono_name);
+    var i = 0;
+    while i < fns.length() {
+        let f = fns.get(i);
+        var found_tp = "";
+        var is_generic = false;
+        if let Some { value: tp } = f.type_param { found_tp = tp; is_generic = true; }
+        if f.name == base && is_generic {
+
+            var has_tp2p = false;
+            var tp2p = "";
+            if let Some { value: tp2pv } = f.type_param2 { has_tp2p = true; tp2p = tp2pv; }
+            var arg2p = "";
+            var real_argp = arg;
+            if has_tp2p {
+                real_argp = mono_arg1_of2_cg(mono_name);
+                arg2p = mono_arg2_of2_cg(mono_name);
+            }
+            var out = empty_param_vec2();
+            var j = 0;
+            while j < f.params.length() {
+                let p = f.params.get(j);
+                var pty = substitute_field_type_cg(p.type_name, found_tp, real_argp);
+                if has_tp2p {
+                    pty = substitute_field_type_cg(pty, tp2p, arg2p);
+                }
+                out.push(Param { name: p.name, type_name: pty, is_ref: p.is_ref, is_mut_ref: p.is_mut_ref });
+                j = j + 1;
+            }
+            return out;
+        }
+        i = i + 1;
+    }
+    return empty_param_vec2();
+}
+
+pub fn monomorphized_fn_retty_cg(fns: &Vec<FnDecl>, mono_name: String) -> String {
+    let base = mono_base_cg(mono_name);
+    let arg = mono_arg_cg(mono_name);
+    var i = 0;
+    while i < fns.length() {
+        let f = fns.get(i);
+        var found_tp = "";
+        var is_generic = false;
+        if let Some { value: tp } = f.type_param { found_tp = tp; is_generic = true; }
+        if f.name == base && is_generic {
+            var has_tp2r = false;
+            var tp2r = "";
+            if let Some { value: tp2rv } = f.type_param2 { has_tp2r = true; tp2r = tp2rv; }
+            var real_argr = arg;
+            var arg2r = "";
+            if has_tp2r {
+                real_argr = mono_arg1_of2_cg(mono_name);
+                arg2r = mono_arg2_of2_cg(mono_name);
+            }
+            let ret_str = opt_string_or(f.ret_type, "Unit");
+            var subbed = substitute_field_type_cg(ret_str, found_tp, real_argr);
+            if has_tp2r {
+                subbed = substitute_field_type_cg(subbed, tp2r, arg2r);
+            }
+            return subbed;
+        }
+        i = i + 1;
+    }
+    return "Int";
+}
+
+pub fn fn_body_of_generic_template_cg(fns: &Vec<FnDecl>, mono_name: String) -> Vec<Stmt> {
+    let base = mono_base_cg(mono_name);
+    let arg = mono_arg_cg(mono_name);
+    var i = 0;
+    while i < fns.length() {
+        let f = fns.get(i);
+        var found_tp = "";
+        var is_generic = false;
+        if let Some { value: tp } = f.type_param { found_tp = tp; is_generic = true; }
+        if f.name == base && is_generic {
+            var has_tp2b = false;
+            var tp2b = "";
+            if let Some { value: tp2bv } = f.type_param2 { has_tp2b = true; tp2b = tp2bv; }
+            var real_argb = arg;
+            var arg2b = "";
+            if has_tp2b {
+                real_argb = mono_arg1_of2_cg(mono_name);
+                arg2b = mono_arg2_of2_cg(mono_name);
+            }
+            var subbed_body = subst_stmt_list_cg(f.body, found_tp, real_argb);
+            if has_tp2b {
+                subbed_body = subst_stmt_list_cg(subbed_body, tp2b, arg2b);
+            }
+            return subbed_body;
+        }
+        i = i + 1;
+    }
+    return empty_stmt_vec2();
+}
+
+pub fn empty_variant_vec_cg() -> Vec<EnumVariant> {
+    var v = vec_of(EnumVariant { name: "_", fields: empty_param_vec2() });
+    return Vec { data: v.data, len: 0 };
+}
+
+pub fn monomorphized_enum_variants(enums: &Vec<EnumDecl>, mono_name: String) -> Vec<EnumVariant> {
+    let base = mono_base_cg(mono_name);
+    let arg = mono_arg_cg(mono_name);
+    var i = 0;
+    while i < enums.length() {
+        let ed = enums.get(i);
+        var found_tp = "";
+        var is_generic = false;
+        if let Some { value: tp } = ed.type_param {
+            found_tp = tp;
+            is_generic = true;
+        }
+        if ed.name == base && is_generic {
+
+            var has_tp2 = false;
+            var tp2 = "";
+            if let Some { value: tp2v } = ed.type_param2 { has_tp2 = true; tp2 = tp2v; }
+            var arg2 = "";
+            var real_arg = arg;
+            if has_tp2 {
+                real_arg = mono_arg1_of2_cg(mono_name);
+                arg2 = mono_arg2_of2_cg(mono_name);
+            }
+            var out = empty_variant_vec_cg();
+            var vi = 0;
+            while vi < ed.variants.length() {
+                let v = ed.variants.get(vi);
+                var new_fields = empty_param_vec2();
+                var fj = 0;
+                while fj < v.fields.length() {
+                    let f = v.fields.get(fj);
+                    var ftype4 = substitute_field_type_cg(f.type_name, found_tp, real_arg);
+                    if has_tp2 {
+                        ftype4 = substitute_field_type_cg(ftype4, tp2, arg2);
+                    }
+                    new_fields.push(Param { name: f.name, type_name: ftype4, is_ref: false, is_mut_ref: false });
+                    fj = fj + 1;
+                }
+                out.push(EnumVariant { name: v.name, fields: new_fields });
+                vi = vi + 1;
+            }
+            return out;
+        }
+        i = i + 1;
+    }
+    return empty_variant_vec_cg();
+}
+
+pub fn mono_arg1_of2_cg(name: String) -> String {
+    return split_two_args(name).first;
+}
+pub fn mono_arg2_of2_cg(name: String) -> String {
+    return split_two_args(name).second;
+}
+
+pub fn is_generic_enum_mono(enums: &Vec<EnumDecl>, mono_name: String) -> Bool {
+    let base = mono_base_cg(mono_name);
+    var i = 0;
+    while i < enums.length() {
+        let ed = enums.get(i);
+        var is_generic = false;
+        if let Some { value: tp } = ed.type_param { is_generic = true; }
+        if ed.name == base && is_generic { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn fn_descriptor_m(param_type_names: Vec<String>, ret_type_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
+    var d = "(";
+    var i = 0;
+    while i < param_type_names.length() {
+        let pn = param_type_names.get(i);
+        if pn == "Bool" {
+            d = d + "Z";
+        } else {
+            d = d + descriptor_of_type(pn, &alias_names, &alias_binaries, &module_names, &module_values);
+        }
+        i = i + 1;
+    }
+    if ret_type_name == "Bool" { return d + ")Z"; }
+    return d + ")" + descriptor_of_type(ret_type_name, &alias_names, &alias_binaries, &module_names, &module_values);
+}
+
+pub fn fn_descriptor(param_type_names: Vec<String>, ret_type_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
+    var d = "(";
+    var i = 0;
+    while i < param_type_names.length() {
+        d = d + descriptor_of_type(param_type_names.get(i), &alias_names, &alias_binaries, &module_names, &module_values);
+        i = i + 1;
+    }
+    return d + ")" + descriptor_of_type(ret_type_name, &alias_names, &alias_binaries, &module_names, &module_values);
+}
+
+pub fn extern_iface_fn_descriptor(param_type_names: Vec<String>, ret_type_name: String, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) -> String {
+    var d2 = "(";
+    var i2 = 0;
+    while i2 < param_type_names.length() {
+        let pn = param_type_names.get(i2);
+        if pn == "Bool" {
+            d2 = d2 + "Z";
+        } else {
+            d2 = d2 + descriptor_of_type(pn, &alias_names, &alias_binaries, &module_names, &module_values);
+        }
+        i2 = i2 + 1;
+    }
+    if ret_type_name == "Bool" {
+        return d2 + ")Z";
+    }
+    return d2 + ")" + descriptor_of_type(ret_type_name, &alias_names, &alias_binaries, &module_names, &module_values);
+}
+
+pub fn emit_and_write(fn_name: String, param_names: Vec<String>, body: Vec<Stmt>, class_name: String, binary_name: String, test_arg: Int, out_path: String) {
+    var cw = ClassWriter2::new(2); 
+    cg_visit_class_header(&mut cw, 61, 33, binary_name, "java/lang/Object", ["x"; 0]); 
+    cg_visit_source(&mut cw, binary_name + ".hotc");
+
+    let ctor = cg_visit_method_no_sig(&mut cw, 1, "<init>", "()V", ["x"; 0]);
+    ctor.visitCode();
+    ctor.visitVarInsn(25, 0); 
+    ctor.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false); 
+    ctor.visitInsn(177); 
+    ctor.visitMaxs(1, 1);
+    ctor.visitEnd();
+
+    let param_count = param_names.length();
+    var self_only_names = vec_of(fn_name); 
+    var self_only_descs = vec_of(int_descriptor(param_count));
+    var self_only_rettys = vec_of("Int");
+    var int_types = all_int_types(param_count);
+    let info = ProgramInfo { target: 17, fn_names: self_only_names, fn_descs_list: self_only_descs, fn_rettys_list: self_only_rettys, fn_param_types_list: vec_of(empty_str_vec4()), fn_param_names_list: vec_of(empty_str_vec4()), static_names: empty_str_vec4(), static_type_names: empty_str_vec4(), generic_fn_names: empty_str_vec4(), generic_fn_infer_idx: empty_int_vec(), generic_fn_infer_unwrap: empty_int_vec(), generic_fn_infer_idx2: empty_int_vec(), generic_fn_infer_unwrap2: empty_int_vec(), generic_struct_infer_names: empty_str_vec4(), generic_struct_infer_fields: empty_str_vec4(), generic_enum_infer_variant_names: empty_str_vec4(), generic_enum_infer_owner_names: empty_str_vec4(), generic_enum_infer_field_names: empty_str_vec4(), enum_names: empty_str_vec4(), struct_names: empty_str_vec4(), struct_field_names_list: empty_str_vec_vec(), struct_field_types_list: empty_str_vec_vec(), method_keys: empty_str_vec4(), method_descs_list: empty_str_vec4(), method_rettys_list: empty_str_vec4(), method_param_types_list: empty_str_vec_vec(), variant_owner_names: empty_str_vec4(), variant_owner_enums: empty_str_vec4(), variant_tag_keys: empty_str_vec4(), variant_tag_list: empty_int_vec(), extern_alias_names: empty_str_vec4(), extern_binary_names: empty_str_vec4(), extern_alias_is_interface: empty_int_vec(), extern_method_keys: empty_str_vec4(), extern_method_descs_list: empty_str_vec4(), extern_method_rettys_list: empty_str_vec4(), extern_method_static_list: empty_int_vec(), extern_method_ctor_list: empty_int_vec(), extern_method_param_types_list: empty_str_vec_vec(), extern_field_keys: empty_str_vec4(), extern_field_descs_list: empty_str_vec4(), extern_field_type_names_list: empty_str_vec4(), extern_field_static_list: empty_int_vec(), struct_extends_names: empty_str_vec4(), struct_extends_targets: empty_str_vec4(), variant_field_keys: empty_str_vec4(), variant_field_names_list: empty_str_vec_vec(), variant_field_types_list: empty_str_vec_vec(), module_names: empty_str_vec4(), module_values: empty_str_vec4(), interfaces_raw: empty_interface_vec_cg(), sendable_struct_names: empty_str_vec4(), tables: Vec<CodeGen> { data: [], len: 0 } };
+    let no_classpath = empty_str_vec4();
+    gen_fn(&mut cw, binary_name, fn_name, param_names, int_types, "Int", body, info, none_annotation2(), 9, &no_classpath); 
+
+    let main_mv = cg_visit_method_no_sig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
+    main_mv.visitCode();
+    main_mv.visitFieldInsn(178, "java/lang/System", "out", "Ljava/io/PrintStream;"); 
+    main_mv.visitIntInsn(17, test_arg); 
+    main_mv.visitMethodInsn(184, binary_name, fn_name, int_descriptor(param_count), false); 
+    main_mv.visitMethodInsn(182, "java/io/PrintStream", "println", "(I)V", false); 
+    main_mv.visitInsn(177); 
+    main_mv.visitMaxs(2, 1);
+    main_mv.visitEnd();
+
+    cw.visitEnd();
+    cg_write_class(cw, out_path);
+}
+
+pub fn materialize_delegated_methods(impls: Vec<ImplDecl>, interfaces: &Vec<InterfaceDecl>) -> Vec<ImplDecl> {
+    var out = empty_impl_decl_vec();
+    var i = 0;
+    while i < impls.length() {
+        let imd = impls.get(i);
+        let struct_name = imd.struct_name;
+        let static_methods = imd.static_methods;
+        let iface_opt = imd.interface_name;
+        let deleg_opt = imd.delegate_field;
+        var methods = imd.methods;
+        var has_iface = false;
+        var iface_name = "?";
+        if let Some { value: ifn3 } = iface_opt { has_iface = true; iface_name = ifn3; }
+        var has_deleg = false;
+        var deleg_field = "?";
+        if let Some { value: df } = deleg_opt { has_deleg = true; deleg_field = df; }
+        if has_iface && has_deleg {
+            let flat2 = flatten_interface_methods(&interfaces, iface_name);
+            var fi2 = 0;
+            while fi2 < flat2.length() {
+                let fm2 = flat2.get(fi2);
+                let fm2_name = fm2.name;
+                let fm2_params = fm2.params;
+                let fm2_ret_type = fm2.ret_type;
+                var already2 = false;
+                var mi2 = 0;
+                while mi2 < methods.length() {
+                    if methods.get(mi2).name == fm2_name { already2 = true; }
+                    mi2 = mi2 + 1;
+                }
+                if !already2 {
+                    var fwd_args = empty_expr_vec_cg();
+                    var pi2 = 0;
+                    while pi2 < fm2_params.length() {
+                        fwd_args.push(Ident { name: fm2_params.get(pi2).name });
+                        pi2 = pi2 + 1;
+                    }
+                    let fwd_call = MethodCall { recv: FieldAccess { obj: Ident { name: "self" }, field: deleg_field }, method: fm2_name, args: fwd_args };
+                    var fwd_body = empty_stmt_vec2();
+                    if fm2_ret_type == "Unit" {
+
+                        fwd_body.push(ExprStmt { expr: fwd_call, line: 0 });
+                    } else {
+                        fwd_body.push(Return { value: some_expr_cg(fwd_call), line: 0 });
+                    }
+                    methods.push(FnDecl { name: fm2_name, params: fm2_params, ret_type: some_string2(fm2_ret_type), body: fwd_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+                }
+                fi2 = fi2 + 1;
+            }
+        }
+        out.push(ImplDecl { struct_name: struct_name, methods: methods, static_methods: static_methods, interface_name: iface_opt, delegate_field: deleg_opt });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn materialize_default_methods(impls: Vec<ImplDecl>, interfaces: &Vec<InterfaceDecl>) -> Vec<ImplDecl> {
+    var out = empty_impl_decl_vec();
+    var i = 0;
+    while i < impls.length() {
+        let imd = impls.get(i);
+        let struct_name = imd.struct_name;
+        let static_methods = imd.static_methods;
+        let iface_opt = imd.interface_name;
+        var methods = imd.methods;
+        var has_iface = false;
+        var iface_name = "?";
+        if let Some { value: ifn2 } = iface_opt { has_iface = true; iface_name = ifn2; }
+        var final_iface_name = none_string2();
+        if has_iface {
+            final_iface_name = some_string2(iface_name);
+        }
+        if has_iface {
+            let flat = flatten_interface_methods(&interfaces, iface_name);
+            var fi = 0;
+            while fi < flat.length() {
+                let fm = flat.get(fi);
+                let fm_name = fm.name;
+                let fm_params = fm.params;
+                let fm_ret_type = fm.ret_type;
+                var has_default = false;
+                var default_body = empty_stmt_vec2();
+                if let Some { value: stmts } = fm.body { has_default = true; default_body = stmts; }
+                if has_default {
+                    var already = false;
+                    var mi = 0;
+                    while mi < methods.length() {
+                        if methods.get(mi).name == fm_name { already = true; }
+                        mi = mi + 1;
+                    }
+                    if !already {
+                        methods.push(FnDecl { name: fm_name, params: fm_params, ret_type: some_string2(fm_ret_type), body: default_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+                    }
+                }
+                fi = fi + 1;
+            }
+        }
+        out.push(ImplDecl { struct_name: struct_name, methods: methods, static_methods: static_methods, interface_name: final_iface_name, delegate_field: imd.delegate_field });
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn merge_fn_decl_vec_cg(a: Vec<FnDecl>, b: Vec<FnDecl>) -> Vec<FnDecl> {
+    var out = a;
+    var i = 0;
+    while i < b.length() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn materialize_extend_fns(extend_decls: Vec<ExtendDecl>, structs: &Vec<StructDecl>, interfaces: &Vec<InterfaceDecl>) -> Vec<FnDecl> {
+    var out = empty_fn_decl_vec2();
+    var i = 0;
+    while i < extend_decls.length() {
+        let ed = extend_decls.get(i);
+        let target = ed.target;
+        var self_type = "";
+        var target_known = false;
+        var si = 0;
+        while si < structs.length() {
+            if structs.get(si).name == target {
+                self_type = target;
+                target_known = true;
+            }
+            si = si + 1;
+        }
+        if !target_known {
+            var ii = 0;
+            while ii < interfaces.length() {
+                let ifd = interfaces.get(ii);
+                if ifd.name == target {
+                    if !ifd.is_open {
+                        throw CodegenError::new("codegen: 'extend " + target + "' -- interface '" + target + "' is not declared 'open'");
+                    }
+                    self_type = "dyn " + target;
+                    target_known = true;
+                }
+                ii = ii + 1;
+            }
+        }
+        if !target_known {
+            throw CodegenError::new("codegen: 'extend " + target + "' -- unknown struct or open interface '" + target + "'");
+        }
+        var mi = 0;
+        while mi < ed.methods.length() {
+            let m = ed.methods.get(mi);
+            let m2 = ed.methods.get(mi); 
+            let m3 = ed.methods.get(mi); 
+
+            var new_params = vec_of(Param { name: "self", type_name: self_type, is_ref: true, is_mut_ref: m3.self_is_mut });
+            var pi = 0;
+            while pi < m.params.length() {
+                new_params.push(m2.params.get(pi));
+                pi = pi + 1;
+            }
+
+            out.push(FnDecl { name: m.name, params: new_params, ret_type: m.ret_type, body: m.body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() });
+            mi = mi + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
