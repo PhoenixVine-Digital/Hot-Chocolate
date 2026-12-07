@@ -220,6 +220,9 @@ impl TyChecker {
 
             let saved_ret_ty = self.cur_ret_ty;
             self.cur_ret_ty = m.ret_type;
+            let saved_body_ret = self.body_ret_ty;
+            self.body_ret_ty = m.ret_type;
+            if m.ret_type == "Unit" { self.body_ret_ty = "?"; }
             var single_ret_handled = false;
             if body.length() == 1 {
                 match body.get(0) {
@@ -240,6 +243,7 @@ impl TyChecker {
                 self.check_block(body);
             }
             self.cur_ret_ty = saved_ret_ty;
+            self.body_ret_ty = saved_body_ret;
             self.pop_scope();
             return ty_from_name(target_type);
         }
@@ -265,6 +269,10 @@ impl TyChecker {
         if let Some { value: iface_methods } = iface_found {
             if iface_methods.length() != 1 {
                 self.error("method reference's target interface '" + iface_name + "' must have exactly one method, has " + JString::valueOf(iface_methods.length()));
+                return TyUnknown;
+            }
+            if let Some { value: _ov } = self.overloads.get(type_name + "::" + method) {
+                self.error("'" + type_name + "::" + method + "' is overloaded, so it cannot be used as a method reference; write a lambda that calls it");
                 return TyUnknown;
             }
             let m = iface_methods.get(0);
@@ -442,13 +450,19 @@ impl TyChecker {
             }
         }
         let args = self.resolve_named_args_chk(callee, args);
-        var arg_tys = self.check_args_lambda_aware(args);
+        let arg_tys = self.check_args_lambda_aware(args);
+        return self.check_call_typed(callee, args, arg_tys);
+    }
+
+    // `check_call` for arguments whose types are already known (an overloaded call looks at them before choosing)
+    fn check_call_typed(&mut self, callee: String, args: Vec<Expr>, arg_tys0: Vec<Ty>) -> Ty {
+        var arg_tys = arg_tys0;
         let found = self.fn_sigs.get(callee);
         if let Some { value: sig } = found {
             let expected_count = sig.param_types.length();
             let got_count = arg_tys.length();
             if expected_count != got_count {
-                self.error("'" + callee + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+                self.error("'" + overload_shown(callee) + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
             } else {
                 self.backfill_lambda_args_ty(&args, &sig.param_types, &mut arg_tys);
 
@@ -468,7 +482,7 @@ impl TyChecker {
                     let en = ty_name(expected);
                     let gn = ty_name(got);
                     if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
-                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + callee + "' expects " + en + ", got " + gn);
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(callee) + "' expects " + en + ", got " + gn);
                     } else if is_ranged_int_type_chk(en) && gn == "Int" {
 
                         match args.get(i) {
@@ -483,7 +497,7 @@ impl TyChecker {
                                     if value >= ahi { aout = true; }
                                 }
                                 if aout {
-                                    self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + callee + "' = " + JString::valueOf(value) + " is out of the declared range " + en);
+                                    self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(callee) + "' = " + JString::valueOf(value) + " is out of the declared range " + en);
                                 }
                             }
                             _ => {}
@@ -493,7 +507,7 @@ impl TyChecker {
                     if i < is_ref_list.length() { arg_is_ref = is_ref_list.get(i); }
                     if !arg_is_ref {
                         let ai2 = args.get(i);
-                        self.move_ctx = "arg|" + callee + "|" + JString::valueOf(i);
+                        if overload_shown(callee) == callee { self.move_ctx = "arg|" + callee + "|" + JString::valueOf(i); }
                         self.move_check_consumed(&ai2, gn);
                         self.move_ctx = "";
                     }
@@ -514,7 +528,7 @@ impl TyChecker {
                     }
                     i = i + 1;
                 }
-                self.check_borrow_rules(borrow_names, borrow_is_mut, borrow_present, "call to '" + callee + "'");
+                self.check_borrow_rules(borrow_names, borrow_is_mut, borrow_present, "call to '" + overload_shown(callee) + "'");
             }
 
             let call_rt_name = ty_name(sig.ret_type);
@@ -787,6 +801,8 @@ impl TyChecker {
         let moved_snapshot = self.snapshot_moved_state();
         let saved_ret_ty = self.cur_ret_ty;
         self.cur_ret_ty = "?";
+        let saved_body_ret = self.body_ret_ty;
+        self.body_ret_ty = "?";
         self.push_scope();
         var pi = 0;
         while pi < params.length() {
@@ -816,6 +832,7 @@ impl TyChecker {
         }
         self.pop_scope();
         self.cur_ret_ty = saved_ret_ty;
+        self.body_ret_ty = saved_body_ret;
         while self.errors.length() > saved_errors {
             self.errors.pop();
         }
@@ -885,7 +902,12 @@ impl TyChecker {
             if has_tp2m {
                 substituted_body = subst_stmt_list(substituted_body, tp2m, arg2m);
             }
-            var mono_decl = FnDecl { name: method, params: new_params, ret_type: some_string3(new_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: gm.self_is_mut, self_consumes: gm.self_consumes, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
+            // what the body is checked against: a method with no `->` returns nothing (the signature above says "Int" for it)
+            var declares_ret = false;
+            if let Some { value: _dr } = gm.ret_type { declares_ret = true; }
+            var body_ret = new_ret;
+            if !declares_ret { body_ret = "Unit"; }
+            var mono_decl = FnDecl { name: method, params: new_params, ret_type: some_string3(body_ret), body: substituted_body, type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: gm.self_is_mut, self_consumes: gm.self_consumes, type_param2: none_string3(), type_bounds2: empty_str_vec2() };
             let saved_vars = self.vars;
             let saved_scopes = self.var_scopes;
             let saved_moved = self.moved;
@@ -893,7 +915,11 @@ impl TyChecker {
             let saved_mut_capable = self.mut_capable;
             let saved_mut_capable_scopes = self.mut_capable_scopes;
             let saved_ret_ty = self.cur_ret_ty;
+            let saved_body_ret = self.body_ret_ty;
+            let saved_in_generic = self.in_generic_type_method;
+            self.in_generic_type_method = true;
             self.check_method(owner, mono_decl);
+            self.in_generic_type_method = saved_in_generic;
             self.vars = saved_vars;
             self.var_scopes = saved_scopes;
             self.moved = saved_moved;
@@ -901,6 +927,7 @@ impl TyChecker {
             self.mut_capable = saved_mut_capable;
             self.mut_capable_scopes = saved_mut_capable_scopes;
             self.cur_ret_ty = saved_ret_ty;
+            self.body_ret_ty = saved_body_ret;
         }
     }
 }

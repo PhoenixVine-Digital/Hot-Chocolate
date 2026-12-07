@@ -309,6 +309,14 @@ pub fn merge_doc_comment_vec(a: Vec<DocComment>, b: Vec<DocComment>) -> Vec<DocC
     return out;
 }
 
+// The lexer is Lexer.hotc plus LexerAuto.hotc (reading Java classes for `extern ... auto;`). A new file has to be listed here.
+pub fn merge_lexer_sources(prog: Program) -> Program {
+    var p = prog;
+    p = merge_program(p, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/lexer/LexerAuto.hotc"));
+    return p;
+}
+
 pub fn merge_parser_sources(prog: Program) -> Program {
     var p = prog;
     p = merge_program(p, parse_source_file("selfhost/parser/Parser.hotc"));
@@ -361,6 +369,7 @@ pub fn merge_driver_sources(prog: Program) -> Program {
     p = merge_program(p, parse_source_file("selfhost/Driver.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverSides.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverDoc.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverBindgen.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverSources.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverChecks.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverRewrites.hotc"));

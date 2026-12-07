@@ -27,6 +27,175 @@ impl TyChecker {
         return out;
     }
 
+    fn report_duplicate_method(&mut self, method: String, owner: String, is_static: Bool) {
+        var kind = "method";
+        if is_static { kind = "static method"; }
+        self.cur_fn = method;
+        self.cur_line = 0;
+        self.cur_span_start = -1;
+        self.cur_span_end = -1;
+        self.error("duplicate " + kind + " '" + method + "' on '" + owner + "': " + kind + "s of one name need different parameter types, also across its `impl` blocks and interfaces");
+    }
+
+    fn report_overload_problem(&mut self, method: String, owner: String, problem: String) {
+        self.cur_fn = method;
+        self.cur_line = 0;
+        self.cur_span_start = -1;
+        self.cur_span_end = -1;
+        self.error("cannot overload '" + method + "' on '" + owner + "': " + problem);
+    }
+
+    // `kind` of an overload set: 0 instance methods of `owner`, 1 its static methods, 2 free functions
+    fn overload_sig(&self, owner: String, member: String, kind: Int) -> Option<FnSig> {
+        if kind == 2 { return self.fn_sigs.get(member); }
+        if kind == 1 { return self.static_methods.get(owner + "#" + member); }
+        return self.methods.get(owner + "#" + member);
+    }
+
+    fn overload_written(&self, owner: String, method: String, kind: Int) -> String {
+        if kind == 2 { return method; }
+        if kind == 1 { return owner + "::" + method; }
+        return owner + "." + method;
+    }
+
+    fn overload_listing(&self, owner: String, method: String, members: &Vec<String>, kind: Int) -> String {
+        var out = "";
+        var i = 0;
+        while i < members.length() {
+            var types = "";
+            if let Some { value: sig } = self.overload_sig(owner, members.get(i), kind) {
+                var p = 0;
+                while p < sig.param_types.length() {
+                    if p > 0 { types = types + ", "; }
+                    types = types + ty_name(sig.param_types.get(p));
+                    p = p + 1;
+                }
+            }
+            if i > 0 { out = out + ", "; }
+            out = out + self.overload_written(owner, method, kind) + "(" + types + ")";
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // The member of an overload set a call means, or "" (after reporting why) when there is not exactly one. The count of arguments decides
+    // if it can; otherwise every argument's type must equal the parameter's. Nothing is converted and no member is preferred over another.
+    fn pick_overload(&mut self, owner: String, method: String, members: &Vec<String>, kind: Int, arg_tys: &Vec<Ty>) -> String {
+        let written = self.overload_written(owner, method, kind);
+        if self.in_generic_type_method {
+            self.error("'" + written + "' is overloaded: a method of a generic type cannot call it yet (call it from a function, or give the members different names)");
+            return "";
+        }
+        var by_count = empty_str_vec2();
+        var i = 0;
+        while i < members.length() {
+            if let Some { value: sig } = self.overload_sig(owner, members.get(i), kind) {
+                if sig.param_types.length() == arg_tys.length() { by_count.push(members.get(i)); }
+            }
+            i = i + 1;
+        }
+        if by_count.length() == 1 { return by_count.get(0); }
+        var given = "";
+        var unknown_at = -1;
+        var a = 0;
+        while a < arg_tys.length() {
+            if a > 0 { given = given + ", "; }
+            given = given + ty_name(arg_tys.get(a));
+            if ty_name(arg_tys.get(a)) == "?" && unknown_at < 0 { unknown_at = a; }
+            a = a + 1;
+        }
+        let listing = self.overload_listing(owner, method, members, kind);
+        if by_count.length() == 0 {
+            self.error("no '" + written + "' takes " + JString::valueOf(arg_tys.length()) + " argument(s); there is " + listing);
+            return "";
+        }
+        if unknown_at >= 0 {
+            self.error("cannot tell which '" + written + "' is meant: the type of argument " + JString::valueOf(unknown_at + 1) + " is not known here (there is " + listing + ")");
+            return "";
+        }
+        var j = 0;
+        while j < by_count.length() {
+            if let Some { value: sig2 } = self.overload_sig(owner, by_count.get(j), kind) {
+                var same = true;
+                var p = 0;
+                while p < arg_tys.length() {
+                    if ty_name(sig2.param_types.get(p)) != ty_name(arg_tys.get(p)) { same = false; }
+                    p = p + 1;
+                }
+                if same { return by_count.get(j); }
+            }
+            j = j + 1;
+        }
+        self.error("no '" + written + "' takes (" + given + "); there is " + listing);
+        return "";
+    }
+
+    fn check_overloaded_call(&mut self, e: &Expr, callee: String, args: Vec<Expr>, members: &Vec<String>) -> Ty {
+        var i = 0;
+        while i < args.length() {
+            match args.get(i) {
+                NamedArg { name, value } => {
+                    self.error("'" + callee + "' is overloaded, so its arguments cannot be named");
+                    return TyUnknown;
+                }
+                _ => {}
+            }
+            i = i + 1;
+        }
+        let arg_tys = self.check_args_lambda_aware(args);
+        let picked = self.pick_overload("", callee, members, 2, &arg_tys);
+        if picked == "" { return TyUnknown; }
+        ufcs_record(e, Call { callee: picked, args: copy_call_args(&args) });
+        return self.check_call_typed(picked, copy_call_args(&args), arg_tys);
+    }
+
+    // `x.name(..)` where `name` is an overloaded free function and `x` has no method of its own by that name: some member has to take
+    // `x`'s type first. Answers "" when this is not such a call.
+    fn overloaded_ufcs_name(&mut self, rn: String, method: String) -> String {
+        var found_set = false;
+        var takes_receiver = false;
+        if let Some { value: members } = self.overloads.get("fn#" + method) {
+            found_set = true;
+            var i = 0;
+            while i < members.length() {
+                if let Some { value: sig } = self.fn_sigs.get(members.get(i)) {
+                    if sig.param_types.length() > 0 && ty_name(sig.param_types.get(0)) == rn { takes_receiver = true; }
+                }
+                i = i + 1;
+            }
+        }
+        if !found_set { return ""; }
+        if let Some { value: _x } = self.externs.get(rn) { return ""; }
+        self.ensure_method_instantiated(rn, method);
+        if let Some { value: _m } = self.methods.get(rn + "#" + method) { return ""; }
+        var owner_base = rn;
+        if is_mono_name(rn) { owner_base = mono_base(rn); }
+        if let Some { value: _gm } = self.generic_method_templates.get(owner_base + "#" + method) { return ""; }
+        if takes_receiver { return method; }
+        // nothing takes it: say so for a receiver whose methods are all known here (an HC struct or enum, a number or a Bool)
+        var all_known = rn == "Int" || rn == "Bool" || rn == "Long" || rn == "Float" || rn == "Double";
+        if let Some { value: _s } = self.structs.get(rn) { all_known = true; }
+        if let Some { value: _e } = self.enum_variants.get(rn) { all_known = true; }
+        if all_known { self.error("no method '" + method + "' on '" + rn + "', and no '" + method + "' function takes it first"); }
+        return "";
+    }
+
+    fn check_overloaded_static(&mut self, e: &Expr, type_name: String, method: String, args: Vec<Expr>, members: &Vec<String>) -> Ty {
+        let arg_tys = self.check_args_lambda_aware(args);
+        let picked = self.pick_overload(type_name, method, members, 1, &arg_tys);
+        if picked == "" { return TyUnknown; }
+        ufcs_record(e, StaticCall { type_name: type_name, method: picked, args: copy_call_args(&args) });
+        return self.check_static_call_typed(type_name, picked, args, arg_tys);
+    }
+
+    fn report_static_instance_clash(&mut self, method: String, owner: String) {
+        self.cur_fn = method;
+        self.cur_line = 0;
+        self.cur_span_start = -1;
+        self.cur_span_end = -1;
+        self.error("'" + owner + "' has an instance method and a static method '" + method + "' with the same parameters and result: the JVM would see them as one method");
+    }
+
     fn register_method(&mut self, struct_name: String, f: FnDecl) {
         let key = struct_name + "#" + f.name;
         self.methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Int")) });
@@ -50,6 +219,7 @@ impl TyChecker {
 
         self.mark_mut_capable("self", f.self_is_mut);
         self.cur_ret_ty = opt_string_or2(f.ret_type, "Unit");
+        self.body_ret_ty = self.cur_ret_ty;
         var i = 0;
         while i < f.params.length() {
             let p = f.params.get(i);
@@ -63,14 +233,101 @@ impl TyChecker {
         self.check_block(f.body);
     }
 
+    // Which JVM-incompatible family a type belongs to, "" when that is not certain. Code generation returns a value as it is, so
+    // returning one family where another is declared produces a class the JVM refuses to load.
+    fn return_kind(&self, type_name: String) -> String {
+        var t = type_name;
+        if is_nullable_type_name(t) { t = strip_nullable(t); }
+        if t == "Int" || t == "Byte" || t == "Short" || t == "Char" || is_ranged_int_type_chk(t) { return "int"; }
+        if t == "Bool" { return "bool"; }
+        if t == "Long" { return "long"; }
+        if t == "Float" { return "float"; }
+        if t == "Double" { return "double"; }
+        if t == "Unit" { return "unit"; }
+        if t == "String" { return "string"; }
+        if is_array_type_name(t) { return "array"; }
+        if let Some { value: _s } = self.structs.get(t) { return "struct"; }
+        if let Some { value: _e } = self.enum_variants.get(t) { return "struct"; }
+        if let Some { value: _x } = self.externs.get(t) { return "extern"; }
+        return "";
+    }
+
+    // The name of an HC struct or enum, without the arguments of a generic one; "" for anything else.
+    fn data_type_base(&self, type_name: String) -> String {
+        var found = false;
+        if let Some { value: _s } = self.structs.get(type_name) { found = true; }
+        if let Some { value: _e } = self.enum_variants.get(type_name) { found = true; }
+        if !found { return ""; }
+        if is_mono_name(type_name) { return mono_base(type_name); }
+        return type_name;
+    }
+
+    // Two types a value certainly cannot pass between: different HC structs or enums, or arrays of such or of different kinds.
+    // The arguments of a generic type are not compared, since they are not always worked out here, and a Java type or an
+    // interface may stand for many things.
+    fn clearly_different(&self, declared: String, got: String) -> Bool {
+        var d = declared;
+        var g = got;
+        if is_nullable_type_name(d) { d = strip_nullable(d); }
+        if is_nullable_type_name(g) { g = strip_nullable(g); }
+        if d == g { return false; }
+        if is_array_type_name(d) && is_array_type_name(g) {
+            let de = array_elem_type_name(d);
+            let ge = array_elem_type_name(g);
+            let dk = self.return_kind(de);
+            let gk = self.return_kind(ge);
+            if dk == "" || gk == "" || dk == "extern" || gk == "extern" { return false; }
+            if dk != gk { return true; }
+            return self.clearly_different(de, ge);
+        }
+        let db = self.data_type_base(d);
+        let gb = self.data_type_base(g);
+        return db != "" && gb != "" && db != gb;
+    }
+
+    fn check_return_type(&mut self, got: String, is_null: Bool) {
+        let declared = self.body_ret_ty;
+        if declared == "?" { return; }
+        let want = self.return_kind(declared);
+        if is_null {
+            if want == "int" || want == "bool" || want == "long" || want == "float" || want == "double" {
+                self.error("cannot return null: the declared return type is " + declared);
+            }
+            return;
+        }
+        if got == "?" { return; }
+        if want == "unit" {
+            if got != "Unit" { self.error("nothing is declared to be returned, but 'return' gives " + got + " (add '-> " + got + "')"); }
+            return;
+        }
+        let have = self.return_kind(got);
+        if want == "" || have == "" { return; }
+        if want == have {
+            if self.clearly_different(declared, got) { self.error("cannot return " + got + ": the declared return type is " + declared); }
+            return;
+        }
+        // a Java type may well be a supertype of a String or of an HC struct
+        let want_ref = want == "string" || want == "array" || want == "struct" || want == "extern";
+        let have_ref = have == "string" || have == "array" || have == "struct" || have == "extern";
+        if want_ref && have_ref && (want == "extern" || have == "extern") { return; }
+        self.error("cannot return " + got + ": the declared return type is " + declared);
+    }
+
+    fn check_bare_return(&mut self) {
+        let declared = self.body_ret_ty;
+        if declared == "?" || declared == "Unit" { return; }
+        self.error("'return' needs a value: the declared return type is " + declared);
+    }
+
     fn check_returns_something(&mut self, name: String, ret_opt: Option<String>, body: &Vec<Stmt>) {
         var ret = "";
         if let Some { value: rv } = ret_opt { ret = rv; }
         if ret == "Unit" || ret == "" { return; }
         self.cur_fn = name;
+        let written = overload_shown(name);
         if body.length() == 0 {
             self.cur_line = 0;
-            self.error("fn '" + name + "' says it returns " + ret + " but its body is empty");
+            self.error("fn '" + written + "' says it returns " + ret + " but its body is empty");
             return;
         }
         if stmts_exit_chk(body) { return; }
@@ -79,7 +336,7 @@ impl TyChecker {
             _ => {}
         }
         self.cur_line = 0;
-        self.error("fn '" + name + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
+        self.error("fn '" + written + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
     }
 
     fn check_fn(&mut self, f: FnDecl) {
@@ -90,6 +347,7 @@ impl TyChecker {
         self.vars = registry_new("__init__", TyUnknown); 
         self.reset_var_scopes();
         self.cur_ret_ty = opt_string_or2(f.ret_type, "Unit");
+        self.body_ret_ty = self.cur_ret_ty;
         var i = 0;
         while i < f.params.length() {
             let p = f.params.get(i);
@@ -107,7 +365,7 @@ impl TyChecker {
         if !has_dt { return; }
         let dk = plain_kind_chk(dt_str);
         let vk = plain_kind_chk(gn);
-        if dk != "" && vk != "" && dk != vk {
+        if (dk != "" && vk != "" && dk != vk) || self.clearly_different(dt_str, gn) {
             self.error("cannot assign " + gn + " to '" + name + "' of declared type " + dt_str);
         }
     }

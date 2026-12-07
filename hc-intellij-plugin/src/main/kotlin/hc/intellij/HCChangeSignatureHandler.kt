@@ -139,6 +139,8 @@ fun applyChangeSignature(project: Project, fnDecl: PsiElement, model: HCChangeSi
     val edits = mutableListOf(TextEdit(currentFnDecl.containingFile, com.intellij.openapi.util.TextRange(sigStart, sigEnd), sigReplacement))
 
     for (ref in ReferencesSearch.search(nameIdent).findAll()) {
+        // a call that could be another overload is left alone rather than rewritten on a guess
+        if (ref is com.intellij.psi.PsiPolyVariantReference) continue
         val argList = HcChangeSig.argList(ref.element) ?: continue
         val newArgsText = HcChangeSig.callArgs(argList, model)
         val innerRange = com.intellij.openapi.util.TextRange(argList.textRange.startOffset + 1, argList.textRange.endOffset - 1)

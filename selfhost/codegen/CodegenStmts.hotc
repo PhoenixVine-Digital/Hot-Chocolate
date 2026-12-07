@@ -169,7 +169,7 @@ impl CodeGen {
                         _ => {}
                     }
                 } else {
-                    let vty = self.gen_expr(Call { callee: callee, args: args });
+                    let vty = self.gen_expr(result_expr);
                     vec_ty = self.comp_push_top(declared_type, result_slot, vty);
                 }
             }

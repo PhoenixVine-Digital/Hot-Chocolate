@@ -17,8 +17,12 @@ data class HCParamInfo(val paramTexts: List<String>)
 class HCParameterInfoHandler : ParameterInfoHandler<PsiElement, HCParamInfo> {
     override fun findElementForParameterInfo(context: CreateParameterInfoContext): PsiElement? {
         val argList = findArgListAt(context.file, context.offset) ?: return null
-        val fnDecl = resolveCalleeFnDecl(argList.parent ?: return null) ?: return null
-        context.itemsToShow = arrayOf(HCParamInfo(paramTextsOf(fnDecl)))
+        val call = argList.parent ?: return null
+        // every overload of the name, or the one declaration the call resolves to
+        val overloads = HcOverloads.callMembers(call, context.file)
+        val decls = if (overloads.size > 1) overloads else listOfNotNull(resolveCalleeFnDecl(call))
+        if (decls.isEmpty()) return null
+        context.itemsToShow = decls.map { HCParamInfo(paramTextsOf(it)) }.toTypedArray()
         return argList
     }
 
@@ -35,7 +39,7 @@ class HCParameterInfoHandler : ParameterInfoHandler<PsiElement, HCParamInfo> {
 
     override fun updateUI(p: HCParamInfo, context: ParameterInfoUIContext) {
         if (p.paramTexts.isEmpty()) {
-            context.setupUIComponentPresentation("<no parameters>", -1, -1, false, false, false, context.defaultParameterColor)
+            context.setupUIComponentPresentation("<no parameters>", -1, -1, context.currentParameterIndex > 0, false, false, context.defaultParameterColor)
             return
         }
         val text = p.paramTexts.joinToString(", ")
@@ -46,7 +50,8 @@ class HCParameterInfoHandler : ParameterInfoHandler<PsiElement, HCParamInfo> {
             start = p.paramTexts.subList(0, index).sumOf { it.length + 2 }
             end = start + p.paramTexts[index].length
         }
-        context.setupUIComponentPresentation(text, start, end, false, false, false, context.defaultParameterColor)
+        // an overload with too few parameters for the argument being typed is greyed out
+        context.setupUIComponentPresentation(text, start, end, index >= p.paramTexts.size, false, false, context.defaultParameterColor)
     }
 }
 

@@ -77,6 +77,7 @@ impl TyChecker {
                             t_sl = self.check_struct_lit(sname, sfnames, sfvals, sgbase, none_string3());
                         }
                         gn = ty_name(t_sl);
+                        self.check_let_declared_kind(name, dt_str, has_dt, gn);
                         var final_ty_sl = ty_from_name(gn);
                         if has_dt && is_dyn_type_name_chk(dt_str) {
                             if gn != "?" && self.is_arg_type_mismatch(dt_str, gn) {
@@ -169,6 +170,13 @@ impl TyChecker {
                     
                     self.move_check_consumed(&v, rt_name);
 
+                    var returns_null = false;
+                    match v {
+                        NullLit => { returns_null = true; }
+                        _ => {}
+                    }
+                    self.check_return_type(rt_name, returns_null);
+
                     if is_ranged_int_type_chk(self.cur_ret_ty) && rt_name == "Int" {
                         match v {
                             IntLit { value: rv } => {
@@ -190,6 +198,8 @@ impl TyChecker {
                     }
                   }
                   }
+                } else {
+                    self.check_bare_return();
                 }
             }
             If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {

@@ -113,6 +113,9 @@ pub struct TyChecker {
     loop_depth: Int,
 
     cur_ret_ty: String,
+    // what the enclosing function or lambda really returns, for checking `return` ("?" when that is not known). `cur_ret_ty` is also
+    // borrowed as a type hint while a `let` with a declared type checks its value, so it cannot be used for that.
+    body_ret_ty: String,
 
     variant_field_info: Registry<StructInfo>,
 
@@ -150,6 +153,10 @@ pub struct TyChecker {
     move_sites: Registry<String>,
     
     consuming_methods: Registry<Bool>,
+    // "Type#name" (static: "Type::name") -> the internal names of an overload set's members; see `resolve_overload_names`
+    overloads: Registry<Vec<String>>,
+    // checking the body of a method of a generic type; the code generator makes its own copy of it, which would not see an overload choice
+    in_generic_type_method: Bool,
     move_ctx: String,
 
     fn_mono_decls: Registry<FnDecl>,
@@ -231,7 +238,7 @@ pub fn checker_new() -> TyChecker {
     var add_component_types = empty_str_vec2();
     var remove_component_types = empty_str_vec2();
     var queried_component_types = empty_str_vec2();
-    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), move_ctx: "", last_generic_mono: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2() };
+    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", body_ret_ty: "?", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), overloads: registry_new("__init__", empty_str_vec2()), in_generic_type_method: false, move_ctx: "", last_generic_mono: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2() };
 }
 
 pub fn empty_bool_vec_chk() -> Vec<Bool> {
@@ -500,6 +507,24 @@ pub fn stmt_list_exits_chk(body: &Vec<Stmt>) -> Bool {
 pub fn is_nullable_type_name(name: String) -> Bool {
     if name.length() < 2 { return false; }
     return name.codePointAt(name.length() - 1) == 63; 
+}
+
+// the same argument expressions in a list of their own, for a rewritten call that outlives the check of the written one
+pub fn copy_call_args(args: &Vec<Expr>) -> Vec<Expr> {
+    var out = empty_expr_vec3();
+    var i = 0;
+    while i < args.length() {
+        out.push(args.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// `button~2`, the internal name of an overload set's member, as it was written
+pub fn overload_shown(name: String) -> String {
+    let at = name.indexOf("~");
+    if at > 0 { return name.substring(0, at); }
+    return name;
 }
 
 pub fn strip_nullable(name: String) -> String {
@@ -920,27 +945,29 @@ impl TyChecker {
     }
 
     fn error(&mut self, msg: String) {
+        // inside an overloaded method the function is known by its internal name; report the written one
+        let shown_fn = overload_shown(self.cur_fn);
         if check_only_mode {
             
             var el = self.cur_line;
-            if el == 0 && self.cur_fn != "" { el = fn_decl_line(self.cur_fn); }
+            if el == 0 && self.cur_fn != "" { el = fn_decl_line(shown_fn); }
             self.errors.push("@@{self.cur_fn}@@{el}@@{self.cur_span_start}:{self.cur_span_end}@@{msg}");
-        } else if self.cur_fn != "" && LIB_FNS.contains("," + self.cur_fn + ",") {
-            self.errors.push("in library code (fn " + self.cur_fn + ", used by your program): " + msg);
-        } else if self.cur_line == 0 && self.cur_fn != "" && fn_decl_line(self.cur_fn) > 0 {
+        } else if self.cur_fn != "" && LIB_FNS.contains("," + shown_fn + ",") {
+            self.errors.push("in library code (fn " + shown_fn + ", used by your program): " + msg);
+        } else if self.cur_line == 0 && self.cur_fn != "" && fn_decl_line(shown_fn) > 0 {
             
-            let dl = fn_decl_line(self.cur_fn);
+            let dl = fn_decl_line(shown_fn);
             if CHECK_FILE != "" {
                 self.errors.push(CHECK_FILE + ":{dl}: " + msg);
             } else {
-                self.errors.push("line {dl} (fn " + self.cur_fn + "): " + msg);
+                self.errors.push("line {dl} (fn " + shown_fn + "): " + msg);
             }
         } else if self.cur_line > 0 {
             
             if CHECK_FILE != "" {
                 self.errors.push(CHECK_FILE + ":{self.cur_line}: " + msg);
             } else if self.cur_fn != "" {
-                self.errors.push("line {self.cur_line} (fn " + self.cur_fn + "): " + msg);
+                self.errors.push("line {self.cur_line} (fn " + shown_fn + "): " + msg);
             } else {
                 self.errors.push("line {self.cur_line}: " + msg);
             }
@@ -983,6 +1010,9 @@ impl TyChecker {
                 if callee == "__set_of" || callee == "__map_of" {
                     return self.check_collection_comprehension(callee, args);
                 }
+                if let Some { value: members } = self.overloads.get("fn#" + callee) {
+                    return self.check_overloaded_call(e, callee, copy_call_args(&args), &members);
+                }
                 self.last_generic_mono = "";
                 let call_ty = self.check_call(callee, args);
                 if self.last_generic_mono != "" {
@@ -1024,6 +1054,9 @@ impl TyChecker {
                     }
                     ufcs_record(e, static_call);
                     return static_ty;
+                }
+                if let Some { value: members } = self.overloads.get(type_name + "::" + method) {
+                    return self.check_overloaded_static(e, type_name, method, copy_call_args(&args), &members);
                 }
                 return self.check_static_call(type_name, method, args);
             }
@@ -1089,12 +1122,17 @@ extern class JClassRefX = "java.lang.Class" {
     fn getConstructors(&self) -> [JConstructorRefX];
 
     fn getDeclaredConstructors(&self) -> [JConstructorRefX];
+    fn getSimpleName(&self) -> String;
+    fn getFields(&self) -> [JFieldRefX];
 }
 extern class JMethodRefX = "java.lang.reflect.Method" {
     fn getName(&self) -> String;
     fn getParameterTypes(&self) -> [JClassRefX];
     fn getReturnType(&self) -> JClassRefX;
     fn getModifiers(&self) -> Int;
+    fn isBridge(&self) -> Bool;
+    fn isSynthetic(&self) -> Bool;
+    fn getDeclaringClass(&self) -> JClassRefX;
 }
 extern class JConstructorRefX = "java.lang.reflect.Constructor" {
     fn getParameterTypes(&self) -> [JClassRefX];
@@ -1108,6 +1146,7 @@ extern class JModifierRefX = "java.lang.reflect.Modifier" {
 extern class JClassNotFoundRefX = "java.lang.ClassNotFoundException" {}
 extern class JNoSuchFieldRefX = "java.lang.NoSuchFieldException" {}
 extern class JFieldRefX = "java.lang.reflect.Field" {
+    fn getName(&self) -> String;
     fn getType(&self) -> JClassRefX;
     fn getModifiers(&self) -> Int;
 }

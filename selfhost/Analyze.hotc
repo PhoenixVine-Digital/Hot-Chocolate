@@ -220,6 +220,8 @@ fn analyze_register_fns(files: &mut Registry<Int>, p: &Program, file: Int) {
     var i = 0;
     while i < p.fns.length() {
         files.register(p.fns.get(i).name, file);
+        // an overload set's members are told apart by their internal names, which the checker reports
+        files.register(overload_internal_name(&p.fns.get(i), false), file);
         i = i + 1;
     }
     var j = 0;
@@ -228,11 +230,13 @@ fn analyze_register_fns(files: &mut Registry<Int>, p: &Program, file: Int) {
         var k = 0;
         while k < im.methods.length() {
             files.register(im.methods.get(k).name, file);
+            files.register(overload_internal_name(&im.methods.get(k), false), file);
             k = k + 1;
         }
         var m = 0;
         while m < im.static_methods.length() {
             files.register(im.static_methods.get(m).name, file);
+            files.register(overload_internal_name(&im.static_methods.get(m), true), file);
             m = m + 1;
         }
         j = j + 1;

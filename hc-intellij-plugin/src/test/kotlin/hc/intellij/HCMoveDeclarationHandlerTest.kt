@@ -133,6 +133,10 @@ class HCMoveDeclarationHandlerTest : BasePlatformTestCase() {
                     .firstOrNull { it.node?.elementType in declKinds && it.parent === livePsiFile } ?: break
                 val destFile = myFixture.addFileToProject("sweep$i/dest${destIdx++}.hotc", "")
                 moveTopLevelDeclaration(project, decl, destFile)
+                // Saving strips trailing whitespace, which edits the document again. Left to the end of the test, that happens to every
+                // destination file at once and trips IntelliJ's "too many uncommitted documents" check, which breaks the tests after this one.
+                com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
+                com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
             }
         }
     }

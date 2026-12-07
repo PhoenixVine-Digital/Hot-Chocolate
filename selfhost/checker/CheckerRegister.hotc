@@ -292,6 +292,7 @@ impl TyChecker {
         if let Some { value: f1v } = f1 { return true; }
         let f2 = self.generic_fn_templates.get(target);
         if let Some { value: f2v } = f2 { return true; }
+        if let Some { value: _ov } = self.overloads.get("fn#" + target) { return true; }
         let e1 = self.enum_variants.get(target);
         if let Some { value: e1v } = e1 { return true; }
         let e2 = self.generic_enum_templates.get(target);
@@ -434,6 +435,7 @@ impl TyChecker {
             let saved_mut_capable = self.mut_capable;
             let saved_mut_capable_scopes = self.mut_capable_scopes;
             let saved_ret_ty = self.cur_ret_ty;
+            let saved_body_ret = self.body_ret_ty;
             self.fn_mono_decls.register(name, mono_decl);
             let mono_checked = self.fn_mono_decls.get(name);
             if let Some { value: mono_decl_checked } = mono_checked { self.check_fn(mono_decl_checked); }
@@ -444,6 +446,7 @@ impl TyChecker {
             self.mut_capable = saved_mut_capable;
             self.mut_capable_scopes = saved_mut_capable_scopes;
             self.cur_ret_ty = saved_ret_ty;
+            self.body_ret_ty = saved_body_ret;
         }
     }
 

@@ -39,6 +39,9 @@ extern class TiRefs = "hc.intellij.HCReferencesKt" {
     static fn filesInScope(file: TiFile) -> TiList;
     static fn implTargetStructName(implDecl: TiElem) -> String?;
     static fn binaryOpText(expr: TiElem) -> String?;
+    static fn isLibraryElement(element: TiElem) -> Bool;
+    static fn kept(file: TiFile, key: String) -> TiObj?;
+    static fn keep(file: TiFile, key: String, value: TiObj);
 }
 extern class TiTokenKind = "com.intellij.psi.TokenType" {
     static WHITE_SPACE: TiType;

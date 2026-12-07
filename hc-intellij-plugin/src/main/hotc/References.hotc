@@ -444,6 +444,11 @@ fn rf_method_call_targets(method_call: &TiElem, file: &TiFile) -> Vec<RfPair> {
     let method_ident = kids.get(dot + 1);
     let fn_decl = rf_enclosing_fn_decl(method_call);
     let struct_name = rf_receiver_base_type(&receiver, &fn_decl, rf_enclosing_impl_target(method_call));
+    // several of the name (or a free function taking the receiver first): pick by the arguments
+    let set = ov_method_set(method_call, file);
+    if set.members.length() > 0 {
+        return ov_name_pairs(&method_ident, &ov_choose(&set.members, method_call, set.receiver_type, file));
+    }
     var target = rf_no_elems();
     if struct_name.length() > 0 { target = rf_find_method_decl(struct_name, method_ident.getText(), file); } else { target = rf_unique_method(method_ident.getText(), file); }
     
@@ -461,6 +466,13 @@ fn rf_static_call_targets(static_call: &TiElem, file: &TiFile) -> Vec<RfPair> {
     if idents.length() > 1 {
         let method = idents.get(1);
         
+        let statics = ov_static_set(static_call, file);
+        if statics.length() > 1 {
+            let chosen = ov_name_pairs(&method, &ov_choose(&statics, static_call, "", file));
+            var c = 0;
+            while c < chosen.length() { out.push(rf_pair(&chosen.get(c).ident, &chosen.get(c).target)); c = c + 1; }
+            return out;
+        }
         var target = rf_find_method_decl(alias.getText(), method.getText(), file);
         if target.length() == 0 { target = rf_find_method_fallback_fn(alias.getText(), method.getText(), file); }
         if target.length() > 0 { out.push(rf_pair(&method, &target.get(0))); }
@@ -522,6 +534,12 @@ fn rf_ident_targets(element: &TiElem, file: &TiFile) -> Vec<RfPair> {
     if ti_is(element, Et::REF_EXPR) {
         let ident = ti_first_of(element, Tt::IDENT);
         if ident.length() == 0 { return rf_no_pairs(); }
+        if ov_is_callee(element) {
+            // a call names a function, never a variable that happens to share the name
+            let members = ov_free_fns(ident.get(0).getText(), file);
+            let call = ti_parent(element);
+            if members.length() > 0 { return ov_name_pairs(&ident.get(0), &ov_choose(&members, &call.get(0), "", file)); }
+        }
         return rf_one(&ident.get(0), &rf_resolve_value_ref(&ident.get(0), element, file));
     }
     if ti_is(element, Et::TYPE_REF) {

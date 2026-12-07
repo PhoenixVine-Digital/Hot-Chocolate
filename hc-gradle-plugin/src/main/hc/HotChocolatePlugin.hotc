@@ -211,6 +211,7 @@ pub struct HotChocolateExtension {
     sources: Vec<GObject>,
     dirs: Vec<GObject>,
     groups: Vec<Vec<GObject>>,
+    cp: Vec<GObject>,
 }
 impl HotChocolateExtension {
     fn getCompilerHome(&self) -> JFile? { return self.homeDir; }
@@ -226,6 +227,14 @@ impl HotChocolateExtension {
     fn setSide(&mut self, name: String) { self.sideName = name; }
     fn getLoaderEntry(&self) -> Bool { return self.loader; }
     fn setLoaderEntry(&mut self, on: Bool) { self.loader = on; }
+
+    // Jars (or folders, or a configuration such as `configurations.compileClasspath`) whose real classes the compiler checks every `extern`
+    // declaration against: a wrong signature then fails the build instead of failing at run time. The JDK is always checked.
+    @"java.lang.SafeVarargs"
+    fn classpath(&mut self, paths: [GObject]) {
+        var i = 0;
+        while i < paths.length { self.cp.push(paths[i]); i = i + 1; }
+    }
 
     fn source(&mut self, path: GObject) { self.sources.push(path); }
     
@@ -292,11 +301,15 @@ fn extract_stdlib(classpath: &GFileCollection, dest: String) {
     }
 }
 
-fn compile_args(pkg: String, side: String, path: String) -> JArrayList {
+fn compile_args(pkg: String, side: String, cp: String, path: String) -> JArrayList {
     let args = JArrayList::new();
     if side.length() > 0 {
         let flag = args.add("--side" as GObject);
         let name = args.add(side as GObject);
+    }
+    if cp.length() > 0 {
+        let flag = args.add("--classpath" as GObject);
+        let value = args.add(cp as GObject);
     }
     if pkg.length() > 0 {
         let flag = args.add("--package" as GObject);
@@ -342,7 +355,7 @@ fn register_compile(project: &GProject, ext: &HotChocolateExtension, kind: Int, 
         t.getMainClass().set("SelfhostCLI" as GObject);
         var source = paths.get(0).getAbsolutePath();
         if kind == 2 { source = staging; }
-        let a = t.setArgs(compile_args(text_or_empty(ext.packageName), text_or_empty(ext.sideName), source) as JList);
+        let a = t.setArgs(compile_args(text_or_empty(ext.packageName), text_or_empty(ext.sideName), "", source) as JList);
         t.setWorkingDir(JFile::new(ext.outputPath) as GObject);
         let first = t.doFirst(|task| {
             if kind == 2 {
@@ -362,6 +375,14 @@ fn register_compile(project: &GProject, ext: &HotChocolateExtension, kind: Int, 
             }
             let made = JFile::new(ext.outputPath).mkdirs();
             extract_stdlib(compilerClasspath, ext.outputPath);
+            // resolved only now, when the task runs: a configuration cannot be read while the build is still being configured
+            if ext.cp.length() > 0 {
+                var items = [ext.cp.get(0); ext.cp.length()];
+                var ci = 0;
+                while ci < ext.cp.length() { items[ci] = ext.cp.get(ci); ci = ci + 1; }
+                let joined = project.files(items) as GFileCollection;
+                let again = t.setArgs(compile_args(text_or_empty(ext.packageName), text_or_empty(ext.sideName), joined.getAsPath(), source) as JList);
+            }
         });
     });
 }
@@ -571,7 +592,7 @@ impl GPlugin for HotChocolatePlugin {
         let output = project.getLayout().getBuildDirectory().dir("hc-classes").get() as GDirectory;
         let ext = HotChocolateExtension {
             homeDir: null, versionText: null, outputPath: output.getAsFile().getPath(), packageName: null, loader: false, sideName: null,
-            sources: Vec<GObject> { data: [], len: 0 }, dirs: Vec<GObject> { data: [], len: 0 }, groups: Vec<Vec<GObject>> { data: [], len: 0 },
+            sources: Vec<GObject> { data: [], len: 0 }, dirs: Vec<GObject> { data: [], len: 0 }, groups: Vec<Vec<GObject>> { data: [], len: 0 }, cp: Vec<GObject> { data: [], len: 0 },
         };
         project.getExtensions().add("hotChocolate", ext as GObject);
         project.afterEvaluate(|p| { configure_project(&project, &ext); });

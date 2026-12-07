@@ -182,7 +182,13 @@ pub struct Lexer {
     ends: Vec<Int>,
 }
 
+// The compiler's lexer: `extern ... auto;` lines are expanded first (LexerAuto.hotc), so the tokens can run past the end of the text given.
 pub fn lexer_new(src: String) -> Lexer {
+    return lexer_new_raw(expand_auto_externs(src));
+}
+
+// The text exactly as it is. For an editor, whose tokens must cover the file's own characters and nothing else.
+pub fn lexer_new_raw(src: String) -> Lexer {
     return Lexer { src: src, pos: 0, line: 1, keywords: build_keywords(), starts: empty_int_vec_lex(), ends: empty_int_vec_lex() };
 }
 

@@ -32,7 +32,13 @@ impl TyChecker {
     }
 
     fn check_static_call(&mut self, type_name: String, method: String, args: Vec<Expr>) -> Ty {
-        var arg_tys = self.check_args_lambda_aware(args);
+        let arg_tys = self.check_args_lambda_aware(args);
+        return self.check_static_call_typed(type_name, method, args, arg_tys);
+    }
+
+    // `check_static_call` for arguments whose types are already known (an overloaded call looks at them before choosing)
+    fn check_static_call_typed(&mut self, type_name: String, method: String, args: Vec<Expr>, arg_tys0: Vec<Ty>) -> Ty {
+        var arg_tys = arg_tys0;
         let key = type_name + "#" + method;
         let cls_found = self.externs.get(type_name);
         var cls_known = false;
@@ -132,7 +138,7 @@ impl TyChecker {
             let expected_count = sig.param_types.length();
             let got_count = arg_tys.length();
             if expected_count != got_count {
-                self.error("'" + method + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+                self.error("'" + overload_shown(method) + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
             } else {
 
                 let is_ref_found3 = self.static_method_param_is_ref.get(key);
@@ -151,7 +157,7 @@ impl TyChecker {
                     let en = ty_name(expected);
                     let gn = ty_name(got);
                     if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
-                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + en + ", got " + gn);
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(method) + "' expects " + en + ", got " + gn);
                     }
                     var arg_is_ref3 = true;
                     if i < is_ref_list3.length() { arg_is_ref3 = is_ref_list3.get(i); }
@@ -176,7 +182,7 @@ impl TyChecker {
                     }
                     i = i + 1;
                 }
-                self.check_borrow_rules(borrow_names3, borrow_is_mut3, borrow_present3, "call to '" + method + "'");
+                self.check_borrow_rules(borrow_names3, borrow_is_mut3, borrow_present3, "call to '" + overload_shown(method) + "'");
             }
             return sig.ret_type;
         }
@@ -355,8 +361,8 @@ impl TyChecker {
                     }
                     if !infer { rn = expected_elem; }
                 } else {
-                    let ce = Call { callee: callee, args: args };
-                    let rt2 = self.check_expr(&ce);
+                    // the node itself, not a copy: an overloaded or generic call is recorded against it for codegen
+                    let rt2 = self.check_expr(&result_expr);
                     rn = ty_name(rt2);
                 }
             }

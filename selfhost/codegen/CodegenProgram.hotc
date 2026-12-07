@@ -1,5 +1,223 @@
 module hc.selfhost.codegen;
 
+// The parameter and return types of a method as written, for telling whether two of one name would be the same method in the class file.
+pub fn jvm_clash_signature(f: &FnDecl) -> String {
+    var out = opt_string_or2(f.ret_type, "Int");
+    var i = 0;
+    while i < f.params.length() {
+        out = out + "," + f.params.get(i).type_name;
+        i = i + 1;
+    }
+    return out;
+}
+
+// Overloading: free functions, or methods (or static methods) of one type, of one name, told apart by their parameter types. Each member gets
+// an internal name made of its parameter types (`button~String,Int`; static ones `button~s~String`) so that everything after this sees
+// ordinary functions, and `checker.overloads` lists the members under the written name. The checker picks one per call and records the rewritten call (as it does for UFCS), which is what the
+// code generator then emits. A name with a single method is left exactly as it is.
+pub fn overload_signature(f: &FnDecl) -> String {
+    let types = param_types_of(f.params);
+    var out = "(";
+    var i = 0;
+    while i < types.length() {
+        if i > 0 { out = out + ", "; }
+        out = out + ty_name(types.get(i));
+        i = i + 1;
+    }
+    return out + ")";
+}
+
+// The internal name of a member of an overload set. It depends only on the declaration, so tools can work it out without compiling.
+// The replaced characters are ones the JVM does not allow in a method name, or that mean something in an HC name.
+pub fn overload_internal_name(f: &FnDecl, is_static: Bool) -> String {
+    let sig = overload_signature(f);
+    var types = sig.substring(1, sig.length() - 1);
+    types = types.replace(", ", ",").replace("[", "(").replace(".", "_").replace("/", "_").replace(";", "_");
+    types = types.replace("<", "{").replace(">", "}").replace("$", "_");
+    var mark = "~";
+    if is_static { mark = "~s~"; }
+    return f.name + mark + types;
+}
+
+pub fn renamed_fn(f: &FnDecl, name: String) -> FnDecl {
+    return FnDecl { name: name, params: f.params, ret_type: f.ret_type, body: f.body, type_param: f.type_param, type_bounds: f.type_bounds, self_is_mut: f.self_is_mut, self_consumes: f.self_consumes, type_param2: f.type_param2, type_bounds2: f.type_bounds2 };
+}
+
+// Free functions: the names declared more than once (the driver has already refused the sets that cannot work) get internal names.
+pub fn resolve_fn_overload_names(fns: Vec<FnDecl>, checker: &mut TyChecker) -> Vec<FnDecl> {
+    var counts = registry_new("__init__", 0);
+    var i = 0;
+    while i < fns.length() {
+        let name = fns.get(i).name;
+        var n = 0;
+        if let Some { value: have } = counts.get(name) { n = have; }
+        counts.register(name, n + 1);
+        i = i + 1;
+    }
+    var out = empty_fn_decl_vec2();
+    var k = 0;
+    while k < fns.length() {
+        let f = fns.get(k);
+        var n = 0;
+        if let Some { value: have } = counts.get(f.name) { n = have; }
+        if n > 1 {
+            let key = "fn#" + f.name;
+            var members = empty_str_vec4();
+            if let Some { value: have } = checker.overloads.get(key) { members = have; }
+            let internal = overload_internal_name(&f, false);
+            members.push(internal);
+            checker.overloads.register(key, members);
+            out.push(renamed_fn(&f, internal));
+        } else {
+            out.push(fns.get(k));
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+// names the language itself looks up (operators, printing, equality, closing), which therefore have to stay single
+pub fn overload_name_is_reserved(name: String) -> Bool {
+    return ",add,sub,mul,div,rem,neg,eq,equals,compare,compareTo,hash,hashCode,toString,close,".contains("," + name + ",");
+}
+
+pub fn collect_overload_signatures(sigs: &mut Registry<Vec<String>>, key: String, f: &FnDecl) {
+    var list = empty_str_vec4();
+    if let Some { value: have } = sigs.get(key) { list = have; }
+    list.push(overload_signature(f));
+    sigs.register(key, list);
+}
+
+// two or more methods under the key, no two with the same parameter types (identical ones stay a duplicate method error)
+pub fn is_overload_set(sigs: &Registry<Vec<String>>, key: String) -> Bool {
+    if let Some { value: list } = sigs.get(key) {
+        if list.length() < 2 { return false; }
+        var i = 0;
+        while i < list.length() {
+            var j = i + 1;
+            while j < list.length() {
+                if list.get(i) == list.get(j) { return false; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+pub fn rename_overload(f: &FnDecl, key: String, checker: &mut TyChecker, is_static: Bool) -> FnDecl {
+    var members = empty_str_vec4();
+    if let Some { value: have } = checker.overloads.get(key) { members = have; }
+    let internal = overload_internal_name(f, is_static);
+    members.push(internal);
+    checker.overloads.register(key, members);
+    return renamed_fn(f, internal);
+}
+
+pub fn check_overload_member(f: &FnDecl, owner: String, in_interface: Bool, on_generic_type: Bool, annotated: &Vec<String>, checker: &mut TyChecker, reported: &mut Registry<Bool>) {
+    var problem = "";
+    if overload_name_is_reserved(f.name) { problem = "the language itself calls a method of this name"; }
+    if in_interface { problem = "one of them implements an interface method"; }
+    if on_generic_type { problem = "the type is generic"; }
+    var is_generic_method = false;
+    if let Some { value: _tp } = f.type_param { is_generic_method = true; }
+    if let Some { value: _hoisted } = checker.generic_fn_templates.get(owner + "__" + f.name) { is_generic_method = true; }
+    if is_generic_method { problem = "one of them is generic"; }
+    var i = 0;
+    while i < annotated.length() {
+        if annotated.get(i) == owner + "." + f.name { problem = "one of them has an annotation"; }
+        i = i + 1;
+    }
+    if problem == "" { return; }
+    let once = owner + "#" + f.name;
+    if let Some { value: _done } = reported.get(once) { return; }
+    reported.register(once, true);
+    checker.report_overload_problem(f.name, owner, problem);
+}
+
+pub fn resolve_overload_names(impls: Vec<ImplDecl>, checker: &mut TyChecker, annotated: &Vec<String>) -> Vec<ImplDecl> {
+    var sigs = registry_new("__init__", empty_str_vec4());
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        var mi = 0;
+        while mi < im.methods.length() {
+            let m = im.methods.get(mi);
+            collect_overload_signatures(&mut sigs, im.struct_name + "#" + m.name, &m);
+            mi = mi + 1;
+        }
+        var si = 0;
+        while si < im.static_methods.length() {
+            let sm = im.static_methods.get(si);
+            collect_overload_signatures(&mut sigs, im.struct_name + "::" + sm.name, &sm);
+            si = si + 1;
+        }
+        i = i + 1;
+    }
+    // a set with a member from an `impl X : Interface` block
+    var from_interface = registry_new("__init__", false);
+    var k = 0;
+    while k < impls.length() {
+        let im = impls.get(k);
+        var is_iface_impl = false;
+        if let Some { value: _in } = im.interface_name { is_iface_impl = true; }
+        var mi = 0;
+        while is_iface_impl && mi < im.methods.length() {
+            from_interface.register(im.struct_name + "#" + im.methods.get(mi).name, true);
+            mi = mi + 1;
+        }
+        k = k + 1;
+    }
+    var reported = registry_new("__init__", false);
+    var out = empty_impl_decl_vec();
+    var n = 0;
+    while n < impls.length() {
+        let im = impls.get(n);
+        var on_generic = false;
+        if let Some { value: _gs } = checker.generic_templates.get(impl_base_cg(im.struct_name)) { on_generic = true; }
+        if let Some { value: _ge } = checker.generic_enum_templates.get(impl_base_cg(im.struct_name)) { on_generic = true; }
+        var changed = false;
+        var methods = empty_fn_decl_vec2();
+        var mi = 0;
+        while mi < im.methods.length() {
+            let m = im.methods.get(mi);
+            let key = im.struct_name + "#" + m.name;
+            if is_overload_set(&sigs, key) {
+                var in_iface = false;
+                if let Some { value: _fi } = from_interface.get(key) { in_iface = true; }
+                check_overload_member(&m, im.struct_name, in_iface, on_generic, annotated, checker, &mut reported);
+                methods.push(rename_overload(&m, key, checker, false));
+                changed = true;
+            } else {
+                methods.push(im.methods.get(mi));
+            }
+            mi = mi + 1;
+        }
+        var statics_out = empty_fn_decl_vec2();
+        var si = 0;
+        while si < im.static_methods.length() {
+            let sm = im.static_methods.get(si);
+            let key = im.struct_name + "::" + sm.name;
+            if is_overload_set(&sigs, key) {
+                check_overload_member(&sm, im.struct_name, false, on_generic, annotated, checker, &mut reported);
+                statics_out.push(rename_overload(&sm, key, checker, true));
+                changed = true;
+            } else {
+                statics_out.push(im.static_methods.get(si));
+            }
+            si = si + 1;
+        }
+        if changed {
+            out.push(ImplDecl { struct_name: im.struct_name, methods: methods, static_methods: statics_out, interface_name: im.interface_name, delegate_field: im.delegate_field });
+        } else {
+            out.push(impls.get(n));
+        }
+        n = n + 1;
+    }
+    return out;
+}
+
 pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<ImplDecl>, enums: Vec<EnumDecl>, externs: Vec<ExternClassDecl>, statics: Vec<StaticDecl>, interfaces: Vec<InterfaceDecl>, binary_name: String, entry_name: String, entry_args: Vec<Int>, out_path: String, struct_annotation_names: Vec<String>, struct_annotation_data: Vec<Annotation>, fn_annotation_names: Vec<String>, fn_annotation_data: Vec<Annotation>, method_annotation_names: Vec<String>, method_annotation_data: Vec<Annotation>, extend_decls: Vec<ExtendDecl>, must_use_fn_names: Vec<String>, struct_doc_names: Vec<String>, struct_doc_data: Vec<DocComment>, fn_doc_names: Vec<String>, fn_doc_data: Vec<DocComment>, sendable_struct_names: Vec<String>, components: Vec<ComponentDecl>, systems: Vec<SystemDecl>, target: Int, explain_schedule: Bool, classpath: Vec<String>, resources: Vec<ComponentDecl>, quiet_schedule: Bool, pub_struct_names: Vec<String>, pub_enum_names: Vec<String>, pub_interface_names: Vec<String>, pub_fn_names: Vec<String>, pub_static_names: Vec<String>, default_package: String) -> Vec<String> {
     
     let impls = normalize_impl_targets(impls0, &structs, &enums, true);
@@ -287,6 +505,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         }
         imp0 = imp0 + 1;
     }
+    var fns = resolve_fn_overload_names(fns, &mut checker);
     let n = fns.length();
     var i = 0;
     while i < n {
@@ -314,7 +533,12 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         }
         i = i + 1;
     }
+    let impls = resolve_overload_names(impls, &mut checker, &method_annotation_names);
     let inn = impls.length();
+    // two methods of one name on a type must differ in their parameters (overload sets were renamed above); otherwise the second used to replace the first
+    var methods_seen = registry_new("__init__", false);
+    // an instance method and a static one of the same name and signature are one and the same method to the JVM
+    var instance_sigs = registry_new("__init__", "__init__");
     var i0 = 0;
     while i0 < inn {
         let im0 = impls.get(i0);
@@ -328,6 +552,12 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         var mi0 = 0;
         while mi0 < im0.methods.length() {
             let m0 = im0.methods.get(mi0);
+            let seen_key = im0.struct_name + "#" + m0.name;
+            if let Some { value: _dup } = methods_seen.get(seen_key) {
+                checker.report_duplicate_method(m0.name, im0.struct_name, false);
+            }
+            methods_seen.register(seen_key, true);
+            instance_sigs.register(seen_key, jvm_clash_signature(&m0));
             if im0_is_generic {
                 checker.generic_method_templates.register(im0.struct_name + "#" + m0.name, m0);
             } else {
@@ -337,10 +567,29 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         }
         var smi0 = 0;
         while smi0 < im0.static_methods.length() {
+            let sm0 = im0.static_methods.get(smi0);
+            let static_key = im0.struct_name + "::" + sm0.name;
+            if let Some { value: _dup2 } = methods_seen.get(static_key) {
+                checker.report_duplicate_method(sm0.name, im0.struct_name, true);
+            }
+            methods_seen.register(static_key, true);
             checker.register_static_method(im0.struct_name, im0.static_methods.get(smi0));
             smi0 = smi0 + 1;
         }
         i0 = i0 + 1;
+    }
+    var ci = 0;
+    while ci < inn {
+        let imc = impls.get(ci);
+        var csi = 0;
+        while csi < imc.static_methods.length() {
+            let smc = imc.static_methods.get(csi);
+            if let Some { value: isig } = instance_sigs.get(imc.struct_name + "#" + smc.name) {
+                if isig == jvm_clash_signature(&smc) { checker.report_static_instance_clash(smc.name, imc.struct_name); }
+            }
+            csi = csi + 1;
+        }
+        ci = ci + 1;
     }
     var j = 0;
     while j < n {
@@ -785,7 +1034,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
             let f_ann = find_annotation_cg(&fn_annotation_names, &fn_annotation_data, f.name);
 
             var f_access = 8; 
-            if str_vec_contains_cg(&pub_fn_names, f.name) { f_access = 9; } 
+            if str_vec_contains_cg(&pub_fn_names, overload_shown(f.name)) { f_access = 9; } 
             gen_fn(&mut cw, binary_name, f.name, param_names_of(f.params), param_type_names_of(f2.params), opt_string_or(f.ret_type, "Unit"), f.body, info, f_ann, f_access, &classpath);
         }
         k = k + 1;

@@ -37,6 +37,17 @@ pub fn env_get(name: String, fallback: String) -> String {
     return v;
 }
 
+// A JVM system property such as "user.home" or one given with `-Dname=value`, or `fallback` when there is none.
+extern class __CliProps = "java.lang.System" {
+    static fn getProperty(key: String) -> String?;
+}
+
+pub fn sys_property(name: String, fallback: String) -> String {
+    let v = __CliProps::getProperty(name);
+    if v == null { return fallback; }
+    return v;
+}
+
 pub fn cli_exit(code: Int) {
     __CliSystem::exit(code);
 }

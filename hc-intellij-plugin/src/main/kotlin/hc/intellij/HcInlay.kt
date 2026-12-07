@@ -31,6 +31,19 @@ internal object HcInlay {
         return out
     }
 
+    /** The names with more than one declaration in the file: their parameter names depend on which one a call means. */
+    fun overloaded(fileText: String): Set<String> {
+        val flat = (call(SIGNATURES, fileText) as List<*>).map { it as String }
+        val seen = HashSet<String>()
+        val twice = HashSet<String>()
+        var i = 0
+        while (i < flat.size) {
+            if (!seen.add(flat[i])) twice.add(flat[i])
+            i += 2 + flat[i + 1].toInt()
+        }
+        return twice
+    }
+
     /** The name a call calls when its callee is a plain name, else "". */
     fun callee(element: PsiElement): String = call(CALLEE, element) as String
 

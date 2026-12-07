@@ -25,6 +25,12 @@ class HCRenamePsiElementProcessor : RenamePsiElementProcessor() {
     override fun canProcessElement(element: PsiElement): Boolean =
         element.language == HCLanguage && element.node?.elementType == HCTokenTypes.IDENT
 
+    // Overloads share one name, so they are renamed together: renaming one alone would leave calls the compiler reads differently.
+    override fun prepareRenaming(element: PsiElement, newName: String, allRenames: MutableMap<PsiElement, String>) {
+        val file = element.containingFile ?: return
+        for (other in HcOverloads.siblings(element, file)) allRenames[other] = newName
+    }
+
     override fun renameElement(element: PsiElement, newName: String, usages: Array<out UsageInfo>, listener: RefactoringElementListener?) {
         for (usage in usages) usage.reference?.handleElementRename(newName)
         val renamed = replaceIdentLeaf(element, newName)

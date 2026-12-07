@@ -371,6 +371,29 @@ fn main() {
   desugars to a static function taking `self` as its first argument — pure
   syntax sugar, not a different mechanism from a top-level function.
 
+### Several methods with one name
+
+Free functions, and the methods or static methods of one type, may share a
+name if their parameters differ, in number or in exact type:
+
+```
+impl Ui {
+    static fn button(label: String) -> Button { return Ui::button(label, 80); }
+    static fn button(label: String, width: Int) -> Button { ... }
+}
+```
+
+- The number of arguments picks the method when it can. Otherwise every
+  argument's type has to equal the parameter's type: nothing is converted
+  (an `Int` does not pick a `Double` method) and none is preferred over
+  another. An argument with no type of its own (`null`) cannot decide.
+- The result type does not tell two methods apart.
+- Not possible (yet): overloading generic or annotated functions and methods,
+  methods of a generic type, interface methods, `main`, and the method names
+  the language calls itself (`toString`, `eq`, `add`, `close`, ...). Something
+  overloaded cannot take named arguments, be passed as a method reference, be
+  called with `?.`, or be called from inside a method of a generic type.
+
 ## 9. Arrays
 
 ```
@@ -669,9 +692,58 @@ fn main() {
   Java bean getter) before giving up — `enemy.health` instead of
   `enemy.getHealth()`. Read-only; a real declared field always wins if both
   exist.
+- **Usually you need no declaration body at all.** Write `auto` and the compiler reads the real class (the JDK, or anything on
+  `--classpath`) and declares every public member when it reads the file:
+
+```
+extern class Random = "java.util.Random" auto;
+extern class Math = "java.lang.Math" auto;
+```
+
+  Other classes the signatures mention are declared as `J` + their simple name, empty (add their own `auto` line to call methods on
+  them). Generic types come out as `JObject`, which you cast with `as`. A class that can't be found is declared empty, so you see
+  "unknown method" on first use: give its jar with `--classpath`. In the editor, an unknown JDK class name offers to add the line.
+  See `examples/extern_auto.hotc`.
+
+- **Don't type the declarations by hand.** `hc bindgen <class> [<class> ...]` reads the real class with reflection and prints its
+  `extern class` declaration: constructors, methods (every overload), public fields, and an empty declaration for each other class
+  the signatures mention, so the output compiles as it is. Give a library's jar with `--classpath <path>`, and `--prefix J` puts a
+  prefix on every alias (to avoid clashes with your own names). Methods HC can't spell (a `short`) are left out with a comment saying
+  so. Paste what you need into your file and delete the rest.
+
+```
+hc bindgen java.util.Random java.util.ArrayList --prefix J > java_decls.hotc
+```
+
 - HC's native `String` can call real `java.lang.String` methods directly
   once declared via `extern class JString = "java.lang.String" { ... }` —
   see `examples/string_bridge.hc`.
+
+### Check the standard library first
+
+Much of what you would reach into Java for is already there, so no declaration is needed. In the editor, a call like these gets a
+hint (and, where it is a straight swap, a quick fix).
+
+| Java | Hot Chocolate |
+| --- | --- |
+| `Math.sqrt` `sin` `cos` `tan` `acos` | `sqrt` ... (`use math;`) |
+| `Math.pow` `atan2` `exp` | `pow` `atan2` `exp` (`use mathx;`) |
+| `Math.floor` `ceil` | `floor_int` `ceil_int` (a `Float` in), `floor_double` `ceil_double` (`use mathx;`) |
+| `Math.abs` `min` `max`, and clamping | `abs` `min` `max` `clamp` (`use math;`) |
+| `System.nanoTime` `currentTimeMillis`, `Thread.sleep` | `time_now_ns` `time_now_ms` `time_sleep_ms` (`use time;`) |
+| `System.getenv` `getProperty` | `env_get(name, fallback)` `sys_property(name, fallback)` (`use cli;`) |
+| `System.exit` | `cli_exit` (`use cli;`) |
+| `Integer.parseInt`, `Double.parseDouble` | `str_parse_int` `str_parse_double`, which answer an `Option` (`use strings;`) |
+| `java.io.File`, `FileWriter` | `fs_exists` `fs_read_file` `fs_write_file` ... (`use fs;`) |
+| `ArrayList`, `HashMap` | `Vec<T>` (`use vec;`), `HashMap` and friends (`use collections;`) |
+
+A first `use` line turns off the default ones (`option`, `result`, `vec`, `registry`, `io`), so write out any of those you still need.
+
+The maths names above are one name for several types: the arguments pick the member and nothing is converted, so `sqrt(2.0)` and
+`sqrt(2.0f)` work and `sqrt(2)` is an error. `abs` `min` `max` `clamp` take `Int`, `Long`, `Float` or `Double` (`sign` takes `Int`
+or `Float`); the rest take `Float` or `Double`. The older typed names (`abs_int`, `sqrt_float`, ...) still work. If your program
+declares a function of one of these names, the library's of that name step aside and yours is the only one. A method of a generic
+type cannot call them yet; use the typed name there.
 
 ## 16. `@serializable`
 

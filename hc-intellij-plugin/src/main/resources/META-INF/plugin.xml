@@ -32,6 +32,7 @@
         <typeHierarchyProvider language="HotChocolate" implementationClass="hc.intellij.HCTypeHierarchyProvider"/>
         <runLineMarkerContributor language="HotChocolate" implementationClass="hc.intellij.HCRunLineMarker"/>
         <localInspection language="HotChocolate" shortName="HCMissingDoc" displayName="Public function or struct without a documentation comment" groupName="HotChocolate" enabledByDefault="false" level="WEAK WARNING" implementationClass="hc.intellij.HCMissingDocInspection"/>
+        <localInspection language="HotChocolate" shortName="HCStdlibSuggest" displayName="Java call the stdlib already does" groupName="HotChocolate" enabledByDefault="true" level="WEAK WARNING" implementationClass="hc.intellij.HcStdlibSuggestInspection"/>
         <intentionAction>
             <className>hc.intellij.HCExplainTypeIntention</className>
             <category>HotChocolate</category>

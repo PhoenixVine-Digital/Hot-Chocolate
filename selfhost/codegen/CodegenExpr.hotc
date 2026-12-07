@@ -120,6 +120,8 @@ impl CodeGen {
                 if callee == "__set_of" || callee == "__map_of" {
                     return self.gen_collection_comprehension(callee, args);
                 }
+                // an overloaded function: the checker recorded the call of the member it chose
+                if ufcs_has(e) { return self.gen_expr(&ufcs_lookup(e)); }
 
                 let args = self.resolve_named_args_cg(callee, args);
 

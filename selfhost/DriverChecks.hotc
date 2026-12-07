@@ -183,15 +183,71 @@ pub fn is_nondeterministic_name(name: String) -> Bool {
     return false;
 }
 
+// Why a function of this name cannot be one of several (""; it can): each of these features finds a function by its name alone.
+pub fn fn_overload_problem(prog: &Program, f: &FnDecl) -> String {
+    if f.name == "main" { return "the program starts at 'main'"; }
+    if f.name == "print" || f.name == "read_line" || f.name == "asset" || f.name == "gpu_thread_id" { return "it is a built-in name"; }
+    if let Some { value: _tp } = f.type_param { return "one of them is generic"; }
+    if str_vec_contains(&prog.fn_annotation_names, f.name) { return "one of them has an annotation"; }
+    if str_vec_contains(&prog.must_use_fn_names, f.name) { return "one of them is '@must_use'"; }
+    if str_vec_contains(&prog.dev_fn_names, f.name) { return "one of them is '@dev'"; }
+    if str_vec_contains(&prog.deterministic_fn_names, f.name) { return "one of them is '@deterministic'"; }
+    if str_vec_contains(&prog.gpu_fn_names, f.name) { return "one of them is '@gpu'"; }
+    return "";
+}
+
+// Run before the constants are worked out, which takes the `const fn`s out of the program.
+pub fn check_const_fn_names(prog: &Program) {
+    var problems = "";
+    // a `const fn` is worked out while compiling and found by name alone, so its name is its own
+    var ci = 0;
+    while ci < prog.const_fns.length() {
+        let name = prog.const_fns.get(ci).name;
+        var earlier = false;
+        var later = false;
+        var cj = 0;
+        while cj < prog.const_fns.length() {
+            if cj != ci && prog.const_fns.get(cj).name == name {
+                if cj < ci { earlier = true; } else { later = true; }
+            }
+            cj = cj + 1;
+        }
+        if later && !earlier { problems = problems + "\n  duplicate const function '" + name + "' (a 'const fn' cannot be overloaded)"; }
+        var fi = 0;
+        var also_fn = false;
+        while fi < prog.fns.length() {
+            if prog.fns.get(fi).name == name { also_fn = true; }
+            fi = fi + 1;
+        }
+        if also_fn && !earlier { problems = problems + "\n  '" + name + "' is declared both as 'const fn' and as 'fn'"; }
+        ci = ci + 1;
+    }
+    if problems != "" { throw ParseError::new("duplicate top-level declaration(s) -- every source file in a compile shares one flat namespace:" + problems); }
+}
+
 pub fn check_duplicate_decls(prog: &Program) {
     var problems = "";
+    // functions may share a name when their parameter types differ
+    var seen = registry_new("__init__", false);
     var i = 0;
     while i < prog.fns.length() {
+        let f = prog.fns.get(i);
         var j = i + 1;
         while j < prog.fns.length() {
-            if prog.fns.get(i).name == prog.fns.get(j).name {
-                problems = problems + "\n  duplicate function '" + prog.fns.get(i).name + "'";
-                j = prog.fns.length();
+            let g = prog.fns.get(j);
+            if f.name == g.name {
+                var why = fn_overload_problem(prog, &f);
+                if why == "" { why = fn_overload_problem(prog, &g); }
+                var line = "";
+                if overload_signature(&f) == overload_signature(&g) {
+                    line = "\n  duplicate function '" + f.name + "'";
+                } else if why != "" {
+                    line = "\n  duplicate function '" + f.name + "' (it cannot be overloaded: " + why + ")";
+                }
+                if line != "" {
+                    if let Some { value: _done } = seen.get(f.name) {} else { problems = problems + line; }
+                    seen.register(f.name, true);
+                }
             }
             j = j + 1;
         }

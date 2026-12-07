@@ -11,7 +11,7 @@ pub fn run_selfcompile_probe() {
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
     prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
-    prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    prog = merge_lexer_sources(prog);
     prog = merge_parser_sources(prog);
     prog = merge_checker_sources(prog);
     prog = merge_codegen_sources(prog);
@@ -52,7 +52,7 @@ pub fn run_selfcompile_stage2() {
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
     prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
-    prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    prog = merge_lexer_sources(prog);
     prog = merge_parser_sources(prog);
     prog = merge_checker_sources(prog);
     prog = merge_codegen_sources(prog);
@@ -94,7 +94,7 @@ pub fn run_selfcompile_stage3_prep() {
     var prog = parse_source_file("selfhost/ast/Ast.hotc");
     prog = merge_program(prog, parse_source_file("selfhost/ast/Spans.hotc"));
     prog = merge_program(prog, parse_source_file("selfhost/types/Types.hotc"));
-    prog = merge_program(prog, parse_source_file("selfhost/lexer/Lexer.hotc"));
+    prog = merge_lexer_sources(prog);
     prog = merge_parser_sources(prog);
     prog = merge_checker_sources(prog);
     prog = merge_codegen_sources(prog);

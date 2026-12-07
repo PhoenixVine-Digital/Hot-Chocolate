@@ -415,6 +415,43 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
         assertTrue(errors(bad).map { it.description }.toString(), errors(bad).any { it.description?.contains("'|>'") == true })
     }
 
+    fun `test overloaded functions and methods are accepted and a call no member takes is reported`() {
+        val nl = System.lineSeparator()
+        val decls = "struct S { n: Int }" + nl +
+            "impl S {" + nl + "    fn get_it(&self) -> Int { return self.n; }" + nl + "    fn get_it(&self, a: Int) -> Int { return a; }" + nl + "}" + nl +
+            "fn show(x: Int) -> String { return \"i\"; }" + nl + "fn show(x: String) -> String { return x; }" + nl
+        val ok = decls + "fn main() {" + nl + "    let s = S { n: 1 };" + nl + "    print(s.get_it() + s.get_it(2));" + nl + "    print(show(1) + show(\"a\"));" + nl + "}" + nl
+        assertTrue("unexpected error(s): ${errors(ok).map { it.description }}", errors(ok).isEmpty())
+        val bad = decls + "fn main() {" + nl + "    print(show(true));" + nl + "}" + nl
+        val msgs = errors(bad).mapNotNull { it.description }
+        assertTrue(msgs.toString(), msgs.any { it.contains("no 'show' takes (Bool)") })
+    }
+
+    fun `test the one-name maths functions are accepted, convert nothing and step aside for the program's own`() {
+        val ok = "use math;\nfn main() {\n    print(abs(-1) + max(2, 3));\n    print(sqrt(2.0));\n}\n"
+        assertTrue("unexpected error(s): ${errors(ok).map { it.description }}", errors(ok).isEmpty())
+        val own = "use math;\nfn abs(x: Int) -> String { return \"mine\"; }\nfn main() {\n    print(abs(1));\n}\n"
+        assertTrue("unexpected error(s): ${errors(own).map { it.description }}", errors(own).isEmpty())
+        val msgs = errors("use math;\nfn main() {\n    print(sqrt(2));\n}\n").mapNotNull { it.description }
+        assertTrue(msgs.toString(), msgs.any { it.contains("no 'sqrt' takes (Int)") })
+    }
+
+    fun `test a wrong struct and a function that does not fit the receiver are flagged`() {
+        val src = "struct A { n: Int }\nstruct B { n: Int }\nfn twice(n: Int) -> Int { return n * 2; }\nfn make() -> A { return B { n: 1 }; }\nfn main() {\n    print(true.twice());\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue(msgs.toString(), msgs.any { it.contains("cannot return B") })
+        assertTrue(msgs.toString(), msgs.any { it.contains("takes Int first") })
+    }
+
+    fun `test an error in one member of an overload set is flagged on the file that declares it`() {
+        myFixture.addFileToProject("ov/b.hotc", "fn pick(x: String) -> Int { return missing_name; }\n")
+        val open = myFixture.addFileToProject("ov/a.hotc", "fn pick(x: Int) -> Int { return x; }\n").virtualFile
+        myFixture.configureFromExistingVirtualFile(open)
+        val found = myFixture.doHighlighting().filter { it.severity == com.intellij.lang.annotation.HighlightSeverity.ERROR }
+        assertTrue("the open file has no mistake: ${found.map { it.description }}", found.isEmpty())
+        assertEquals(mapOf("b.hotc" to true), HcFrontEndHost.lastProblemDecisions)
+    }
+
     fun `test the json topic is known to the compiler`() {
         val nl = System.lineSeparator()
         val src = "use json;" + nl + "fn main() {" + nl +
@@ -503,5 +540,39 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
         val src = "fn main() {\n    let big = 3000000000;\n}\n"
         val msgs = errors(src).mapNotNull { it.description }
         assertTrue("expected the too-big message, got $msgs", msgs.any { it.contains("too big for an Int") && it.contains("3000000000L") })
+    }
+
+    fun `test an auto extern gives the real members and no errors`() {
+        val src = "extern class Random = \"java.util.Random\" auto;\n" + "fn main() {\n    let r = Random::new(42L);\n    print(r.nextInt(100));\n}\n"
+        val msgs = errors(src).mapNotNull { it.description }
+        assertTrue("unexpected error(s): $msgs", msgs.isEmpty())
+    }
+
+    fun `test a wrong member on an auto extern is underlined where it is written`() {
+        val src = "extern class Random = \"java.util.Random\" auto;\n" + "fn main() {\n    let r = Random::new(42L);\n    print(r.nextBanana(100));\n}\n"
+        val hit = errors(src).firstOrNull { it.description?.contains("nextBanana") == true }
+        assertNotNull("expected an unknown-method error, got ${errors(src).map { it.description }}", hit)
+        assertTrue(src.substring(hit!!.startOffset, hit.endOffset).contains("nextBanana"))
+    }
+
+    fun `test an unknown JDK class name offers an auto extern`() {
+        val src = "fn main() {\n    let r = Random::new(1L);\n}\n"
+        myFixture.configureByText("t.hotc", src)
+        myFixture.doHighlighting()
+        myFixture.editor.caretModel.moveToOffset(src.indexOf("Random"))
+        val fix = myFixture.getAvailableIntention("Declare 'Random' with an auto extern (java.util.Random)")
+        assertNotNull("available: ${myFixture.availableIntentions.map { it.text }}", fix)
+        myFixture.launchAction(fix!!)
+        assertTrue(myFixture.editor.document.text.startsWith("extern class Random = \"java.util.Random\" auto;\n"))
+    }
+
+    // The editor's own lexer and parser must see the file's characters only: the compiler's `auto` expansion appends text, and an editor
+    // tree longer than the document corrupts the file for everything that follows.
+    fun `test an auto extern file has a tree exactly as long as its text and no syntax errors`() {
+        val src = "extern class Random = \"java.util.Random\" auto;\nfn main() {\n    let r = Random::new(1L);\n}\n"
+        val file = myFixture.configureByText("t.hotc", src)
+        assertEquals(src.length, file.node.textLength)
+        assertEquals(src, file.node.text)
+        assertNull(com.intellij.psi.util.PsiTreeUtil.findChildOfType(file, com.intellij.psi.PsiErrorElement::class.java))
     }
 }

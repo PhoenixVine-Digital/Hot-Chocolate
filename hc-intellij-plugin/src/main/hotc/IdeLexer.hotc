@@ -190,7 +190,7 @@ fn ide_istring(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
 }
 
 fn ide_collect(src: String, base: Int, out: &mut Vec<String>) {
-    var lex = lexer_new(src);
+    var lex = lexer_new_raw(src);
     var done = false;
     while !done {
         let gap_start = lex.pos;

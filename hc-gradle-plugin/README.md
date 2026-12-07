@@ -4,6 +4,19 @@
 
 It needs the compiler as it is after the changes described under "What the language needed" below (the `Bool` and varargs descriptors, nullable field assignment, and the stricter extern check): change the compiler in a way that breaks it and `compileHc` fails here, before any game builds.
 
+## Checking `extern` declarations against your libraries
+
+`classpath(...)` in the `hotChocolate { }` block takes jars, folders or a configuration; the compiler checks every `extern class` method, constructor and field against the real classes there, so a wrong signature fails the build instead of failing with `NoSuchMethodError` at run time. The JDK's own classes are always checked.
+
+```
+hotChocolate {
+    classpath(configurations.compileClasspath)   // or file("libs/some.jar")
+    source(file("src/main.hotc"))
+}
+```
+
+It is resolved when the compile task runs, so a configuration is fine. To write the declarations in the first place, `hc bindgen <class> --classpath <jar>` prints them. Checked with a scratch project: the right declaration compiles, and a wrong parameter type fails with `declared 'triple' doesn't match any real overload`. Not checked: a Minecraft-sized classpath (it may report real mismatches in an existing set of bindings, which is the point, but also takes longer).
+
 ## What was checked
 
 A project made by Marshmallow's New project wizard, built with this plugin from a local Maven repository instead of the Kotlin one (Gradle 8.14):

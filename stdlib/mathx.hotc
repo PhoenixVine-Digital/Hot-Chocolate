@@ -222,3 +222,45 @@ pub fn point_in_polygon(p: &Vec2, points: &Vec<Vec2>) -> Bool {
     }
     return inside;
 }
+
+// The same maths for `Double`, and the exponential and logarithm: for code that keeps its numbers in `Double`.
+extern class __MathxD = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+    static fn sin(x: Double) -> Double;
+    static fn cos(x: Double) -> Double;
+    static fn tan(x: Double) -> Double;
+    static fn atan2(y: Double, x: Double) -> Double;
+    static fn pow(base: Double, exp: Double) -> Double;
+    static fn exp(x: Double) -> Double;
+    static fn log(x: Double) -> Double;
+    static fn floor(x: Double) -> Double;
+    static fn ceil(x: Double) -> Double;
+    static fn abs(x: Double) -> Double;
+    static fn min(a: Double, b: Double) -> Double;
+    static fn max(a: Double, b: Double) -> Double;
+}
+
+pub fn sqrt_double(x: Double) -> Double { return __MathxD::sqrt(x); }
+pub fn sin_double(x: Double) -> Double { return __MathxD::sin(x); }
+pub fn cos_double(x: Double) -> Double { return __MathxD::cos(x); }
+pub fn tan_double(x: Double) -> Double { return __MathxD::tan(x); }
+pub fn atan2_double(y: Double, x: Double) -> Double { return __MathxD::atan2(y, x); }
+pub fn pow_double(base: Double, exp: Double) -> Double { return __MathxD::pow(base, exp); }
+pub fn exp_double(x: Double) -> Double { return __MathxD::exp(x); }
+pub fn log_double(x: Double) -> Double { return __MathxD::log(x); }
+pub fn floor_double(x: Double) -> Double { return __MathxD::floor(x); }
+pub fn ceil_double(x: Double) -> Double { return __MathxD::ceil(x); }
+pub fn abs_double(x: Double) -> Double { return __MathxD::abs(x); }
+pub fn min_double(a: Double, b: Double) -> Double { return __MathxD::min(a, b); }
+pub fn max_double(a: Double, b: Double) -> Double { return __MathxD::max(a, b); }
+pub fn exp_float(x: Float) -> Float { return __MathxD::exp(x as Double) as Float; }
+
+// One name for each family (see the list at the same place in math.hotc).
+pub fn sign(x: Int) -> Int { return sign_int(x); }
+pub fn sign(x: Float) -> Float { return sign_float(x); }
+pub fn atan2(y: Float, x: Float) -> Float { return atan2_float(y, x); }
+pub fn atan2(y: Double, x: Double) -> Double { return atan2_double(y, x); }
+pub fn pow(base: Float, exp: Float) -> Float { return pow_float(base, exp); }
+pub fn pow(base: Double, exp: Double) -> Double { return pow_double(base, exp); }
+pub fn exp(x: Float) -> Float { return exp_float(x); }
+pub fn exp(x: Double) -> Double { return exp_double(x); }

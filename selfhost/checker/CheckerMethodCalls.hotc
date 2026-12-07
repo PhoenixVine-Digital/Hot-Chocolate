@@ -34,16 +34,29 @@ impl TyChecker {
         return true;
     }
 
+    // Whether every method of this receiver is known here, so that a function that does not fit leaves nothing the call could mean.
+    fn methods_all_known(&self, rn: String, method: String) -> Bool {
+        if method == "toString" || method == "hashCode" || method == "equals" || method == "compareTo" { return false; }
+        if rn == "Int" || rn == "Bool" || rn == "Long" || rn == "Float" || rn == "Double" { return true; }
+        return self.is_plain_user_struct(rn);
+    }
+
     fn check_extension_fallback(&mut self, method: String, recv_ty_name: String, arg_tys: Vec<Ty>) -> Ty {
         let found = self.fn_sigs.get(method);
         if let Some { value: sig } = found {
             let expected_count = sig.param_types.length();
             let got_count = arg_tys.length() + 1;
             if expected_count != got_count {
+                if self.methods_all_known(recv_ty_name, method) {
+                    self.error("no method '" + method + "' on '" + recv_ty_name + "', and the function '" + method + "' takes " + JString::valueOf(expected_count) + " args, not " + JString::valueOf(got_count) + " (counting the one before the dot)");
+                }
                 return TyUnknown;
             }
             let expected0 = ty_name(sig.param_types.get(0));
             if expected0 != "?" && recv_ty_name != "?" && self.is_arg_type_mismatch(expected0, recv_ty_name) {
+                if self.methods_all_known(recv_ty_name, method) {
+                    self.error("no method '" + method + "' on '" + recv_ty_name + "', and the function '" + method + "' takes " + expected0 + " first");
+                }
                 return TyUnknown;
             }
             var i = 0;
@@ -97,7 +110,33 @@ impl TyChecker {
             explicit_args = method.substring(method_dollar, method.length());
             method = method.substring(0, method_dollar);
         }
+        if explicit_args == "" {
+            var owner = rn;
+            if is_nullable_type_name(owner) { owner = strip_nullable(owner); }
+            if let Some { value: members } = self.overloads.get(owner + "#" + method) {
+                if owner != rn { self.error("possibly-null value of type '" + rn + "' used without a null check"); }
+                let ov_tys = self.check_args_lambda_aware(args);
+                let picked = self.pick_overload(owner, method, &members, 0, &ov_tys);
+                if picked == "" { return TyUnknown; }
+                ufcs_record(e, MethodCall { recv: recv, method: picked, args: copy_call_args(&args) });
+                let ov_result = self.check_method_call_by_type(owner, picked, copy_call_args(&args), ov_tys);
+                if let Some { value: _consumes } = self.consuming_methods.get(owner + "#" + picked) { self.move_check_consumed(recv, owner); }
+                return ov_result;
+            }
+        }
         var ufcs_fn = self.ufcs_target(rn, method);
+        if ufcs_fn == "" && explicit_args == "" && self.overloaded_ufcs_name(rn, method) != "" {
+            if let Some { value: members } = self.overloads.get("fn#" + method) {
+                var full_args = vec_of(recv);
+                var oi = 0;
+                while oi < args.length() { full_args.push(args.get(oi)); oi = oi + 1; }
+                let rewritten = Call { callee: method, args: copy_call_args(&full_args) };
+                let ov_ty = self.check_overloaded_call(&rewritten, method, copy_call_args(&full_args), &members);
+                // the choice was recorded on the plain call; this method call stands for it
+                ufcs_record(e, rewritten);
+                return ov_ty;
+            }
+        }
         if explicit_args != "" {
             if ufcs_fn == "" {
                 self.error("no generic method '" + method + "' on '" + rn + "' to give type arguments to");
@@ -429,7 +468,7 @@ impl TyChecker {
             let expected_count = sig.param_types.length();
             let got_count = arg_tys.length();
             if expected_count != got_count {
-                self.error("'" + method + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
+                self.error("'" + overload_shown(method) + "' expects " + JString::valueOf(expected_count) + " args, got " + JString::valueOf(got_count));
             } else {
 
                 self.backfill_lambda_args_ty(&args, &sig.param_types, &mut arg_tys);
@@ -450,7 +489,7 @@ impl TyChecker {
                     let en = ty_name(expected);
                     let gn = ty_name(got);
                     if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
-                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + en + ", got " + gn);
+                        self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(method) + "' expects " + en + ", got " + gn);
                     }
                     var arg_is_ref2 = true;
                     if i < is_ref_list2.length() { arg_is_ref2 = is_ref_list2.get(i); }
@@ -475,7 +514,7 @@ impl TyChecker {
                     }
                     i = i + 1;
                 }
-                self.check_borrow_rules(borrow_names2, borrow_is_mut2, borrow_present2, "call to '" + method + "'");
+                self.check_borrow_rules(borrow_names2, borrow_is_mut2, borrow_present2, "call to '" + overload_shown(method) + "'");
             }
             return sig.ret_type;
         } else {
@@ -484,6 +523,19 @@ impl TyChecker {
                 self.error("no method '" + method + "' on '" + rn + "'");
             } else if self.phantom_method_missing(rn, method) {
                 self.error("no method '" + method + "' on '" + rn + "' (its impl blocks are written per instantiation, and none of them for this one has it)");
+            }
+
+            // a call to a method the `extern class` does not declare (nor an extension function of that name): the code generator would
+            // fail on it anyway, so say so here, where the editor can show it. Declared with `auto`, this is the usual mistake: a misspelling.
+            var extern_receiver = false;
+            if let Some { value: _eb } = self.externs.get(rn) { extern_receiver = true; }
+            var extension_named = false;
+            if let Some { value: _fs } = self.fn_sigs.get(method) { extension_named = true; }
+            var is_iface = false;
+            if let Some { value: _ib } = self.iface_bins.get(rn) { is_iface = true; }
+            if extern_receiver && !extension_named && !is_iface {
+                self.error("unknown method '" + method + "' on extern class '" + rn + "'");
+                return TyUnknown;
             }
 
             if rn == "String" {
@@ -597,6 +649,10 @@ impl TyChecker {
             base = strip_nullable(rn);
         } else {
             self.error("'?.' used on a non-nullable value of type '" + rn + "' (use '.' instead)");
+        }
+        if let Some { value: _ov } = self.overloads.get(base + "#" + method) {
+            self.error("'?.' cannot call the overloaded method '" + method + "' yet; check for null first and call it with '.'");
+            return TyUnknown;
         }
         let result = self.check_method_call_by_type(base, method, args, arg_tys);
         return self.wrap_safe_result(result, method);

@@ -701,7 +701,11 @@ fn pp_extern_decl(b: &PbBuilder) {
         }
         pp_expect(b, Tk::RBRACE, "'\}'");
     } else {
-        if pp_at_ident(b, "use") {
+        // `auto;` -- the compiler writes the members from the real class
+        if pp_at_ident(b, "auto") {
+            b.advanceLexer();
+            pp_expect(b, Tk::SEMI, "';'");
+        } else if pp_at_ident(b, "use") {
             b.advanceLexer();
             pp_expect(b, Tk::LBRACE, "'\{'");
             var going = true;

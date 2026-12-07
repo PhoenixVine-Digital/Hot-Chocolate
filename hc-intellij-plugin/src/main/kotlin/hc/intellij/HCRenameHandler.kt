@@ -6,6 +6,7 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiPolyVariantReference
 import com.intellij.refactoring.rename.PsiElementRenameHandler
 import com.intellij.refactoring.rename.RenameHandler
 import com.intellij.refactoring.rename.RenameProcessor
@@ -76,6 +77,10 @@ private fun findRenameTarget(editor: Editor, file: PsiFile): PsiElement? {
     val host = element.parent ?: return null
     for (ref in host.references) {
         ref.resolve()?.let { return it }
+        // a call between overloads: any of them stands for the set, which is renamed together
+        if (ref is PsiPolyVariantReference && ref.rangeInElement.shiftRight(host.textRange.startOffset).containsOffset(offset)) {
+            ref.multiResolve(false).firstOrNull()?.element?.let { return it }
+        }
     }
     return null
 }

@@ -4,6 +4,9 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.patterns.PlatformPatterns
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiElementResolveResult
+import com.intellij.psi.PsiPolyVariantReference
+import com.intellij.psi.ResolveResult
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiReference
 import com.intellij.psi.PsiReferenceBase
@@ -57,7 +60,10 @@ private object HCReferenceProvider : PsiReferenceProvider() {
         val file = element.containingFile ?: return PsiReference.EMPTY_ARRAY
         val targets = HcRefs.identTargets(element, file)
         if (targets.isEmpty()) return PsiReference.EMPTY_ARRAY
-        return targets.map { (identChild, target) -> HCReference(element, identChild, target) }.toTypedArray()
+        // one name with several targets is a call whose arguments do not decide between overloads
+        return targets.groupBy({ it.first }, { it.second }).map { (identChild, found) ->
+            if (found.size == 1) HCReference(element, identChild, found[0]) else HCOverloadReference(element, identChild, found)
+        }.toTypedArray()
     }
 }
 
@@ -75,11 +81,57 @@ private class HCReference(host: PsiElement, private val identChild: PsiElement, 
     // `FIELD_ACCESS_EXPR`, not the whole host node) rather than the whole reference's own
     // `element`.
     override fun handleElementRename(newElementName: String): PsiElement {
-        replaceIdentLeaf(identChild, newElementName)
+        // renaming a set of overloads can reach one call twice
+        if (identChild.isValid) replaceIdentLeaf(identChild, newElementName)
         return element
     }
 
     override fun getVariants(): Array<Any> = emptyArray()
+}
+
+// A call that several overloads could take: go-to-declaration offers them all, and it counts as a usage of each.
+private class HCOverloadReference(host: PsiElement, private val identChild: PsiElement, private val targets: List<PsiElement>) :
+    PsiReferenceBase<PsiElement>(
+        host,
+        TextRange(identChild.startOffsetInParent, identChild.startOffsetInParent + identChild.textLength),
+    ), PsiPolyVariantReference {
+    override fun multiResolve(incompleteCode: Boolean): Array<ResolveResult> =
+        targets.map { PsiElementResolveResult(it) }.toTypedArray()
+
+    override fun resolve(): PsiElement? = null
+
+    override fun isReferenceTo(element: PsiElement): Boolean = targets.any { element.manager.areElementsEquivalent(it, element) }
+
+    override fun handleElementRename(newElementName: String): PsiElement {
+        if (identChild.isValid) replaceIdentLeaf(identChild, newElementName)
+        return element
+    }
+
+    override fun getVariants(): Array<Any> = emptyArray()
+}
+
+// What `Overloads.hotc` worked out about a file, good until any code changes.
+private val KEPT = com.intellij.openapi.util.Key.create<Pair<Long, java.util.concurrent.ConcurrentHashMap<String, Any>>>("hc.overload.kept")
+
+private fun keptFor(file: PsiFile): java.util.concurrent.ConcurrentHashMap<String, Any> {
+    val now = com.intellij.psi.util.PsiModificationTracker.getInstance(file.project).modificationCount
+    file.getUserData(KEPT)?.let { (stamp, map) -> if (stamp == now) return map }
+    val map = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    file.putUserData(KEPT, now to map)
+    return map
+}
+
+internal fun kept(file: PsiFile, key: String): Any? = keptFor(file)[key]
+
+internal fun keep(file: PsiFile, key: String, value: Any) {
+    keptFor(file)[key] = value
+}
+
+// Whether a declaration is the standard library's: a `stdlib/` folder, or the copy the plugin carries.
+internal fun isLibraryElement(element: PsiElement): Boolean {
+    val file = element.containingFile ?: return false
+    if (file.containingDirectory?.name == "stdlib") return true
+    return bundledStdlibFiles(file.project).any { it === file }
 }
 
 // A `BINARY_EXPR`'s (or `UNARY_EXPR`'s) own real operator text -- `>>`/`>>>` are never single
