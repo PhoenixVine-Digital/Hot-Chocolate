@@ -1,0 +1,24 @@
+// A program that declares a function of a maths name gets only its own: the library's step aside.
+use math;
+
+struct Money {
+    cents: Int,
+}
+
+fn max(a: &Money, b: &Money) -> Int {
+    if a.cents > b.cents { return a.cents; }
+    return b.cents;
+}
+
+fn abs(x: Int) -> String {
+    return "my abs of {x}";
+}
+
+fn main() {
+    let a = Money { cents: 5 };
+    let b = Money { cents: 9 };
+    print(max(&a, &b));
+    print(abs(-2));
+    // the names it did not declare are still the library's
+    print(min(3, 4));
+}

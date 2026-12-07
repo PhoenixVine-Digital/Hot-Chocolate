@@ -1,0 +1,76 @@
+module hc.selfhost.driver;
+
+// `hc bindgen <class> [<class> ...] [--classpath <path>] [--prefix <P>]` -- writes the `extern class` declarations for real
+// Java classes, instead of typing them by hand. It reads the class with reflection (the JDK, or anything on `--classpath`) and
+// prints one declaration per class, followed by an empty declaration for every other class the signatures mention.
+//
+// The reflection and the declaration writer are in lexer/LexerAuto.hotc.
+
+pub fn run_bindgen_cli(args: [String], off: Int, classpath: &Vec<String>) {
+    var prefix = "";
+    var names = empty_str_vec2();
+    var i = off + 1;
+    while i < args.length {
+        if args[i] == "--prefix" && i + 1 < args.length {
+            prefix = args[i + 1];
+            i = i + 2;
+        } else {
+            names.push(args[i]);
+            i = i + 1;
+        }
+    }
+    if names.length() == 0 {
+        print("usage: hc bindgen <java class> [<java class> ...] [--classpath <path>] [--prefix <P>]");
+        return;
+    }
+    var seen = empty_str_vec2();
+    var done = empty_str_vec2();
+    var out = "";
+    var n = 0;
+    while n < names.length() {
+        var c = JClassRefX::forName("java.lang.Object");
+        var loaded = true;
+        try {
+            c = bg_load(names.get(n), &classpath);
+        } catch (e: JClassNotFoundRefX) {
+            loaded = false;
+            print("hc bindgen: class '" + names.get(n) + "' not found (give its jar with --classpath)");
+        }
+        if loaded {
+            out = out + bg_class_text(&c, prefix, "", "", false, &mut seen) + "\n";
+            done.push(names.get(n));
+        }
+        n = n + 1;
+    }
+    // every other class the signatures mention, as an empty declaration, so the file compiles as it stands
+    var q = 0;
+    while q < seen.length() {
+        let entry = seen.get(q);
+        var bar = 0;
+        var b = 0;
+        while b < entry.length() {
+            if entry.codePointAt(b) == 124 { bar = b; }
+            b = b + 1;
+        }
+        let binary = entry.substring(0, bar);
+        var already = false;
+        var d = 0;
+        while d < done.length() {
+            if done.get(d) == binary { already = true; }
+            d = d + 1;
+        }
+        if !already {
+            try {
+                let rc = bg_load(binary, &classpath);
+                var iface = "";
+                if entry.substring(bar + 1, entry.length()) == "1" { iface = "interface "; }
+                out = out + "extern class " + bg_alias(binary, prefix) + " = \"" + binary + "\" " + iface + "\{}\n";
+            } catch (e2: JClassNotFoundRefX) {
+                out = out + "// '" + binary + "' is not on the classpath\n";
+            }
+        }
+        q = q + 1;
+    }
+    print(out);
+}
+

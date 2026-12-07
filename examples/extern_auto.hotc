@@ -1,0 +1,18 @@
+// `auto` writes an `extern class` for you: the compiler reads the real Java class (the JDK's own, or one on `--classpath`) and declares
+// all of it, so there is no list of methods to type and no way to get one wrong. The line is replaced when the file is read; every other
+// class a signature mentions is declared under `J` + its simple name (empty: write its own `auto` line to call methods on it).
+// `hc bindgen java.util.Random` prints the same declaration, if you would rather see it or keep it.
+extern class Random = "java.util.Random" auto;
+extern class Math = "java.lang.Math" auto;
+extern class StringBuilder = "java.lang.StringBuilder" auto;
+
+fn main() {
+    let r = Random::new(42L);
+    print(r.nextInt(100));
+    print(Math::max(3, 9));
+    print(Math::sqrt(16.0));
+    let sb = StringBuilder::new();
+    let a = sb.append("auto");
+    let b = sb.append(42);
+    print(sb.toString());
+}

@@ -1,0 +1,81 @@
+// `return` is checked against the declared return type. These are the shapes that are allowed even though the two are not written the same.
+
+interface Shape {
+    fn area(&self) -> Int;
+}
+
+struct Square {
+    side: Int,
+}
+
+impl Shape for Square {
+    fn area(&self) -> Int {
+        return self.side * self.side;
+    }
+}
+
+interface Mapper {
+    fn run(&self, n: Int) -> String;
+}
+
+struct Holder<T> {
+    value: T,
+}
+
+impl Holder<T> {
+    // a method of a generic type with nothing declared, and a bare `return`
+    fn show(&self, quiet: Bool) {
+        if quiet { return; }
+        print("holding something");
+    }
+}
+
+struct Shapes {
+    count: Int,
+}
+
+impl Shapes {
+    // a struct where its interface is declared
+    static fn one() -> dyn Shape {
+        return Square { side: 3 };
+    }
+
+    // a value or null where a nullable type is declared
+    fn find(&self, i: Int) -> Square? {
+        if i < self.count { return Square { side: i + 1 }; }
+        return null;
+    }
+
+    // nothing declared, a bare `return`
+    fn report(&self) {
+        if self.count == 0 { return; }
+        print("shapes: {self.count}");
+    }
+}
+
+fn apply(f: dyn Mapper, n: Int) -> Int {
+    // the lambda returns a String although this function returns an Int
+    let text = f.run(n);
+    return text.length();
+}
+
+fn lower(n: Int) -> Int {
+    let doubled: Int = n * 2;
+    return doubled;
+}
+
+fn main() {
+    print(Shapes::one().area());
+    let shapes = Shapes { count: 2 };
+    let found = shapes.find(1);
+    if found != null { print(found.area()); }
+    shapes.report();
+    print(apply(|n| {
+        let t = "n={n}";
+        return t;
+    }, 12));
+    print(lower(21));
+    let holder = Holder<String> { value: "s" };
+    holder.show(true);
+    holder.show(false);
+}

@@ -1,0 +1,26 @@
+// Each line marked "error" was accepted once: the program then failed to load, or ran with a value of the wrong type.
+struct Circle {
+    r: Int,
+}
+
+struct Square {
+    side: Int,
+}
+
+fn wrong_struct() -> Circle {
+    return Square { side: 1 };   // error: returns another struct
+}
+
+fn wrong_array() -> [Int] {
+    return ["a"];                // error: returns an array of another kind
+}
+
+fn twice(n: Int) -> Int {
+    return n * 2;
+}
+
+fn main() {
+    let c: Circle = Square { side: 2 };   // error: declared one struct, given another
+    print(true.twice());                  // error: 'twice' takes an Int first
+    print(5.twice(1));                    // error: one argument too many
+}

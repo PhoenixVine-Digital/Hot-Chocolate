@@ -1,0 +1,48 @@
+// The maths library has one name for each family: the argument types pick the member, and nothing is converted.
+// The typed names (`abs_int`, `sqrt_float`, ...) still work.
+use math;
+use mathx;
+use vec;
+
+fn main() {
+    print(abs(-3));
+    print(abs(-3L));
+    print(abs(-3.5f));
+    print(abs(-3.5));
+    print(min(2, 7));
+    print(max(2L, 7L));
+    print(max(2.5f, 1.0f));
+    print(min(2.5, 1.0));
+    print(clamp(12, 0, 10));
+    print(clamp(12L, 0L, 10L));
+    print(clamp(-1.0f, 0.0f, 1.0f));
+    print(clamp(0.25, 0.0, 1.0));
+    print(sqrt(16.0));
+    print(sqrt(16.0f));
+    print(sin(0.0) + cos(0.0) + tan(0.0));
+    print(sin(0.0f) + cos(0.0f) + tan(0.0f));
+    print(acos(1.0));
+    print(acos(1.0f));
+    print(sign(-9));
+    print(sign(2.5f));
+    print(atan2(0.0, 1.0));
+    print(atan2(0.0f, 1.0f));
+    print(pow(2.0, 10.0));
+    print(pow(2.0f, 3.0f));
+    print(exp(0.0));
+    print(exp(0.0f));
+    // a result picks again
+    print(max(abs(-4), min(9, 6)));
+    let n = -8;
+    print(n.abs());
+    // a variable may share the name
+    var max = 0;
+    max = max(max, 5);
+    print(max);
+    print(abs_int(-1) + max_int(1, 2));
+    let xs = [1, 5, 9];
+    let raised = [max(x, 4) for x in xs];
+    for i in 0..raised.length() {
+        print(raised.get(i));
+    }
+}

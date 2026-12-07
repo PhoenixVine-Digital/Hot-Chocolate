@@ -1,0 +1,86 @@
+// Methods and static methods of one name, told apart by their parameters: by how many there are, or by their exact types.
+
+struct Button {
+    label: String,
+    width: Int,
+}
+
+struct Ui {
+    made: Int,
+}
+
+impl Ui {
+    static fn button(label: String) -> Button {
+        return Ui::button(label, 80);
+    }
+
+    static fn button(label: String, width: Int) -> Button {
+        return Button { label: label, width: width };
+    }
+
+    static fn button(number: Int) -> Button {
+        return Ui::button("#{number}");
+    }
+
+    fn describe(&self, x: Int) -> String {
+        return "Int {x}";
+    }
+
+    fn describe(&self, x: Double) -> String {
+        return "Double {x}";
+    }
+
+    fn describe(&self, x: String) -> String {
+        return "String {x}";
+    }
+
+    fn describe(&self, b: &Button) -> String {
+        return "Button {b.label} {b.width}";
+    }
+
+    fn describe(&self, a: Int, b: Int) -> String {
+        return "two Ints, first " + self.describe(a) + ", then " + self.describe(b);
+    }
+}
+
+// another `impl` block adds to the same set
+impl Ui {
+    fn describe(&self) -> String {
+        return "nothing, made {self.made}";
+    }
+}
+
+interface Format {
+    fn run(&self, n: Int) -> String;
+}
+
+fn apply(f: dyn Format, n: Int) -> String {
+    return f.run(n);
+}
+
+fn show<T>(value: T) -> Int {
+    let b = Ui::button("inside a generic function");
+    print(b.label);
+    return 0;
+}
+
+fn main() {
+    let ui = Ui { made: 3 };
+    let ok = Ui::button("OK");
+    print("{ok.label} {ok.width}");
+    let wide = Ui::button("Wide", 200);
+    print("{wide.label} {wide.width}");
+    print(Ui::button(7).label);
+    print(ui.describe());
+    print(ui.describe(1));
+    print(ui.describe(2.5 as Double));
+    print(ui.describe("text"));
+    print(ui.describe(&wide));
+    print(ui.describe(1, 2));
+    // chosen by the type of a call's result, and from inside a lambda and a loop
+    print(ui.describe(ui.describe(4)));
+    for i in 0..2 {
+        print(apply(|n| ui.describe(n + 100), i));
+    }
+    show(1);
+}

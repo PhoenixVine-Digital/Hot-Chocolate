@@ -1,0 +1,61 @@
+// The neighbours of what `type_hole_error.hotc` rejects, all of them fine.
+struct Circle {
+    r: Int,
+}
+
+enum Shape {
+    Round { r: Int },
+    Flat,
+}
+
+fn make() -> Circle {
+    return Circle { r: 3 };
+}
+
+fn maybe(give: Bool) -> Circle? {
+    if give { return make(); }
+    return null;
+}
+
+fn shape(round: Bool) -> Shape {
+    if round { return Round { r: 1 }; }
+    return Flat;
+}
+
+fn wrapped(n: Int) -> Option<Int> {
+    return Some { value: n };
+}
+
+fn numbers() -> [Int] {
+    return [1, 2, 3];
+}
+
+fn twice(n: Int) -> Int {
+    return n * 2;
+}
+
+fn grown(c: &Circle, extra: Int) -> Int {
+    return c.r + extra;
+}
+
+fn main() {
+    let c: Circle = make();
+    let m: Circle? = maybe(true);
+    let s: Shape = shape(false);
+    let o: Option<Int> = wrapped(4);
+    print(c.grown(1));
+    print(5.twice());
+    print(c.r.twice());
+    print(numbers()[2]);
+    match s {
+        Round { r } => { print(r); }
+        Flat => { print(0); }
+    }
+    match o {
+        Some { value } => { print(value); }
+        None => { print(-1); }
+    }
+    if m != null {
+        print(m.r);
+    }
+}

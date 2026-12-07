@@ -1,0 +1,14 @@
+// `Double` maths and the exponential (`use mathx;`), and a JVM system property (`use cli;`).
+use mathx;
+use cli;
+
+fn main() {
+    print(sqrt_double(16.0));
+    print(pow_double(2.0, 10.0));
+    print(floor_double(3.7));
+    print(max_double(abs_double(-2.5), 1.0));
+    print(exp_double(0.0));
+    print(exp_float(0.0 as Float));
+    print(sys_property("no.such.property", "fallback"));
+    print(sys_property("file.separator", "") != "");
+}

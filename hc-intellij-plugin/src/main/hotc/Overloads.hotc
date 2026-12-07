@@ -1,0 +1,472 @@
+module hc.intellij.front;
+
+// Several functions of one name, told apart by their parameters: which of them a call means, and which declarations belong to
+// one set. A call the editor cannot decide answers with every member left, and the IDE offers a choice. It never guesses one.
+
+// Resolving one name reads every file in scope, and a large file has thousands of names, so what is worked out once per name,
+// per function or per file is kept until any code changes.
+struct OvElems { items: Vec<TiElem> }
+struct OvCount { n: Int }
+struct OvLocals { items: Vec<TiNamedType> }
+
+fn ov_context(file: &TiFile) -> TiContext {
+    let kept = TiRefs::kept(file, "context");
+    if kept != null { return kept as TiContext; }
+    TiRefs::keep(file, "context", ti_context(file) as TiObj);
+    return ov_context(file);
+}
+
+fn ov_free_fns(name: String, file: &TiFile) -> Vec<TiElem> {
+    let key = "fns " + name;
+    let kept = TiRefs::kept(file, key);
+    if kept != null {
+        let found = kept as OvElems;
+        var out = rf_no_elems();
+        var i = 0;
+        while i < found.items.length() { out.push(found.items.get(i)); i = i + 1; }
+        return out;
+    }
+    TiRefs::keep(file, key, OvElems { items: ov_scan_free_fns(name, file) } as TiObj);
+    return ov_free_fns(name, file);
+}
+
+fn ov_methods_named(name: String, file: &TiFile) -> Int {
+    let key = "methods " + name;
+    let kept = TiRefs::kept(file, key);
+    if kept != null {
+        let found = kept as OvCount;
+        return found.n;
+    }
+    TiRefs::keep(file, key, OvCount { n: ov_count_methods(name, file) } as TiObj);
+    return ov_methods_named(name, file);
+}
+
+// The local types where `el` stands: those of its enclosing function.
+fn ov_locals_at(el: &TiElem, ctx: &TiContext) -> Vec<TiNamedType> {
+    let fn_decl = rf_enclosing_fn_decl(el);
+    if fn_decl.length() == 0 { return Vec<TiNamedType> { data: [], len: 0 }; }
+    let at = fn_decl.get(0).getTextRange().getStartOffset();
+    let key = "locals {at}";
+    let kept = TiRefs::kept(&ctx.file, key);
+    var found = Vec<TiNamedType> { data: [], len: 0 };
+    if kept != null {
+        let held = kept as OvLocals;
+        var i = 0;
+        while i < held.items.length() {
+            found.push(TiNamedType { name: held.items.get(i).name, ty: held.items.get(i).ty });
+            i = i + 1;
+        }
+        return found;
+    }
+    let made = ti_collect_local_types(&fn_decl.get(0), rf_enclosing_impl_target(el), ctx);
+    TiRefs::keep(&ctx.file, key, OvLocals { items: made } as TiObj);
+    return ov_locals_at(el, ctx);
+}
+
+fn ov_has_self(fn_decl: &TiElem) -> Bool {
+    let lists = ti_first_of(fn_decl, Et::PARAM_LIST);
+    if lists.length() == 0 { return false; }
+    let params = ti_kids(&lists.get(0));
+    var i = 0;
+    while i < params.length() {
+        if ti_is(&params.get(i), Et::PARAM) && ti_name(&params.get(i)) == "self" { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// A parameter's type as written, without `&`, `mut` and spaces: `&mut Vec<Int>` is `Vec<Int>`.
+fn ov_type_key(text: String) -> String {
+    var s = text.replace(" ", "");
+    if s.startsWith("&") { s = s.substring(1, s.length()); }
+    if s.startsWith("mut") && s.length() > 3 && !fx_is_word_at(&text, text.indexOf("mut") + 3) {
+        s = s.substring(3, s.length());
+    }
+    return s;
+}
+
+// The types of the parameters a caller writes (`self` is not one of them).
+fn ov_param_keys(fn_decl: &TiElem) -> Vec<String> {
+    var out = ti_empty_strings();
+    let lists = ti_first_of(fn_decl, Et::PARAM_LIST);
+    if lists.length() == 0 { return out; }
+    let params = ti_kids(&lists.get(0));
+    var i = 0;
+    while i < params.length() {
+        let p = params.get(i);
+        i = i + 1;
+        if !ti_is(&p, Et::PARAM) || ti_name(&p) == "self" { continue; }
+        let ty = ti_first_of(&p, Et::TYPE_REF);
+        var key = "";
+        if ty.length() > 0 { key = ov_type_key(ty.get(0).getText()); }
+        out.push(key);
+    }
+    return out;
+}
+
+fn ov_signature(fn_decl: &TiElem) -> String {
+    let keys = ov_param_keys(fn_decl);
+    var out = "(";
+    if ov_has_self(fn_decl) { out = "self("; }
+    var i = 0;
+    while i < keys.length() { out = out + keys.get(i) + ","; i = i + 1; }
+    return out;
+}
+
+// The program's own declarations hide the library's (`own` and `lib` are in file order), and of two with the same parameters
+// only the first counts: the compiler rejects both in one program, so the second belongs to another one in the same folder.
+fn ov_merge(own: &Vec<TiElem>, lib: &Vec<TiElem>) -> Vec<TiElem> {
+    var from_lib = own.length() == 0;
+    var out = rf_no_elems();
+    var seen = ti_empty_strings();
+    var n = own.length();
+    if from_lib { n = lib.length(); }
+    var i = 0;
+    while i < n {
+        var d = rf_no_elems();
+        if from_lib { d.push(lib.get(i)); } else { d.push(own.get(i)); }
+        i = i + 1;
+        let sig = ov_signature(&d.get(0));
+        if ti_str_in(&seen, sig) { continue; }
+        seen.push(sig);
+        out.push(d.get(0));
+    }
+    return out;
+}
+
+fn ov_scan_free_fns(name: String, file: &TiFile) -> Vec<TiElem> {
+    var own = rf_no_elems();
+    var lib = rf_no_elems();
+    let files = ti_files(file);
+    var fi = 0;
+    while fi < files.length() {
+        let top = ti_kids(&files.get(fi));
+        var di = 0;
+        while di < top.length() {
+            let decl = top.get(di);
+            di = di + 1;
+            if !ti_is(&decl, Et::FN_DECL) || ti_name(&decl) != name { continue; }
+            if TiRefs::isLibraryElement(&decl) { lib.push(decl); } else { own.push(decl); }
+        }
+        fi = fi + 1;
+    }
+    return ov_merge(&own, &lib);
+}
+
+// `owner`'s methods of this name: those taking `self` when `instance`, the static ones otherwise.
+fn ov_methods(owner: String, name: String, instance: Bool, file: &TiFile) -> Vec<TiElem> {
+    var own = rf_no_elems();
+    var lib = rf_no_elems();
+    let files = ti_files(file);
+    var fi = 0;
+    while fi < files.length() {
+        let top = ti_kids(&files.get(fi));
+        var di = 0;
+        while di < top.length() {
+            let impl_decl = top.get(di);
+            di = di + 1;
+            if !ti_is(&impl_decl, Et::IMPL_DECL) || ti_impl_target(&impl_decl) != owner { continue; }
+            let members = ti_kids(&impl_decl);
+            var k = 0;
+            while k < members.length() {
+                let m = members.get(k);
+                k = k + 1;
+                if !ti_is(&m, Et::FN_DECL) || ti_name(&m) != name || ov_has_self(&m) != instance { continue; }
+                if TiRefs::isLibraryElement(&m) { lib.push(m); } else { own.push(m); }
+            }
+        }
+        fi = fi + 1;
+    }
+    return ov_merge(&own, &lib);
+}
+
+fn ov_args(call: &TiElem) -> Vec<TiElem> {
+    var out = rf_no_elems();
+    let list = ti_first_of(call, Et::ARG_LIST);
+    if list.length() == 0 { return out; }
+    let kids = ti_kids(&list.get(0));
+    var i = 0;
+    while i < kids.length() {
+        let k = kids.get(i);
+        i = i + 1;
+        let skip = ti_is_ws(&k) || ti_is(&k, Tt::LINE_COMMENT) || ti_is(&k, Tt::DOC_COMMENT)
+            || ti_is(&k, Tt::LPAREN) || ti_is(&k, Tt::RPAREN) || ti_is(&k, Tt::COMMA);
+        if !skip { out.push(k); }
+    }
+    return out;
+}
+
+// `for i in a..b`: the editor's local types leave the counter out, and it is always an `Int`.
+fn ov_is_range_counter(ref_expr: &TiElem) -> Bool {
+    let name = ti_ident_text(ref_expr);
+    var cur = ti_parent(ref_expr);
+    while cur.length() > 0 {
+        let p = cur.get(0);
+        if ti_is(&p, Et::FOR_STMT) && ti_name(&p) == name {
+            let header = p.getText();
+            let body = header.indexOf("\{");
+            return body > 0 && header.substring(0, body).contains("..");
+        }
+        cur = ti_parent(&p);
+    }
+    return false;
+}
+
+// What a call among overloads answers: the result type of the members its arguments can mean, when they agree.
+fn ov_result_type(call: &TiElem, ctx: &TiContext) -> String {
+    var members = rf_no_elems();
+    var receiver_type = "";
+    if ti_is(call, Et::CALL_EXPR) {
+        let callee = ti_first_of(call, Et::REF_EXPR);
+        if callee.length() > 0 { members = ov_free_fns(ti_ident_text(&callee.get(0)), &ctx.file); }
+    } else if ti_is(call, Et::METHOD_CALL_EXPR) {
+        let set = ov_method_set(call, &ctx.file);
+        receiver_type = set.receiver_type;
+        var i = 0;
+        while i < set.members.length() { members.push(set.members.get(i)); i = i + 1; }
+    } else if ti_is(call, Et::STATIC_CALL_EXPR) {
+        members = ov_static_set(call, &ctx.file);
+    }
+    if members.length() < 2 { return ""; }
+    let chosen = ov_choose(&members, call, receiver_type, &ctx.file);
+    var out = "";
+    var i = 0;
+    while i < chosen.length() {
+        let ret = ti_first_of(&chosen.get(i), Et::TYPE_REF);
+        if ret.length() == 0 { return ""; }
+        let key = ov_type_key(ret.get(0).getText());
+        if i > 0 && key != out { return ""; }
+        out = key;
+        i = i + 1;
+    }
+    return out;
+}
+
+// The type of an argument as far as the editor can tell, "" when it cannot.
+fn ov_arg_type(arg: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext) -> String {
+    if ti_is(arg, Et::ARRAY_LIT_EXPR) {
+        let items = ti_real_children(arg);
+        var i = 0;
+        while i < items.length() {
+            let item = items.get(i);
+            if item.getText() != "[" && item.getText() != "]" {
+                let elem = ov_arg_type(&item, locals, ctx);
+                if elem == "" { return ""; }
+                return "[" + elem + "]";
+            }
+            i = i + 1;
+        }
+        return "";
+    }
+    if ti_is(arg, Et::CALL_EXPR) || ti_is(arg, Et::METHOD_CALL_EXPR) || ti_is(arg, Et::STATIC_CALL_EXPR) {
+        let answered = ov_result_type(arg, ctx);
+        if answered != "" { return answered; }
+    }
+    let inferred = ti_infer_expr_type(arg, locals, ctx);
+    if inferred == "" && ti_is(arg, Et::REF_EXPR) && ov_is_range_counter(arg) { return "Int"; }
+    return inferred;
+}
+
+fn ov_type_fits(param: String, arg: String) -> Bool {
+    if param == "" || arg == "" { return true; }
+    // the editor knows a generic value by its base name only
+    return param == arg || param.startsWith(arg + "<");
+}
+
+// The members a call with these argument types can mean: by how many parameters there are, then by their types. A test that
+// would leave nothing is skipped, so a mistaken call still leads somewhere.
+fn ov_pick(members: &Vec<TiElem>, types: &Vec<String>) -> Vec<TiElem> {
+    var counted = rf_no_elems();
+    var i = 0;
+    while i < members.length() {
+        if ov_param_keys(&members.get(i)).length() == types.length() { counted.push(members.get(i)); }
+        i = i + 1;
+    }
+    if counted.length() == 0 {
+        var all = rf_no_elems();
+        var a = 0;
+        while a < members.length() { all.push(members.get(a)); a = a + 1; }
+        return all;
+    }
+    if counted.length() == 1 { return counted; }
+    var typed = rf_no_elems();
+    var c = 0;
+    while c < counted.length() {
+        let keys = ov_param_keys(&counted.get(c));
+        var fits = true;
+        var p = 0;
+        while p < keys.length() {
+            if !ov_type_fits(keys.get(p), types.get(p)) { fits = false; }
+            p = p + 1;
+        }
+        if fits { typed.push(counted.get(c)); }
+        c = c + 1;
+    }
+    if typed.length() > 0 { return typed; }
+    return counted;
+}
+
+fn ov_choose(members: &Vec<TiElem>, call: &TiElem, receiver_type: String, file: &TiFile) -> Vec<TiElem> {
+    if members.length() < 2 {
+        var one = rf_no_elems();
+        if members.length() == 1 { one.push(members.get(0)); }
+        return one;
+    }
+    let ctx = ov_context(file);
+    let locals = ov_locals_at(call, &ctx);
+    var types = ti_empty_strings();
+    if receiver_type != "" { types.push(receiver_type); }
+    let args = ov_args(call);
+    var i = 0;
+    while i < args.length() { types.push(ov_arg_type(&args.get(i), &locals, &ctx)); i = i + 1; }
+    return ov_pick(members, &types);
+}
+
+fn ov_name_pairs(ident: &TiElem, decls: &Vec<TiElem>) -> Vec<RfPair> {
+    var out = rf_no_pairs();
+    var i = 0;
+    while i < decls.length() {
+        let n = ti_name_el(&decls.get(i));
+        if n.length() > 0 { out.push(rf_pair(ident, &n.get(0))); }
+        i = i + 1;
+    }
+    return out;
+}
+
+// How many methods of this name take `self`, on any type.
+fn ov_count_methods(name: String, file: &TiFile) -> Int {
+    var count = 0;
+    let files = ti_files(file);
+    var fi = 0;
+    while fi < files.length() {
+        let impls = rf_kids_of(&files.get(fi), Et::IMPL_DECL);
+        var di = 0;
+        while di < impls.length() {
+            let members = rf_kids_of(&impls.get(di), Et::FN_DECL);
+            var k = 0;
+            while k < members.length() {
+                if ti_name(&members.get(k)) == name && ov_has_self(&members.get(k)) { count = count + 1; }
+                k = k + 1;
+            }
+            di = di + 1;
+        }
+        fi = fi + 1;
+    }
+    return count;
+}
+
+// What a method call can mean: the type it is called on (or "") and the methods of that type, or, when the type has none of the
+// name, the free functions that take the receiver first.
+struct OvMethodSet { members: Vec<TiElem>, receiver_type: String }
+
+fn ov_method_set(method_call: &TiElem, file: &TiFile) -> OvMethodSet {
+    var none = OvMethodSet { members: rf_no_elems(), receiver_type: "" };
+    let kids = ti_kids(method_call);
+    let dot = rf_index_of(&kids, Tt::DOT);
+    if dot < 1 || dot + 1 >= kids.length() { return none; }
+    let receiver = kids.get(dot - 1);
+    let name = kids.get(dot + 1).getText();
+    let fn_decl = rf_enclosing_fn_decl(method_call);
+    var type_name = rf_receiver_base_type(&receiver, &fn_decl, rf_enclosing_impl_target(method_call));
+    if type_name == "" {
+        // working the receiver out costs a pass over every file in scope: skip it when there is nothing to choose between
+        // (a Java method, or the only method of its name)
+        if ov_free_fns(name, file).length() == 0 && ov_methods_named(name, file) < 2 { return none; }
+        let ctx = ov_context(file);
+        type_name = ti_infer_expr_type(&receiver, &ov_locals_at(method_call, &ctx), &ctx);
+    }
+    if type_name == "" { return none; }
+    let methods = ov_methods(type_name, name, true, file);
+    if methods.length() > 0 { return OvMethodSet { members: methods, receiver_type: "" }; }
+    let free = ov_free_fns(name, file);
+    var taking = rf_no_elems();
+    var i = 0;
+    while i < free.length() {
+        let keys = ov_param_keys(&free.get(i));
+        if keys.length() > 0 && (keys.get(0) == type_name || keys.get(0).startsWith(type_name + "<")) { taking.push(free.get(i)); }
+        i = i + 1;
+    }
+    return OvMethodSet { members: taking, receiver_type: type_name };
+}
+
+fn ov_static_set(static_call: &TiElem, file: &TiFile) -> Vec<TiElem> {
+    let idents = rf_kids_of(static_call, Tt::IDENT);
+    if idents.length() < 2 { return rf_no_elems(); }
+    return ov_methods(idents.get(0).getText(), idents.get(1).getText(), false, file);
+}
+
+// The callee of `name(...)`, when `ref_expr` is one.
+fn ov_is_callee(ref_expr: &TiElem) -> Bool {
+    let parent = ti_parent(ref_expr);
+    if parent.length() == 0 || !ti_is(&parent.get(0), Et::CALL_EXPR) { return false; }
+    let first = ti_first_child(&parent.get(0));
+    return first.length() > 0 && first.get(0).getTextRange().getStartOffset() == ref_expr.getTextRange().getStartOffset()
+        && ti_is(&first.get(0), Et::REF_EXPR);
+}
+
+// Every declaration a call node could be naming, before looking at its arguments: what parameter info lists.
+pub fn ov_call_members(call: TiElem, file: TiFile) -> TiArrayList {
+    var members = rf_no_elems();
+    if ti_is(&call, Et::CALL_EXPR) {
+        let callee = ti_first_of(&call, Et::REF_EXPR);
+        if callee.length() > 0 { members = ov_free_fns(ti_ident_text(&callee.get(0)), &file); }
+    } else if ti_is(&call, Et::METHOD_CALL_EXPR) {
+        members = ov_method_set(&call, &file).members;
+    } else if ti_is(&call, Et::STATIC_CALL_EXPR) {
+        members = ov_static_set(&call, &file);
+    }
+    let out = TiArrayList::new();
+    var i = 0;
+    while i < members.length() { let added = out.add(members.get(i) as TiObj); i = i + 1; }
+    return out;
+}
+
+// The other names declared in the same set as the function named by `name_ident`: rename takes them all together.
+pub fn ov_siblings(name_ident: TiElem, file: TiFile) -> TiArrayList {
+    let out = TiArrayList::new();
+    let decls = ti_parent(&name_ident);
+    if decls.length() == 0 || !ti_is(&decls.get(0), Et::FN_DECL) { return out; }
+    let decl = decls.get(0);
+    let named = ti_name_el(&decl);
+    if named.length() == 0 || named.get(0).getTextRange().getStartOffset() != name_ident.getTextRange().getStartOffset() { return out; }
+    let holder = ti_parent(&decl);
+    if holder.length() == 0 { return out; }
+    let name = name_ident.getText();
+    let is_lib = TiRefs::isLibraryElement(&decl);
+    var seen = ti_empty_strings();
+    seen.push(ov_signature(&decl));
+    let in_impl = ti_is(&holder.get(0), Et::IMPL_DECL);
+    var owner = "";
+    if in_impl { owner = ti_impl_target(&holder.get(0)); }
+    // only functions of a file or of an `impl` block can share a name
+    if !in_impl && ti_parent(&holder.get(0)).length() > 0 && ti_is(&holder.get(0), Et::INTERFACE_DECL) { return out; }
+    let files = ti_files(&file);
+    var fi = 0;
+    while fi < files.length() {
+        let top = ti_kids(&files.get(fi));
+        var di = 0;
+        while di < top.length() {
+            let item = top.get(di);
+            di = di + 1;
+            var found = rf_no_elems();
+            if !in_impl {
+                if ti_is(&item, Et::FN_DECL) { found.push(item); }
+            } else if ti_is(&item, Et::IMPL_DECL) && ti_impl_target(&item) == owner {
+                found = rf_kids_of(&item, Et::FN_DECL);
+            }
+            var k = 0;
+            while k < found.length() {
+                let other = found.get(k);
+                k = k + 1;
+                if ti_name(&other) != name || TiRefs::isLibraryElement(&other) != is_lib { continue; }
+                let sig = ov_signature(&other);
+                if ti_str_in(&seen, sig) { continue; }
+                seen.push(sig);
+                let n = ti_name_el(&other);
+                if n.length() > 0 { let added = out.add(n.get(0) as TiObj); }
+            }
+        }
+        fi = fi + 1;
+    }
+    return out;
+}

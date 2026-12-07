@@ -1,0 +1,18 @@
+// Expected to fail: two methods of one name on a type need different parameters, also across its `impl` blocks. (A second one used to replace
+// the first without a word.) See `overload_methods.hotc` for what is allowed.
+struct Switch {
+    on: Bool,
+}
+
+impl Switch {
+    fn flip(&self, times: Int) -> Int { return times; }
+}
+
+impl Switch {
+    fn flip(&self, count: Int) -> String { return "twice"; }
+}
+
+fn main() {
+    let s = Switch { on: true };
+    print(s.flip(1));
+}

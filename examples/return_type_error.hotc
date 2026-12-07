@@ -1,0 +1,34 @@
+// Expected to fail: each of these used to compile and then be refused by the JVM when the program started.
+struct Box {
+    n: Int,
+}
+
+impl Box {
+    fn label(&self) -> Int {
+        return "no";
+    }
+
+    static fn name() -> String {
+        return 3;
+    }
+
+    fn quiet(&self) {
+        return self.n;
+    }
+}
+
+fn empty() -> Int {
+    return;
+}
+
+fn nothing() -> Bool {
+    return null;
+}
+
+fn wrong_struct() -> Int {
+    return Box { n: 1 };
+}
+
+fn main() {
+    print(empty());
+}

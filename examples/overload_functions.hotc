@@ -1,0 +1,78 @@
+// Free functions of one name, told apart by their parameters: by how many there are, or by their exact types.
+
+struct Circle {
+    r: Int,
+}
+
+struct Rect {
+    w: Int,
+    h: Int,
+}
+
+fn area(c: &Circle) -> Int {
+    return 3 * c.r * c.r;
+}
+
+fn area(r: &Rect) -> Int {
+    return r.w * r.h;
+}
+
+fn area(w: Int, h: Int) -> Int {
+    return w * h;
+}
+
+fn label(x: Int) -> String {
+    return "Int {x}";
+}
+
+fn label(x: String) -> String {
+    return "String {x}";
+}
+
+fn label(xs: [Int]) -> String {
+    return "array of {xs.length}";
+}
+
+fn label() -> String {
+    return label("nothing");
+}
+
+// one member of a set can have a result of another type
+fn parse(text: String) -> Int {
+    return text.length();
+}
+
+fn parse(text: String, doubled: Bool) -> String {
+    if doubled { return text + text; }
+    return text;
+}
+
+fn total<T>(first: T) -> Int {
+    return area(2, 3);
+}
+
+fn main() {
+    let c = Circle { r: 2 };
+    let r = Rect { w: 3, h: 4 };
+    print(area(&c));
+    print(area(&r));
+    print(area(5, 6));
+    print(label(7));
+    print(label("seven"));
+    print(label([1, 2, 3]));
+    print(label());
+    print(parse("abc") + 1);
+    print(parse("abc", true));
+    // method syntax reaches the member that takes the receiver first
+    print(c.area());
+    print(r.area());
+    let n = 5;
+    print(n.area(2));
+    print(n.label());
+    // a result used to pick again
+    print(label(area(1, 1)));
+    for i in 0..2 {
+        print(label(i));
+    }
+    print(total("generic caller"));
+}

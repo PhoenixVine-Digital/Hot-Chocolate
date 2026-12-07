@@ -1,0 +1,279 @@
+module hc.selfhost.lexer;
+
+// Reading Java classes by reflection and writing their `extern class` declarations. Two users: `hc bindgen` (DriverBindgen.hotc) prints them,
+// and `extern class Name = "a.b.C" auto;` has them written into the source as it is read (`lexer_new`, the last section of this file). It lives
+// with the lexer, not the driver, because `lexer_new` needs it and the lexer is compiled without the driver in several of the self-compile stages.
+//
+// What it leaves out, and says so in a comment (or silently, in the compact form `auto` uses): methods with a `short` parameter or return type
+// (HC has no `Short`), bridge and synthetic methods, and methods inherited from `java.lang.Object`. Generic type arguments are erased, exactly
+// as the JVM sees them.
+
+// Alias for a class: its simple name, with `$` of a nested class written `_`, and the `--prefix` in front.
+pub fn bg_alias(name: String, prefix: String) -> String {
+    var cut = 0;
+    var i = 0;
+    while i < name.length() {
+        let ch = name.codePointAt(i);
+        if ch == 46 { cut = i + 1; }
+        i = i + 1;
+    }
+    let simple = name.substring(cut, name.length());
+    var out = "";
+    var k = 0;
+    while k < simple.length() {
+        if simple.codePointAt(k) == 36 { out = out + "_"; } else { out = out + simple.substring(k, k + 1); }
+        k = k + 1;
+    }
+    return prefix + out;
+}
+
+// The HC spelling of a Java type, or "" when HC has none. Classes met on the way are added to `seen` as "binary name|0 or 1 for interface".
+pub fn bg_type(c: &JClassRefX, prefix: String, mb: String, ma: String, seen: &mut Vec<String>) -> String {
+    let n = c.getName();
+    if c.isPrimitive() {
+        if n == "int" { return "Int"; }
+        if n == "long" { return "Long"; }
+        if n == "float" { return "Float"; }
+        if n == "double" { return "Double"; }
+        if n == "boolean" { return "Bool"; }
+        if n == "char" { return "Char"; }
+        if n == "byte" { return "Byte"; }
+        if n == "void" { return "Unit"; }
+        return "";
+    }
+    if c.isArray() {
+        let comp = c.getComponentType();
+        let inner = bg_type(&comp, prefix, mb, ma, seen);
+        if inner == "" { return ""; }
+        return "[" + inner + "]";
+    }
+    if n == "java.lang.String" { return "String"; }
+    if n == mb { return ma; }
+    var kind = "0";
+    if c.isInterface() { kind = "1"; }
+    let entry = n + "|" + kind;
+    var found = false;
+    var i = 0;
+    while i < seen.length() {
+        if seen.get(i) == entry { found = true; }
+        i = i + 1;
+    }
+    if !found { seen.push(entry); }
+    return bg_alias(n, prefix);
+}
+
+pub fn bg_params(ptypes: &[JClassRefX], prefix: String, mb: String, ma: String, seen: &mut Vec<String>) -> String {
+    var out = "";
+    var j = 0;
+    while j < ptypes.length {
+        let pj = ptypes[j];
+        let t = bg_type(&pj, prefix, mb, ma, seen);
+        if t == "" { return ""; }
+        if j > 0 { out = out + ", "; }
+        out = out + "a" + "{j}" + ": " + t;
+        j = j + 1;
+    }
+    return "ok:" + out;
+}
+
+pub fn bg_load(binary_name: String, classpath: &Vec<String>) -> JClassRefX {
+    if classpath.length() > 0 {
+        let loader = build_classpath_loader(&classpath);
+        return loader.loadClass(binary_name);
+    }
+    return JClassRefX::forName(binary_name);
+}
+
+// `mb`/`ma`: the class being written and the alias it is declared under, so a signature that mentions the class itself uses that alias ("" and ""
+// for none). `compact`: everything on one line and no comments, for the declaration `auto` appends to a source file.
+pub fn bg_class_text(c: &JClassRefX, prefix: String, mb: String, ma: String, compact: Bool, seen: &mut Vec<String>) -> String {
+    var nlx = "\n";
+    if compact { nlx = " "; }
+    var alias = bg_alias(c.getName(), prefix);
+    if ma != "" { alias = ma; }
+    var head = "extern class " + alias + " = \"" + c.getName() + "\" ";
+    if c.isInterface() { head = head + "interface "; }
+    var body = "";
+    var is_object = c.getName() == "java.lang.Object";
+
+    let fields = c.getFields();
+    var f = 0;
+    while f < fields.length {
+        let fm = fields[f].getModifiers();
+        let ftc = fields[f].getType();
+        let ft = bg_type(&ftc, prefix, mb, ma, seen);
+        if ft == "" {
+            if !compact { body = body + "    // skipped field " + fields[f].getName() + ": a type HC has no name for\n"; }
+        } else if JModifierRefX::isStatic(fm) {
+            body = body + "    static " + fields[f].getName() + ": " + ft + ";" + nlx;
+        } else {
+            body = body + "    " + fields[f].getName() + ": " + ft + ";" + nlx;
+        }
+        f = f + 1;
+    }
+
+    if !c.isInterface() {
+        let ctors = c.getConstructors();
+        var k = 0;
+        while k < ctors.length {
+            let cps = ctors[k].getParameterTypes();
+            let ps = bg_params(&cps, prefix, mb, ma, seen);
+            if ps == "" {
+                if !compact { body = body + "    // skipped a constructor: a parameter type HC has no name for\n"; }
+            } else {
+                body = body + "    fn new(" + ps.substring(3, ps.length()) + ") -> Self;" + nlx;
+            }
+            k = k + 1;
+        }
+    }
+
+    let methods = c.getMethods();
+    var m = 0;
+    while m < methods.length {
+        let md = methods[m];
+        let mods = md.getModifiers();
+        var skip = md.isBridge() || md.isSynthetic();
+        if !is_object && md.getDeclaringClass().getName() == "java.lang.Object" { skip = true; }
+        if !skip {
+            let mps = md.getParameterTypes();
+            let ps = bg_params(&mps, prefix, mb, ma, seen);
+            let mrt = md.getReturnType();
+            let rt = bg_type(&mrt, prefix, mb, ma, seen);
+            if ps == "" || rt == "" {
+                if !compact { body = body + "    // skipped " + md.getName() + ": a parameter or return type HC has no name for (short, for one)\n"; }
+            } else {
+                var line = "    ";
+                var params = ps.substring(3, ps.length());
+                if JModifierRefX::isStatic(mods) {
+                    line = line + "static fn " + md.getName() + "(" + params + ")";
+                } else {
+                    var recv = "&self";
+                    if params != "" { recv = "&self, "; }
+                    line = line + "fn " + md.getName() + "(" + recv + params + ")";
+                }
+                if rt != "Unit" { line = line + " -> " + rt; }
+                body = body + line + ";" + nlx;
+            }
+        }
+        m = m + 1;
+    }
+    return head + "\{" + nlx + body + "}" + nlx;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// `extern class Name = "java.util.Random" auto;` -- the declaration is written from reflection when the file is read.
+//
+// `lexer_new` calls `expand_auto_externs` on every source text. Each such line is blanked out with spaces (so every offset and
+// line number in the file stays what the editor shows) and the generated declaration is appended to the end of the text. The class
+// is declared under the name you gave it; every OTHER class its signatures mention is declared as `J` + its simple name, empty
+// (name one yourself, with its own `auto` line or by hand, to call methods on it). A class that cannot be loaded becomes an empty
+// declaration, so the first use of it reports an unknown method rather than a syntax error.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+extern class JSbAuto = "java.lang.StringBuilder" {
+    fn new() -> Self;
+    fn append(&self, s: String) -> Self;
+    fn setLength(&self, n: Int);
+    fn toString(&self) -> String;
+}
+pub static AUTO_CP: JSbAuto = JSbAuto::new();
+
+// The `--classpath` entries the compile was given; the JDK needs none.
+pub fn auto_set_classpath(cp: &Vec<String>) {
+    AUTO_CP.setLength(0);
+    var i = 0;
+    while i < cp.length() {
+        if i > 0 { AUTO_CP.append("\n"); }
+        AUTO_CP.append(cp.get(i));
+        i = i + 1;
+    }
+}
+
+pub fn auto_decl(name: String, binary: String, is_pub: Bool) -> String {
+    var cp = empty_str_vec2();
+    let joined = AUTO_CP.toString();
+    if joined.length() > 0 { cp = auto_split_lines(joined); }
+    var lead = "";
+    if is_pub { lead = "pub "; }
+    var seen = empty_str_vec2();
+    var c = JClassRefX::forName("java.lang.Object");
+    try {
+        c = bg_load(binary, &cp);
+    } catch (e: JClassNotFoundRefX) {
+        return lead + "extern class " + name + " = \"" + binary + "\" \{}";
+    }
+    var out = lead + bg_class_text(&c, "J", binary, name, true, &mut seen);
+    var q = 0;
+    while q < seen.length() {
+        let entry = seen.get(q);
+        var bar = 0;
+        var b = 0;
+        while b < entry.length() {
+            if entry.codePointAt(b) == 124 { bar = b; }
+            b = b + 1;
+        }
+        let other = entry.substring(0, bar);
+        var iface = "";
+        if entry.substring(bar + 1, entry.length()) == "1" { iface = "interface "; }
+        try {
+            let rc = bg_load(other, &cp);
+            out = out + " extern class " + bg_alias(rc.getName(), "J") + " = \"" + other + "\" " + iface + "\{}";
+        } catch (e2: JClassNotFoundRefX) {
+        }
+        q = q + 1;
+    }
+    return out;
+}
+
+pub fn expand_auto_externs(src: String) -> String {
+    if !src.contains("auto;") { return src; }
+    var result = "";
+    var appended = "";
+    var copied = 0;
+    var pos = 0;
+    while pos < src.length() {
+        let hit = src.indexOf("auto;", pos);
+        if hit < 0 { break; }
+        var ls = hit;
+        while ls > 0 && src.codePointAt(ls - 1) != 10 { ls = ls - 1; }
+        var le = src.indexOf("\n", hit);
+        if le < 0 { le = src.length(); }
+        let line = src.substring(ls, le);
+        let trimmed = line.trim();
+        var is_pub = false;
+        var rest = "";
+        if trimmed.startsWith("extern class ") { rest = trimmed.substring(13, trimmed.length()); }
+        if trimmed.startsWith("pub extern class ") { rest = trimmed.substring(17, trimmed.length()); is_pub = true; }
+        if rest.length() > 0 && rest.endsWith("auto;") {
+            let q1 = rest.indexOf("\"", 0);
+            let q2 = rest.indexOf("\"", q1 + 1);
+            let sp = rest.indexOf(" ", 0);
+            if q1 > 0 && q2 > q1 && sp > 0 && sp < q1 && rest.substring(q2 + 1, rest.length()).trim() == "auto;" {
+                let name = rest.substring(0, sp);
+                let binary = rest.substring(q1 + 1, q2);
+                result = result + src.substring(copied, ls) + " ".repeat(line.length());
+                copied = ls + line.length();
+                appended = appended + "\n" + auto_decl(name, binary, is_pub);
+            }
+        }
+        pos = le + 1;
+    }
+    if copied == 0 && appended == "" { return src; }
+    return result + src.substring(copied, src.length()) + appended;
+}
+
+// Splits on newlines (the classpath entries are stored one per line).
+pub fn auto_split_lines(s: String) -> Vec<String> {
+    var out = empty_str_vec2();
+    var start = 0;
+    var i = 0;
+    while i < s.length() {
+        if s.codePointAt(i) == 10 {
+            out.push(s.substring(start, i));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    out.push(s.substring(start, s.length()));
+    return out;
+}
