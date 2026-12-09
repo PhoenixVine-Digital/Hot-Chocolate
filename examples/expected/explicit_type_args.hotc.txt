@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+0
+fig
+1 one
+6 8
+n4

@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+error: duplicate top-level declaration(s) -- every source file in a compile shares one flat namespace:
+  duplicate function 'shared_name'

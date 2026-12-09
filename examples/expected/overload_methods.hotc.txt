@@ -1,0 +1,16 @@
+compile: ok
+exit: 0
+--- stdout
+OK 80
+Wide 200
+#7
+nothing, made 3
+Int 1
+Double 2.5
+String text
+Button Wide 200
+two Ints, first Int 1, then Int 2
+String Int 4
+Int 100
+Int 101
+inside a generic function

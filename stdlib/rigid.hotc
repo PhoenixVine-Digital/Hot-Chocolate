@@ -1172,8 +1172,8 @@ fn rb_solve_axis(a: &mut RigidBody, b: &mut RigidBody, uax: Float, uay: Float, u
         let err = rb_cross(ua[0], ua[1], ua[2], ub[0], ub[1], ub[2]);
         var w = 0;
         while w < 2 {
-            var t = t1;
-            if w == 1 { t = t2; }
+            var t = [t1[0], t1[1], t1[2]];
+            if w == 1 { t = [t2[0], t2[1], t2[2]]; }
             let ia = a.iinv(t[0], t[1], t[2]);
             let ib = b.iinv(t[0], t[1], t[2]);
             let k = rb_dot(&t, &ia) + rb_dot(&t, &ib);

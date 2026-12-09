@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+0
+13
+-1
+13
+0
+4
+true
+false
+world, hello
+world

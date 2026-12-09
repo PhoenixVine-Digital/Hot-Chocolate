@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/unknown_type_bad.hotc:4: fn 'make' uses the type 'Nope', which is not declared anywhere
+    4 | fn make(n: Int) -> Nope {
+           ^^^^

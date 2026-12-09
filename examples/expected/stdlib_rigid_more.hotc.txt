@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+rigid more: 45 passed, 0 failed

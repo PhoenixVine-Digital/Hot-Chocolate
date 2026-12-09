@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+registered:a:ran=yes
+registered:a:ran=yes
+PASS: parens+trailing-block matches explicit lambda
+ping:ran=yes
+PASS: bare trailing-block
+PASS: if-condition unaffected

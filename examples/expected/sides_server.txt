@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+this build is the server
+server: hp is now 70
+hp 70

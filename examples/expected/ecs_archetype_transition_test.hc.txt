@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Movement' and 'Render' both touch component 'Transform' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+--- before any transition ---
+1 1
+100 100
+--- after add/remove ---
+105 100
+1 1
+110 100
+1 1

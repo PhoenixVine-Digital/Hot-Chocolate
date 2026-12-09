@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: '@rpc' fn 'where_is' returns 'Pos' -- only Int, Long, Float, Double, Bool and String can come back

@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: examples\sides_bad\main.hotc:9: 'damage_player' is @server code, which a client build leaves out, but it is used here

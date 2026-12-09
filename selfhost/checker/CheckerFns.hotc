@@ -82,10 +82,6 @@ impl TyChecker {
     // if it can; otherwise every argument's type must equal the parameter's. Nothing is converted and no member is preferred over another.
     fn pick_overload(&mut self, owner: String, method: String, members: &Vec<String>, kind: Int, arg_tys: &Vec<Ty>) -> String {
         let written = self.overload_written(owner, method, kind);
-        if self.in_generic_type_method {
-            self.error("'" + written + "' is overloaded: a method of a generic type cannot call it yet (call it from a function, or give the members different names)");
-            return "";
-        }
         var by_count = empty_str_vec2();
         var i = 0;
         while i < members.length() {
@@ -198,15 +194,16 @@ impl TyChecker {
 
     fn register_method(&mut self, struct_name: String, f: FnDecl) {
         let key = struct_name + "#" + f.name;
-        self.methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Int")) });
+        self.methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Unit")) });
         self.method_param_is_ref.register(key, param_is_ref_of(f.params));
         self.method_param_is_mut_ref.register(key, param_is_mut_ref_of(f.params));
         if f.self_consumes { self.consuming_methods.register(key, true); }
+        if f.self_is_mut { self.consuming_methods.register("&mut " + key, true); }
     }
 
     fn register_static_method(&mut self, struct_name: String, f: FnDecl) {
         let key = struct_name + "#" + f.name;
-        self.static_methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Int")) });
+        self.static_methods.register(key, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name(opt_string_or2(f.ret_type, "Unit")) });
         self.static_method_param_is_mut_ref.register(key, param_is_mut_ref_of(f.params));
         self.static_method_param_is_ref.register(key, param_is_ref_of(f.params));
     }
@@ -218,6 +215,7 @@ impl TyChecker {
         self.vars.register("self", ty_from_name(struct_name));
 
         self.mark_mut_capable("self", f.self_is_mut);
+        self.mark_borrowed("self");
         self.cur_ret_ty = opt_string_or2(f.ret_type, "Unit");
         self.body_ret_ty = self.cur_ret_ty;
         var i = 0;
@@ -228,6 +226,7 @@ impl TyChecker {
             if is_ranged_int_type_chk(pty) { pty = "Int"; }
             self.vars.register(p.name, ty_from_name(pty));
             self.mark_mut_capable(p.name, p.is_mut_ref);
+            self.mark_borrowed(p.name);
             i = i + 1;
         }
         self.check_block(f.body);
@@ -292,6 +291,8 @@ impl TyChecker {
         if is_null {
             if want == "int" || want == "bool" || want == "long" || want == "float" || want == "double" {
                 self.error("cannot return null: the declared return type is " + declared);
+            } else if (want == "string" || want == "array" || want == "struct") && !is_nullable_type_name(declared) {
+                self.error("cannot return null: the declared return type is " + declared + " (declare it " + declared + "? if it may be null)");
             }
             return;
         }
@@ -330,13 +331,13 @@ impl TyChecker {
             self.error("fn '" + written + "' says it returns " + ret + " but its body is empty");
             return;
         }
-        if stmts_exit_chk(body) { return; }
-        match body.get(body.length() - 1) {
-            While { cond, body, line } => { return; }
-            _ => {}
-        }
+        if stmts_always_exit_chk(body) { return; }
         self.cur_line = 0;
-        self.error("fn '" + written + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
+        if stmts_exit_chk(body) {
+            self.error("fn '" + written + "' says it returns " + ret + " but not every path through it returns a value");
+        } else {
+            self.error("fn '" + written + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
+        }
     }
 
     fn check_fn(&mut self, f: FnDecl) {
@@ -356,6 +357,7 @@ impl TyChecker {
             if is_ranged_int_type_chk(pty) { pty = "Int"; }
             self.vars.register(p.name, ty_from_name(pty));
             self.mark_mut_capable(p.name, p.is_mut_ref);
+            self.mark_borrowed(p.name);
             i = i + 1;
         }
         self.check_block(f.body);
@@ -457,12 +459,35 @@ impl TyChecker {
         return t;
     }
 
+    // The first name inside a written type (`[Vec<Strin>]?`) that nothing declares, or "".
+    fn undeclared_part(&self, type_name: String) -> String {
+        var t = type_name;
+        if is_nullable_type_name(t) { t = strip_nullable(t); }
+        if is_array_type_name(t) { return self.undeclared_part(array_elem_type_name(t)); }
+        let dollar = t.indexOf("$");
+        if dollar >= 0 {
+            let head = self.undeclared_part(t.substring(0, dollar));
+            if head != "" { return head; }
+            return self.undeclared_part(t.substring(dollar + 1, t.length()));
+        }
+        let none = empty_str_vec2();
+        let found = self.undeclared_extern_type(t, &none);
+        if found == "" || KNOWN_TYPES.contains("," + found + ",") { return ""; }
+        return found;
+    }
+
+    fn check_written_type(&mut self, type_name: String, what: String) {
+        if KNOWN_TYPES == "" { return; }
+        let bad = self.undeclared_part(type_name);
+        if bad != "" { self.error(what + " uses the type '" + bad + "', which is not declared anywhere"); }
+    }
+
     fn check_signature_types(&mut self, name: String, params: &Vec<Param>, ret_opt: Option<String>, tp1: String, tp2: String, known: &Vec<String>) {
         var undeclared = "";
-        if let Some { value: rv } = ret_opt { undeclared = self.undeclared_extern_type(rv, known); }
+        if let Some { value: rv } = ret_opt { undeclared = self.undeclared_part(rv); }
         var i = 0;
         while i < params.length() && (undeclared == "" || undeclared == tp1 || undeclared == tp2) {
-            undeclared = self.undeclared_extern_type(params.get(i).type_name, known);
+            undeclared = self.undeclared_part(params.get(i).type_name);
             i = i + 1;
         }
         if undeclared == "" || undeclared == tp1 || undeclared == tp2 { return; }

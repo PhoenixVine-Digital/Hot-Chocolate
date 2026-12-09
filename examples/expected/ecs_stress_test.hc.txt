@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Damage' and 'Regen' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+stress test done: 100000 entities, 200 ticks

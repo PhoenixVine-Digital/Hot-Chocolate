@@ -1,0 +1,16 @@
+compile: ok
+exit: 0
+--- stdout
+3
+ab
+22
+4
+3
+middling
+7
+21
+twomany
+5
+missing
+here
+100

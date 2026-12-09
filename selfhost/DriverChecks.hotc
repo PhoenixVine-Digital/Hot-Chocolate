@@ -197,6 +197,24 @@ pub fn fn_overload_problem(prog: &Program, f: &FnDecl) -> String {
 }
 
 // Run before the constants are worked out, which takes the `const fn`s out of the program.
+// Java starts the program at `main`, so only these shapes can be launched.
+pub fn check_main_signature(prog: &Program) {
+    var i = 0;
+    while i < prog.fns.length() {
+        let f = prog.fns.get(i);
+        i = i + 1;
+        if f.name != "main" { continue; }
+        var ret = "Unit";
+        if let Some { value: written } = f.ret_type { ret = written; }
+        var ok = f.params.length() == 0 && (ret == "Unit" || ret == "Int" || ret == "String");
+        if f.params.length() == 1 {
+            let only = f.params.get(0);
+            ok = only.type_name == "[String]" && ret == "Unit";
+        }
+        if !ok { throw ParseError::new("'main' must be 'fn main()' or 'fn main(args: [String])' -- the program starts there, and nothing could call it otherwise"); }
+    }
+}
+
 pub fn check_const_fn_names(prog: &Program) {
     var problems = "";
     // a `const fn` is worked out while compiling and found by name alone, so its name is its own
@@ -223,6 +241,77 @@ pub fn check_const_fn_names(prog: &Program) {
         ci = ci + 1;
     }
     if problems != "" { throw ParseError::new("duplicate top-level declaration(s) -- every source file in a compile shares one flat namespace:" + problems); }
+}
+
+// The first name that appears twice in `names`, or "".
+pub fn first_repeat(names: &Vec<String>) -> String {
+    var i = 0;
+    while i < names.length() {
+        var j = i + 1;
+        while j < names.length() {
+            if names.get(i) == names.get(j) && names.get(i) != "_" { return names.get(i); }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+pub fn repeated_param(params: &Vec<Param>, what: String, of: String) -> String {
+    var names = vec_of("_");
+    var i = 0;
+    while i < params.length() {
+        names.push(params.get(i).name);
+        i = i + 1;
+    }
+    let twice = first_repeat(&names);
+    if twice == "" { return ""; }
+    return "\n  " + of + " has two " + what + "s called '" + twice + "'";
+}
+
+// Two parameters, fields or variants of one name: the second would silently hide the first.
+pub fn check_duplicate_members(prog: &Program) {
+    var problems = "";
+    var i = 0;
+    while i < prog.fns.length() {
+        problems = problems + repeated_param(&prog.fns.get(i).params, "parameter", "fn '" + prog.fns.get(i).name + "'");
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.impls.length() {
+        let im = prog.impls.get(i);
+        var m = 0;
+        while m < im.methods.length() {
+            problems = problems + repeated_param(&im.methods.get(m).params, "parameter", "method '" + im.struct_name + "." + im.methods.get(m).name + "'");
+            m = m + 1;
+        }
+        m = 0;
+        while m < im.static_methods.length() {
+            problems = problems + repeated_param(&im.static_methods.get(m).params, "parameter", "method '" + im.struct_name + "::" + im.static_methods.get(m).name + "'");
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.structs.length() {
+        problems = problems + repeated_param(&prog.structs.get(i).fields, "field", "struct '" + prog.structs.get(i).name + "'");
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.enums.length() {
+        let en = prog.enums.get(i);
+        var names = vec_of("_");
+        var v = 0;
+        while v < en.variants.length() {
+            names.push(en.variants.get(v).name);
+            problems = problems + repeated_param(&en.variants.get(v).fields, "field", "variant '" + en.name + "::" + en.variants.get(v).name + "'");
+            v = v + 1;
+        }
+        let twice = first_repeat(&names);
+        if twice != "" { problems = problems + "\n  enum '" + en.name + "' has two variants called '" + twice + "'"; }
+        i = i + 1;
+    }
+    if problems != "" { throw ParseError::new("a name is used twice in one declaration:" + problems); }
 }
 
 pub fn check_duplicate_decls(prog: &Program) {
@@ -616,6 +705,10 @@ pub fn check_deterministic_expr(e: &Expr, fn_name: String) {
         TryOp { expr } => { check_deterministic_expr(&expr, fn_name); }
         SafeFieldAccess { recv, field } => { check_deterministic_expr(&recv, fn_name); }
         Elvis { left, right } => { check_deterministic_expr(&left, fn_name); check_deterministic_expr(&right, fn_name); }
+        ValueOf { body } => {
+            let one = vec_of(body);
+            check_deterministic_stmts(&one, fn_name);
+        }
         StringInterp { literals, exprs } => { check_deterministic_expr_list(&exprs, fn_name); }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             check_deterministic_expr(&result_expr, fn_name);

@@ -342,10 +342,11 @@ pub fn add_stdlib_topic_and_deps(topic: String, wanted: Vec<String>, target: Int
         
         out = add_stdlib_topic_and_deps("vec", out, target);
         out = add_stdlib_topic_and_deps("encoding", out, target);
-    } else if topic == "sets" {
-        
+    } else if topic == "image" {
         out = add_stdlib_topic_and_deps("vec", out, target);
-        out = add_stdlib_topic_and_deps("collections", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+    } else if topic == "dialogs" {
+        out = add_stdlib_topic_and_deps("option", out, target);
     } else if topic == "queues" {
         
         out = add_stdlib_topic_and_deps("vec", out, target);
@@ -368,21 +369,43 @@ pub fn add_stdlib_topic_and_deps(topic: String, wanted: Vec<String>, target: Int
         
         out = add_stdlib_topic_and_deps("option", out, target);
     } else if topic != "vec" && topic != "option" && topic != "result" && topic != "phoenix" && topic != "ecs" && topic != "phoenix_virtual" && topic != "math" && topic != "window" && topic != "graphics" && topic != "audio" && topic != "input" && topic != "collections" && topic != "random" && topic != "tuple" && topic != "sequence" && topic != "strings" && topic != "fs" && topic != "rpc" && topic != "events" && topic != "replay" {
-        throw ParseError::new("unknown stdlib module 'use " + topic + ";' -- expected one of vec, registry, option, result, io, phoenix, phoenix_virtual, ecs, math, window, graphics, audio, input, collections, random, tuple, sequence, strings, fs, format, time, vecops, json, frametime, gameloop, collision, scene, physics, text, noise, voxel, terrain, ui, sprite, particles, postfx, engine, model, assets, actions, devtools, synth, music, midi, save, settings, stage, editors, crash, content, nav, tween, ease, camera, testing, builder, csv, encoding, regex, cli, log, hash, stats, bigint, fraction, mathx, config, rigid, rigid2d, animgraph, hotstate, rpc, events, replay, sets, queues, net, behavior, tilemap, timer, inventory, dialogue, locale, procgen");
+        throw ParseError::new("unknown stdlib module 'use " + topic + ";' -- expected one of vec, registry, option, result, io, phoenix, phoenix_virtual, ecs, math, window, graphics, audio, input, collections, random, tuple, sequence, strings, fs, format, time, vecops, json, frametime, gameloop, collision, scene, physics, text, noise, voxel, terrain, ui, sprite, particles, postfx, engine, model, assets, actions, devtools, synth, music, midi, save, settings, stage, editors, crash, content, nav, tween, ease, camera, testing, builder, csv, encoding, regex, cli, log, hash, stats, bigint, fraction, mathx, config, rigid, rigid2d, animgraph, hotstate, rpc, events, replay, queues, net, behavior, tilemap, timer, inventory, dialogue, locale, procgen, image, dialogs");
     }
     out.push(topic);
     return out;
 }
 
 pub fn resolve_stdlib_modules(requested: Vec<String>, target: Int) -> Program {
-    if requested.length() == 0 {
+    return load_stdlib_files(&stdlib_wanted_paths(requested, target), &shadow_none());
+}
 
-        var full = parse_source_file(stdlib_topic_path("option"));
-        full = merge_program(full, parse_source_file(stdlib_topic_path("result")));
-        full = merge_program(full, parse_source_file(stdlib_topic_path("vec")));
-        full = merge_program(full, parse_source_file(stdlib_topic_path("registry")));
-        full = merge_program(full, parse_source_file(stdlib_topic_path("io")));
-        return full;
+// The stdlib as `own` sees it: what the program declares itself, the stdlib steps aside for (see DriverShadow.hotc).
+pub fn resolve_stdlib_for(own: &Program, target: Int) -> Program {
+    let files = stdlib_wanted_paths(own.uses, target);
+    var lexed = shadow_files_new();
+    var i = 0;
+    while i < files.length() {
+        lexed.push(ShadowFile { path: files.get(i), toks: stdlib_tokens(files.get(i)) });
+        i = i + 1;
+    }
+    return load_stdlib_files(&files, &shadow_find(&lexed, own));
+}
+
+fn shadow_files_new() -> Vec<ShadowFile> {
+    var v = vec_of(ShadowFile { path: "", toks: empty_token_vec_ev() });
+    v.clear();
+    return v;
+}
+
+fn stdlib_wanted_paths(requested: Vec<String>, target: Int) -> Vec<String> {
+    var paths = empty_str_vec2();
+    if requested.length() == 0 {
+        paths.push(stdlib_topic_path("option"));
+        paths.push(stdlib_topic_path("result"));
+        paths.push(stdlib_topic_path("vec"));
+        paths.push(stdlib_topic_path("registry"));
+        paths.push(stdlib_topic_path("io"));
+        return paths;
     }
     var wanted = empty_str_vec2();
     var i = 0;
@@ -390,10 +413,38 @@ pub fn resolve_stdlib_modules(requested: Vec<String>, target: Int) -> Program {
         wanted = add_stdlib_topic_and_deps(requested.get(i), wanted, target);
         i = i + 1;
     }
-    var out = parse_source_file(stdlib_topic_path(wanted.get(0)));
-    var j = 1;
+    var j = 0;
     while j < wanted.length() {
-        out = merge_program(out, parse_source_file(stdlib_topic_path(wanted.get(j))));
+        paths.push(stdlib_topic_path(wanted.get(j)));
+        j = j + 1;
+    }
+    return paths;
+}
+
+fn stdlib_tokens(path: String) -> Vec<Token> {
+    var lex = lexer_new(read_source_file(path));
+    try {
+        return side_file_tokens(lex.tokenize(), path);
+    } catch (e: ParseError) {
+        throw ParseError::new(located_error(path, e.getMessage()));
+    }
+}
+
+fn parse_stdlib_file(path: String, names: &ShadowNames) -> Program {
+    if names.types.length() == 0 && names.fns.length() == 0 && names.statics.length() == 0 { return parse_source_file(path); }
+    var p = parser_new(shadow_rename(&stdlib_tokens(path), names));
+    try {
+        return p.parse_program();
+    } catch (e: ParseError) {
+        throw ParseError::new(located_error(path, e.getMessage()));
+    }
+}
+
+fn load_stdlib_files(paths: &Vec<String>, names: &ShadowNames) -> Program {
+    var out = parse_stdlib_file(paths.get(0), names);
+    var j = 1;
+    while j < paths.length() {
+        out = merge_program(out, parse_stdlib_file(paths.get(j), names));
         j = j + 1;
     }
     return out;

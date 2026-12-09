@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+empty strings: 0
+empty ints: 0
+inline: 0

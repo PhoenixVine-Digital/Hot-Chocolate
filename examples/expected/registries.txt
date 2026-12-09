@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+Ultra Low Voltage
+unknown tier
+High Voltage (Phoenix)
+2
+furnace
+hv

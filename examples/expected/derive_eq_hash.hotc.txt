@@ -1,0 +1,10 @@
+compile: ok
+exit: 0
+--- stdout
+true
+false
+true
+second (overwrites, same key)
+true
+false
+done

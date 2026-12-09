@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+rigid2d: 44 passed, 0 failed

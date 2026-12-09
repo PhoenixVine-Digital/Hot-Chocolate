@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+PASS: 20.ticks equals Ticks value 20
+PASS: 5.ticks + 3.ticks matches explicit ticks() calls
+PASS: 90.5.degrees
+PASS: ordinary string method call unaffected

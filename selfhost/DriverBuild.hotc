@@ -1,0 +1,72 @@
+// The command line itself: what `hotchocolate` accepts, and the `build` command.
+
+// The version Gradle put in the jar (from the VERSION file); a compiler run from loose classes has none.
+pub fn cli_version() -> String {
+    let anchor = Diag { file: 0, line: 0, start: 0, end: 0, message: "", severity: 0, hint: "" };
+    let stream = (anchor as JObjectRes).getClass().getResourceAsStream("/hc-version.txt");
+    if stream == null { return "hotchocolate (unversioned build)"; }
+    return "hotchocolate " + JScannerRes::new(stream, "UTF-8").useDelimiter("\A").next().trim();
+}
+
+pub fn cli_usage() -> String {
+    let nl = codepoint_to_string(CP_NEWLINE);
+    return "usage: hotchocolate [options] <command>" + nl
+        + "  run <path> [-- args...]     compile and run" + nl
+        + "  build <path> [folder]       compile into a folder (default: out)" + nl
+        + "  check <path>                report errors without writing anything" + nl
+        + "  doc <path> [folder]         write documentation" + nl
+        + "  doc --check <path>          report missing or wrong doc comments" + nl
+        + "  bindgen <java class>        write an extern declaration for a Java class" + nl
+        + "  <path>                      compile into the current folder" + nl
+        + "  --version, --help           print the version, or this" + nl
+        + "<path> is a .hotc/.hc file or a folder of them." + nl
+        + "options, in this order: --target 17|21|25, --release, --classpath <jars>, --package <name>, --watch";
+}
+
+// a mistake in how the compiler was called: say what, show the usage, exit 2
+pub fn cli_fail(message: String) {
+    if message != "" { print("error: " + message); }
+    print(cli_usage());
+    JSystemCli::exit(2);
+}
+
+pub fn program_has_main(prog: &Program) -> Bool {
+    var i = 0;
+    while i < prog.fns.length() {
+        if prog.fns.get(i).name == "main" { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn build_summary(name: String, has_main: Bool, has_deps: Bool) -> String {
+    let folder = CG_OUT_ROOT.toString();
+    if !has_main { return "built into " + folder + " (no 'fn main', so there is nothing to run)"; }
+    var classpath = folder;
+    if has_deps { classpath = folder + JFilePathSepCli::pathSeparator + "<your --classpath jars>"; }
+    return "built into " + folder + " -- run it with: java -cp \"" + classpath + "\" " + slash_to_dot_driver(name);
+}
+
+pub fn run_build_cli(args: [String], off: Int, target: Int, explain_schedule: Bool, quiet_schedule: Bool, dev_mode: Bool, classpath: Vec<String>, check_module_dirs_flag: Bool, assets_dir: String, package_name: String, watch_mode: Bool) {
+    if args.length <= off + 1 { cli_fail("'build' needs a file or folder"); }
+    if args.length > off + 3 { cli_fail("'build' takes a path and one output folder, got '" + args[off + 3] + "' as well"); }
+    let path = args[off + 1];
+    var folder = "out";
+    if args.length > off + 2 { folder = args[off + 2]; }
+    if JFileCli::new(folder).isFile() { cli_fail("the output folder '" + folder + "' is a file"); }
+    cg_set_out_root(folder);
+
+    if watch_mode {
+        run_watch_loop(path, target, explain_schedule, quiet_schedule, dev_mode, &classpath, check_module_dirs_flag, assets_dir, package_name, "");
+        return;
+    }
+    var compiled_ok = false;
+    try {
+        compiled_ok = compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, classpath, check_module_dirs_flag, assets_dir, package_name, false, "", &empty_str_vec4());
+    } catch (e: JRuntimeExceptionWatchCli) {
+        if cli_trace_wanted() || e.getClass().getName() != "java.lang.RuntimeException" { throw e; }
+        print("error: " + e.getMessage());
+        JSystemCli::exit(1);
+    }
+    if !compiled_ok { JSystemCli::exit(1); }
+}

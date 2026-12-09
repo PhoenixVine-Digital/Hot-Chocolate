@@ -1,6 +1,98 @@
 module hc.selfhost.codegen;
 
+// where the branches of one `if`/`match` used as a value leave it, and the type they turned out to have
+pub struct ValueTarget {
+    slot: Int,
+    ty: String,
+}
+
 impl CodeGen {
+
+    // The statement stores each branch's value in a slot of its own, which is loaded afterwards. The slot has to hold
+    // something on every path for the verifier, but its type is only known once a branch has been generated, so the
+    // default is stored by code placed after the statement and jumped to before it.
+    fn gen_value_of(&mut self, body: Stmt) -> String {
+        let slot = self.next_slot;
+        self.next_slot = self.next_slot + 2;
+        var target = ValueTarget { slot: slot, ty: "" };
+        var yields = Vec<Expr> { data: [], len: 0 };
+        value_yields(&body, &mut yields);
+        var i = 0;
+        while i < yields.length() {
+            yield_mark(&yields.get(i), target as JObjectSp);
+            i = i + 1;
+        }
+        var init = Label::new();
+        var start = Label::new();
+        var done = Label::new();
+        self.mv.visitJumpInsn(167, &init);
+        self.mv.visitLabel(&start);
+        self.gen_stmt(body);
+        self.mv.visitJumpInsn(167, &done);
+        self.mv.visitLabel(&init);
+        let ty = target.ty;
+        if ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Byte" {
+            self.mv.visitInsn(3);
+        } else if ty == "Long" {
+            self.mv.visitInsn(9);
+        } else if ty == "Float" {
+            self.mv.visitInsn(11);
+        } else if ty == "Double" {
+            self.mv.visitInsn(14);
+        } else {
+            self.mv.visitInsn(1);
+        }
+        self.mv.visitVarInsn(store_opcode(ty), slot);
+        self.mv.visitJumpInsn(167, &start);
+        self.mv.visitLabel(&done);
+        self.mv.visitVarInsn(load_opcode(ty), slot);
+        return ty;
+    }
+
+    // `for x in v` over a Vec (already on the stack): like `while i < v.length()`, reading element `i` each time round.
+    fn gen_for_vec(&mut self, var_name: String, vec_ty: String, body: Vec<Stmt>) {
+        let tag = JString3::valueOf(self.next_slot);
+        let vec_name = "__for_vec" + tag;
+        let idx_name = "__for_at" + tag;
+        let vec_slot = self.alloc_slot(vec_name, vec_ty);
+        self.var_types.register(vec_name, vec_ty);
+        self.mv.visitVarInsn(58, vec_slot);
+        let idx_slot = self.alloc_slot(idx_name, "Int");
+        self.var_types.register(idx_name, "Int");
+        self.mv.visitInsn(3);
+        self.mv.visitVarInsn(54, idx_slot);
+
+        var loop_start = Label::new();
+        var loop_continue = Label::new();
+        var loop_end = Label::new();
+        self.mv.visitLabel(&loop_start);
+        self.mv.visitVarInsn(21, idx_slot);
+        let length = FieldAccess { obj: Ident { name: vec_name }, field: "len" };
+        self.gen_expr(&length);
+        self.mv.visitJumpInsn(162, &loop_end);
+        let element = Index { arr: FieldAccess { obj: Ident { name: vec_name }, field: "data" }, index: Ident { name: idx_name } };
+        let elem_ty = self.gen_expr(&element);
+        let var_slot = self.alloc_slot(var_name, elem_ty);
+        self.var_types.register(var_name, elem_ty);
+        self.mv.visitVarInsn(store_opcode(elem_ty), var_slot);
+
+        let outer_start = self.cur_loop_start;
+        let outer_end = self.cur_loop_end;
+        self.cur_loop_start = loop_continue;
+        self.cur_loop_end = loop_end;
+        self.gen_block(body);
+        let my_continue = self.cur_loop_start;
+        let my_end = self.cur_loop_end;
+        self.cur_loop_start = outer_start;
+        self.cur_loop_end = outer_end;
+        self.mv.visitLabel(&my_continue);
+        self.mv.visitVarInsn(21, idx_slot);
+        self.mv.visitIntInsn(17, 1);
+        self.mv.visitInsn(96);
+        self.mv.visitVarInsn(54, idx_slot);
+        self.mv.visitJumpInsn(167, &loop_start);
+        self.mv.visitLabel(&my_end);
+    }
 
     fn gen_comprehension(&mut self, result_expr: Expr, var_name: String, iter_expr: Expr, cond: Option<Expr>, declared_type: String) -> String {
 
@@ -116,7 +208,7 @@ impl CodeGen {
         if is_vec_source {
             self.mv.visitMethodInsn(182, self.qualify(src_ty), "length", "()I", false); 
         } else {
-            self.mv.visitInsn(190); 
+            self.emit_array_length(src_ty); 
         }
         self.mv.visitVarInsn(54, len_slot); 
 
@@ -139,7 +231,7 @@ impl CodeGen {
         } else {
             self.mv.visitVarInsn(25, src_slot); 
             self.mv.visitVarInsn(21, idx_slot); 
-            self.mv.visitInsn(array_load_opcode_cg(elem_ty));
+            self.emit_array_load(elem_ty);
             self.mv.visitVarInsn(store_opcode(elem_ty), var_slot);
         }
 
@@ -259,7 +351,16 @@ impl CodeGen {
                 self.mark_line(line);
                 let ety = self.gen_expr(expr);
 
-                if ety == "Unit" {
+                let wanted = yield_lookup(expr);
+                if wanted != null {
+                    // the value of a branch: keep it for the `if`/`match` it belongs to
+                    var target = wanted as ValueTarget;
+                    // the checker cannot always tell (a method with no `->`), so this is where it is certain
+                    if ety == "Unit" { throw ParseError::new("line " + JString3::valueOf(line) + ": this branch of an 'if' or 'match' used as a value has no value"); }
+                    // (a `null` literal is "?" here: a later branch may still say what the type is)
+                    if target.ty == "" || target.ty == "?" { target.ty = ety; }
+                    self.mv.visitVarInsn(store_opcode(ety), target.slot);
+                } else if ety == "Unit" {
                     
                 } else if ety == "Long" || ety == "Double" {
                     self.mv.visitInsn(88); 
@@ -405,6 +506,11 @@ impl CodeGen {
                     self.mv.visitLabel(&my_end);
                 } else {
                     let arr_ty = self.gen_expr(arr_expr);
+                    if arr_ty.length() > 4 && arr_ty.substring(0, 4) == "Vec$" {
+                        self.gen_for_vec(var_name, arr_ty, body);
+                        self.pop_var_scope();
+                        return;
+                    }
                     let arr_slot = self.next_slot;
                     self.next_slot = self.next_slot + 1;
                     self.mv.visitVarInsn(58, arr_slot); 
@@ -415,7 +521,7 @@ impl CodeGen {
                     let len_slot = self.next_slot;
                     self.next_slot = self.next_slot + 1;
                     self.mv.visitVarInsn(25, arr_slot); 
-                    self.mv.visitInsn(190); 
+                    self.emit_array_length(arr_ty); 
                     self.mv.visitVarInsn(54, len_slot); 
 
                     let elem_ty = array_elem_type_name_cg(arr_ty);
@@ -431,7 +537,7 @@ impl CodeGen {
                     self.mv.visitJumpInsn(162, &loop_end); 
                     self.mv.visitVarInsn(25, arr_slot); 
                     self.mv.visitVarInsn(21, idx_slot); 
-                    self.mv.visitInsn(array_load_opcode_cg(elem_ty));
+                    self.emit_array_load(elem_ty);
                     self.mv.visitVarInsn(store_opcode(elem_ty), var_slot);
 
                     let outer_start = self.cur_loop_start;
@@ -489,7 +595,7 @@ impl CodeGen {
                                 let fslot2 = self.alloc_slot(bname2, fty2);
                                 self.var_types.register(bname2, fty2);
                                 self.mv.visitVarInsn(25, cast_slot); 
-                                self.mv.visitFieldInsn(180, self.qualify(struct_name), fname2, self.resolve_descriptor(fty2)); 
+                                self.emit_get_field(struct_name, fname2, fty2);
                                 self.mv.visitVarInsn(store_opcode(fty2), fslot2);
                                 fj2 = fj2 + 1;
                             }

@@ -77,6 +77,7 @@ fn rewrite_unit_expr_inner(e: Expr, fn_names: &Vec<String>, fn_param_types: &Vec
         SafeCall { recv, method, args } => { return SafeCall { recv: rewrite_unit_expr(recv, fn_names, fn_param_types), method: method, args: rewrite_unit_expr_list(args, fn_names, fn_param_types) }; }
         SafeFieldAccess { recv, field } => { return SafeFieldAccess { recv: rewrite_unit_expr(recv, fn_names, fn_param_types), field: field }; }
         Elvis { left, right } => { return Elvis { left: rewrite_unit_expr(left, fn_names, fn_param_types), right: rewrite_unit_expr(right, fn_names, fn_param_types) }; }
+        ValueOf { body } => { return ValueOf { body: rewrite_unit_stmt(body, fn_names, fn_param_types) }; }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             var new_cond = none_expr_cg();
             match cond {

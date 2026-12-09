@@ -1,0 +1,17 @@
+compile: ok
+exit: 0
+--- stdout
+handle: Steve takes 4
+listener A sees 4
+listener B sees Steve
+true
+handle: Alex takes 6
+listener B sees Alex
+false
+total 4
+handle: spawning zombie
+false
+handle: spawning creeper
+true
+handle: spawning creeper
+false

@@ -90,6 +90,7 @@ impl HashMap<V> {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
             Some { value: bucket } => {
+                var bucket = bucket;
                 var found_idx = -1;
                 var i = 0;
                 while i < bucket.length() {
@@ -146,6 +147,7 @@ impl HashMap<V> {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
             Some { value: bucket } => {
+                var bucket = bucket;
                 var found_idx = -1;
                 var i = 0;
                 while i < bucket.length() {
@@ -287,6 +289,7 @@ impl HashMap<V> {
                         let new_idx = hash_string_hc(e.key) & (new_count - 1);
                         match new_buckets.get(new_idx) {
                             Some { value: nb } => {
+                                var nb = nb;
                                 nb.push(Entry<V> { key: e.key, value: e.value });
                             }
                             None => {
@@ -365,6 +368,7 @@ impl IntHashMap<V> {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
             Some { value: bucket } => {
+                var bucket = bucket;
                 var found_idx = -1;
                 var i = 0;
                 while i < bucket.length() {
@@ -421,6 +425,7 @@ impl IntHashMap<V> {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
             Some { value: bucket } => {
+                var bucket = bucket;
                 var found_idx = -1;
                 var i = 0;
                 while i < bucket.length() {
@@ -562,6 +567,7 @@ impl IntHashMap<V> {
                         let new_idx = int_hash_hc(e.key) & (new_count - 1);
                         match new_buckets.get(new_idx) {
                             Some { value: nb } => {
+                                var nb = nb;
                                 nb.push(Entry2<Int, V> { key: e.key, value: e.value });
                             }
                             None => {
@@ -657,6 +663,7 @@ impl HashMap2<K, V> {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
             Some { value: bucket } => {
+                var bucket = bucket;
                 var found_idx = -1;
                 var i = 0;
                 while i < bucket.length() {
@@ -713,6 +720,7 @@ impl HashMap2<K, V> {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
             Some { value: bucket } => {
+                var bucket = bucket;
                 var found_idx = -1;
                 var i = 0;
                 while i < bucket.length() {
@@ -837,6 +845,7 @@ impl HashMap2<K, V> {
                         let new_idx = e.key.hash_key() & (new_count - 1);
                         match new_buckets.get(new_idx) {
                             Some { value: nb } => {
+                                var nb = nb;
                                 nb.push(Entry2<K, V> { key: e.key, value: e.value });
                             }
                             None => {
@@ -869,16 +878,36 @@ pub fn hash_set_empty() -> HashSet {
 }
 
 impl HashSet {
-    fn add(&mut self, key: String) {
+    static fn new() -> HashSet {
+        return HashSet { map: hash_map_empty(true) };
+    }
+
+    static fn of(items: &Vec<String>) -> HashSet {
+        var s = HashSet::new();
+        var i = 0;
+        while i < items.length() {
+            s.add(items.get(i));
+            i = i + 1;
+        }
+        return s;
+    }
+
+    // true when the key was not there yet
+    fn add(&mut self, key: String) -> Bool {
+        if self.map.contains_key(key) { return false; }
         self.map.register(key, true);
+        return true;
     }
 
     fn contains(&self, key: String) -> Bool {
         return self.map.contains_key(key);
     }
 
-    fn remove(&mut self, key: String) {
+    // true when the key was there
+    fn remove(&mut self, key: String) -> Bool {
+        if !self.map.contains_key(key) { return false; }
         self.map.remove(key);
+        return true;
     }
 
     fn is_empty(&self) -> Bool {
@@ -889,12 +918,64 @@ impl HashSet {
         return self.map.length();
     }
 
+    // in ascending order
     fn keys(&self) -> Vec<String> {
         return self.map.keys();
     }
 
     fn clear(&mut self) {
         self.map.clear();
+    }
+
+    fn copy(&self) -> HashSet {
+        return HashSet::of(&self.keys());
+    }
+
+    fn union(&self, other: &HashSet) -> HashSet {
+        var out = self.copy();
+        let theirs = other.keys();
+        var i = 0;
+        while i < theirs.length() {
+            out.add(theirs.get(i));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn intersect(&self, other: &HashSet) -> HashSet {
+        var out = HashSet::new();
+        let mine = self.keys();
+        var i = 0;
+        while i < mine.length() {
+            if other.contains(mine.get(i)) { out.add(mine.get(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn difference(&self, other: &HashSet) -> HashSet {
+        var out = HashSet::new();
+        let mine = self.keys();
+        var i = 0;
+        while i < mine.length() {
+            if !other.contains(mine.get(i)) { out.add(mine.get(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn is_subset_of(&self, other: &HashSet) -> Bool {
+        let mine = self.keys();
+        var i = 0;
+        while i < mine.length() {
+            if !other.contains(mine.get(i)) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    fn equals(&self, other: &HashSet) -> Bool {
+        return self.length() == other.length() && self.is_subset_of(other);
     }
 }
 
@@ -911,16 +992,36 @@ pub fn int_hash_set_empty() -> IntHashSet {
 }
 
 impl IntHashSet {
-    fn add(&mut self, key: Int) {
+    static fn new() -> IntHashSet {
+        return IntHashSet { map: int_hash_map_empty(true) };
+    }
+
+    static fn of(items: &Vec<Int>) -> IntHashSet {
+        var s = IntHashSet::new();
+        var i = 0;
+        while i < items.length() {
+            s.add(items.get(i));
+            i = i + 1;
+        }
+        return s;
+    }
+
+    // true when the key was not there yet
+    fn add(&mut self, key: Int) -> Bool {
+        if self.map.contains_key(key) { return false; }
         self.map.register(key, true);
+        return true;
     }
 
     fn contains(&self, key: Int) -> Bool {
         return self.map.contains_key(key);
     }
 
-    fn remove(&mut self, key: Int) {
+    // true when the key was there
+    fn remove(&mut self, key: Int) -> Bool {
+        if !self.map.contains_key(key) { return false; }
         self.map.remove(key);
+        return true;
     }
 
     fn is_empty(&self) -> Bool {
@@ -931,12 +1032,64 @@ impl IntHashSet {
         return self.map.length();
     }
 
+    // in ascending order
     fn keys(&self) -> Vec<Int> {
         return self.map.keys();
     }
 
     fn clear(&mut self) {
         self.map.clear();
+    }
+
+    fn copy(&self) -> IntHashSet {
+        return IntHashSet::of(&self.keys());
+    }
+
+    fn union(&self, other: &IntHashSet) -> IntHashSet {
+        var out = self.copy();
+        let theirs = other.keys();
+        var i = 0;
+        while i < theirs.length() {
+            out.add(theirs.get(i));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn intersect(&self, other: &IntHashSet) -> IntHashSet {
+        var out = IntHashSet::new();
+        let mine = self.keys();
+        var i = 0;
+        while i < mine.length() {
+            if other.contains(mine.get(i)) { out.add(mine.get(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn difference(&self, other: &IntHashSet) -> IntHashSet {
+        var out = IntHashSet::new();
+        let mine = self.keys();
+        var i = 0;
+        while i < mine.length() {
+            if !other.contains(mine.get(i)) { out.add(mine.get(i)); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn is_subset_of(&self, other: &IntHashSet) -> Bool {
+        let mine = self.keys();
+        var i = 0;
+        while i < mine.length() {
+            if !other.contains(mine.get(i)) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    fn equals(&self, other: &IntHashSet) -> Bool {
+        return self.length() == other.length() && self.is_subset_of(other);
     }
 }
 

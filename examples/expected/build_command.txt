@@ -1,0 +1,7 @@
+compile: ok
+exit: 2
+--- compiler
+built into built -- run it with: java -cp "built" run_command
+--- stdout
+[one]
+[two words]

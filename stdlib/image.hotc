@@ -1,0 +1,74 @@
+// Saving pictures -- `use image;`. Depends on `vec` and `result`.
+//
+// `pixels` holds width * height colours, row by row from the top left.
+// `image_save_png` reads each as 0xAARRGGBB, so an alpha of 0 is fully transparent;
+// `image_save_png_opaque` reads each as 0xRRGGBB and ignores the top byte.
+
+extern class __ImgBuffered = "java.awt.image.BufferedImage" {
+    fn new(width: Int, height: Int, type: Int) -> Self;
+    fn setRGB(&self, x: Int, y: Int, w: Int, h: Int, rgb: [Int], offset: Int, scan: Int) -> Unit;
+}
+extern class __ImgRendered = "java.awt.image.RenderedImage" {}
+extern class __ImgFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn getAbsoluteFile(&self) -> __ImgFile;
+    fn getParentFile(&self) -> __ImgFile?;
+    fn isDirectory(&self) -> Bool;
+}
+extern class __ImgIO = "javax.imageio.ImageIO" {
+    static fn write(image: __ImgRendered, format: String, output: __ImgFile) -> Bool;
+}
+extern class __ImgException = "java.lang.Exception" {
+    fn toString(&self) -> String;
+}
+
+pub fn image_save_png(path: String, width: Int, height: Int, pixels: &[Int]) -> Result<Bool, String> {
+    return image_write_png(path, width, height, pixels, 2);
+}
+
+pub fn image_save_png(path: String, width: Int, height: Int, pixels: &Vec<Int>) -> Result<Bool, String> {
+    return image_write_png(path, width, height, image_array(pixels), 2);
+}
+
+pub fn image_save_png_opaque(path: String, width: Int, height: Int, pixels: &[Int]) -> Result<Bool, String> {
+    return image_write_png(path, width, height, pixels, 1);
+}
+
+pub fn image_save_png_opaque(path: String, width: Int, height: Int, pixels: &Vec<Int>) -> Result<Bool, String> {
+    return image_write_png(path, width, height, image_array(pixels), 1);
+}
+
+fn image_array(pixels: &Vec<Int>) -> [Int] {
+    var out = [0; pixels.length()];
+    var i = 0;
+    while i < pixels.length() {
+        out[i] = pixels.get(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn image_write_png(path: String, width: Int, height: Int, pixels: &[Int], kind: Int) -> Result<Bool, String> {
+    if width <= 0 || height <= 0 {
+        return Err { error: "cannot save '{path}': a picture needs a width and a height above 0, got {width} x {height}" };
+    }
+    let count = pixels.length;
+    if count != width * height {
+        return Err { error: "cannot save '{path}': {width} x {height} needs {width * height} pixels, got {count}" };
+    }
+    // Java's writer prints a stack trace of its own for a missing folder, so look first
+    try {
+        let folder = __ImgFile::new(path).getAbsoluteFile().getParentFile();
+        if folder == null || !folder.isDirectory() {
+            return Err { error: "cannot save '{path}': its folder does not exist" };
+        }
+        let picture = __ImgBuffered::new(width, height, kind);
+        picture.setRGB(0, 0, width, height, pixels, 0, width);
+        if !__ImgIO::write(picture as __ImgRendered, "png", __ImgFile::new(path)) {
+            return Err { error: "cannot save '{path}': no PNG writer is available" };
+        }
+        return Ok { value: true };
+    } catch (e: __ImgException) {
+        return Err { error: "cannot save '{path}': " + e.toString() };
+    }
+}

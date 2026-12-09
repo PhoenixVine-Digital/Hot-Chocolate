@@ -219,6 +219,10 @@ pub fn collect_private_refs_expr(e: &Expr, out: &mut Vec<String>) {
         TryOp { expr } => { collect_private_refs_expr(&expr, out); }
         SafeFieldAccess { recv, field } => { collect_private_refs_expr(&recv, out); }
         Elvis { left, right } => { collect_private_refs_expr(&left, out); collect_private_refs_expr(&right, out); }
+        ValueOf { body } => {
+            let one = vec_of(body);
+            collect_private_refs_stmts(&one, out);
+        }
         StringInterp { literals, exprs } => { collect_private_refs_expr_list(&exprs, out); }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             collect_private_refs_expr(&result_expr, out);

@@ -1,0 +1,11 @@
+compile: ok
+exit: 0
+--- stdout
+25
+15
+60
+10
+true
+false
+135.0
+done

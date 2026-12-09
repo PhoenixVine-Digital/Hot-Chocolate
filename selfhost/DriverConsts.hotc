@@ -347,6 +347,7 @@ fn fold_const_expr_inner(e: Expr, names: &Vec<String>, values: &Vec<Expr>) -> Ex
         SafeCall { recv, method, args } => { return SafeCall { recv: fold_const_expr(recv, names, values), method: method, args: fold_const_expr_list(args, names, values) }; }
         SafeFieldAccess { recv, field } => { return SafeFieldAccess { recv: fold_const_expr(recv, names, values), field: field }; }
         Elvis { left, right } => { return Elvis { left: fold_const_expr(left, names, values), right: fold_const_expr(right, names, values) }; }
+        ValueOf { body } => { return ValueOf { body: fold_const_stmt(body, names, values) }; }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             var new_cond = none_expr_cg();
             match cond {

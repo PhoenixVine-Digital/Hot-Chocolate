@@ -218,12 +218,52 @@ pub fn resolve_overload_names(impls: Vec<ImplDecl>, checker: &mut TyChecker, ann
     return out;
 }
 
+// makes a generated ECS function (one that returns nothing) callable from other generated code
+pub fn record_flat_fields(checker: &TyChecker, structs: &Vec<StructDecl>, externs: &Vec<ExternClassDecl>) {
+    var x = 0;
+    while x < externs.length() {
+        if externs.get(x).name == "JUnsafeHm" { return; }
+        x = x + 1;
+    }
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.is_value { flat_array_record(sd.name); }
+        var plain = !sd.is_value && !sd.is_arena;
+        if let Some { value: tp } = sd.type_param { plain = false; }
+        if let Some { value: sup } = sd.super_class { plain = false; }
+        if plain {
+            var j = 0;
+            while j < sd.fields.length() {
+                let f = sd.fields.get(j);
+                if let Some { value: v } = checker.value_structs.get(f.type_name) {
+                    flat_field_record(sd.name, f.name, f.type_name);
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+}
+
+pub fn register_ecs_fn_sig(checker: &mut TyChecker, f: &FnDecl) {
+    checker.fn_sigs.register(f.name, FnSig { param_types: param_types_of(f.params), ret_type: ty_from_name("Unit") });
+    checker.fn_param_names.register(f.name, param_names_of(f.params));
+    checker.fn_param_is_ref.register(f.name, param_is_ref_of(f.params));
+    checker.fn_param_is_mut_ref.register(f.name, param_is_mut_ref_of(f.params));
+}
+
 pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<ImplDecl>, enums: Vec<EnumDecl>, externs: Vec<ExternClassDecl>, statics: Vec<StaticDecl>, interfaces: Vec<InterfaceDecl>, binary_name: String, entry_name: String, entry_args: Vec<Int>, out_path: String, struct_annotation_names: Vec<String>, struct_annotation_data: Vec<Annotation>, fn_annotation_names: Vec<String>, fn_annotation_data: Vec<Annotation>, method_annotation_names: Vec<String>, method_annotation_data: Vec<Annotation>, extend_decls: Vec<ExtendDecl>, must_use_fn_names: Vec<String>, struct_doc_names: Vec<String>, struct_doc_data: Vec<DocComment>, fn_doc_names: Vec<String>, fn_doc_data: Vec<DocComment>, sendable_struct_names: Vec<String>, components: Vec<ComponentDecl>, systems: Vec<SystemDecl>, target: Int, explain_schedule: Bool, classpath: Vec<String>, resources: Vec<ComponentDecl>, quiet_schedule: Bool, pub_struct_names: Vec<String>, pub_enum_names: Vec<String>, pub_interface_names: Vec<String>, pub_fn_names: Vec<String>, pub_static_names: Vec<String>, default_package: String) -> Vec<String> {
     
+    // components and resources add to these as they are lowered
+    var structs = structs;
+    var statics = statics;
+    var externs = externs;
     let impls = normalize_impl_targets(impls0, &structs, &enums, true);
     forget_cached_program_info();
     generic_call_clear();
     ufcs_clear();
+    flat_field_clear();
     
     generic_arity_clear();
     var ga_i = 0;
@@ -306,6 +346,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         checker.register_struct(sd.name, sd.type_param, sd.fields, sd.is_arena, sd.super_class, sd.type_param2);
         si0 = si0 + 1;
     }
+    checker.register_value_structs(&structs);
 
     let cn = components.length();
     var ci0 = 0;
@@ -314,7 +355,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         let cd2 = components.get(ci0); 
         checker.register_component(cd.name, cd.fields);
 
-        structs.push(StructDecl { name: cd2.name, type_param: none_string2(), fields: cd2.fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2() });
+        structs.push(StructDecl { name: cd2.name, type_param: none_string2(), fields: cd2.fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2(), is_value: false });
         ci0 = ci0 + 1;
     }
 
@@ -324,7 +365,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         let rd = resources.get(ri0);
         let rd2 = resources.get(ri0); 
         checker.register_resource(rd.name, rd.fields);
-        structs.push(StructDecl { name: rd2.name, type_param: none_string2(), fields: rd2.fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2() });
+        structs.push(StructDecl { name: rd2.name, type_param: none_string2(), fields: rd2.fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2(), is_value: false });
 
         let rd3 = resources.get(ri0); 
         let resource_static = StaticDecl { name: resource_field_name_ecs(rd3.name), type_name: rd3.name, value: BoolLit { value: false } };
@@ -332,6 +373,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         statics.push(resource_static);
         ri0 = ri0 + 1;
     }
+    record_flat_fields(&checker, &structs, &externs);
     checker.check_systems(&systems, &fns);
     var wi0 = 0;
     while wi0 < checker.warnings.length() {
@@ -382,6 +424,40 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
     while kt < components.length() { known_types.push(components.get(kt).name); kt = kt + 1; }
     kt = 0;
     while kt < resources.length() { known_types.push(resources.get(kt).name); kt = kt + 1; }
+    // a type parameter is a type name too
+    var type_names = SEEN_TYPE_PARAMS;
+    kt = 0;
+    while kt < known_types.length() { type_names = type_names + known_types.get(kt) + ","; kt = kt + 1; }
+    set_known_types(type_names);
+    checker.cur_line = 0;
+    checker.cur_span_start = -1;
+    checker.cur_span_end = -1;
+    kt = 0;
+    while kt < structs.length() {
+        let sd = structs.get(kt);
+        var kf = 0;
+        while kf < sd.fields.length() {
+            checker.cur_fn = "";
+            checker.check_written_type(sd.fields.get(kf).type_name, "field '" + sd.name + "." + sd.fields.get(kf).name + "'");
+            kf = kf + 1;
+        }
+        kt = kt + 1;
+    }
+    kt = 0;
+    while kt < enums.length() {
+        let ed = enums.get(kt);
+        var kv = 0;
+        while kv < ed.variants.length() {
+            var kf = 0;
+            while kf < ed.variants.get(kv).fields.length() {
+                checker.cur_fn = "";
+                checker.check_written_type(ed.variants.get(kv).fields.get(kf).type_name, "field '" + ed.name + "::" + ed.variants.get(kv).name + "." + ed.variants.get(kv).fields.get(kf).name + "'");
+                kf = kf + 1;
+            }
+            kv = kv + 1;
+        }
+        kt = kt + 1;
+    }
     
     var ib = 0;
     while ib < interfaces.length() {
@@ -597,9 +673,10 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
 
         var is_generic_j = false;
         if let Some { value: tpj } = fj.type_param { is_generic_j = true; }
+        // whether every path returns does not depend on the type arguments, so a generic function is checked here too
+        checker.check_returns_something(fj.name, fj.ret_type, &fj.body);
         if !is_generic_j {
             checker.check_signature_types(fj.name, &fj.params, fj.ret_type, "", "", &known_types);
-            checker.check_returns_something(fj.name, fj.ret_type, &fj.body);
             checker.check_fn(fj);
         }
         j = j + 1;
@@ -645,6 +722,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
             let s4 = statics.get(sti1); 
             let vt = checker.check_expr(s4.value);
             let vn = ty_name(vt);
+            checker.refuse_null(s3.type_name, &s4.value, "static '" + s3.name + "'");
             if vn != "?" && s3.type_name != vn {
                 checker.error("static '" + s3.name + "' declared as " + s3.type_name + " but initializer is " + vn);
             }
@@ -709,6 +787,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         resource_names.push(resources.get(rni2).name);
         rni2 = rni2 + 1;
     }
+    let tracked = changed_tracked_components_ecs(&systems);
     var sdi = 0;
     while sdi < systems.length() {
         let sysd_disp = systems.get(sdi);
@@ -718,8 +797,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         checker.fn_param_is_ref.register(dispatch_name, param_is_ref_of(empty_param_vec2()));
         checker.fn_param_is_mut_ref.register(dispatch_name, param_is_mut_ref_of(empty_param_vec2()));
         let group_size = group_size_for_system_ecs(&checker.system_groups, sysd_disp.name);
-        let dispatch_decl = synthesize_system_dispatch_fn_ecs(&sysd_disp, &closed_sigs, sysd_disp.has_profile, group_size, &resource_names);
-        let dispatch_decl2 = synthesize_system_dispatch_fn_ecs(&sysd_disp, &closed_sigs, sysd_disp.has_profile, group_size, &resource_names);
+        let dispatch_decl = synthesize_system_dispatch_fn_ecs(&sysd_disp, &closed_sigs, sysd_disp.has_profile, group_size, &resource_names, &tracked);
+        let dispatch_decl2 = synthesize_system_dispatch_fn_ecs(&sysd_disp, &closed_sigs, sysd_disp.has_profile, group_size, &resource_names, &tracked);
         checker.check_fn(dispatch_decl2);
         fns.push(dispatch_decl);
         sdi = sdi + 1;
@@ -746,6 +825,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         statics.push(values_static);
         let apply_add_decl = synthesize_transition_fn_ecs(at, true, &closed_sigs);
         let apply_add_decl2 = synthesize_transition_fn_ecs(at, true, &closed_sigs);
+        // the flush in run_all calls this by name, so the checker has to know it
+        register_ecs_fn_sig(&mut checker, &synthesize_transition_fn_ecs(at, true, &closed_sigs));
         checker.check_fn(apply_add_decl2);
         fns.push(apply_add_decl);
         let queue_add_name = queue_fn_name_ecs(at, true);
@@ -768,6 +849,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         statics.push(remove_entities_static);
         let apply_remove_decl = synthesize_transition_fn_ecs(rtcomp, false, &closed_sigs);
         let apply_remove_decl2 = synthesize_transition_fn_ecs(rtcomp, false, &closed_sigs);
+        // the flush in run_all calls this by name, so the checker has to know it
+        register_ecs_fn_sig(&mut checker, &synthesize_transition_fn_ecs(rtcomp, false, &closed_sigs));
         checker.check_fn(apply_remove_decl2);
         fns.push(apply_remove_decl);
         let queue_remove_name = queue_fn_name_ecs(rtcomp, false);
@@ -852,7 +935,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         var fdi1 = 0;
         while fdi1 < fd1.length() { run_all_body.push(fd1.get(fdi1)); fdi1 = fdi1 + 1; }
     }
-    let reset_body = build_reset_changed_stmts_ecs(&closed_sigs);
+    let reset_body = build_reset_changed_stmts_ecs(&closed_sigs, &tracked);
     var rbi = 0;
     while rbi < reset_body.length() { run_all_body.push(reset_body.get(rbi)); rbi = rbi + 1; }
     let group_body = build_run_all_body_ecs(&checker.system_groups);
@@ -864,7 +947,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         var fdi2 = 0;
         while fdi2 < fd2.length() { run_all_body2.push(fd2.get(fdi2)); fdi2 = fdi2 + 1; }
     }
-    let reset_body2 = build_reset_changed_stmts_ecs(&closed_sigs);
+    let reset_body2 = build_reset_changed_stmts_ecs(&closed_sigs, &tracked);
     var rbi2 = 0;
     while rbi2 < reset_body2.length() { run_all_body2.push(reset_body2.get(rbi2)); rbi2 = rbi2 + 1; }
     let group_body2 = build_run_all_body_ecs(&checker.system_groups);
@@ -923,10 +1006,10 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         let mono_name = checker.mono_needed.get(mi2);
         if is_generic_enum_mono(&enums, mono_name) {
             let mono_variants = monomorphized_enum_variants(&enums, mono_name);
-            gen_enum(target, mono_name, mono_variants, find_enum_module_cg(mono_name, &enums), &structs, &enums, &pub_enum_names, monomorphized_methods_for_struct_cg(&impls, &structs, &enums, &checker.method_mono_needed, mono_name), &fns, &impls, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, &classpath, default_package);
+            gen_enum(target, mono_name, binary_name, mono_variants, find_enum_module_cg(mono_name, &enums), &structs, &enums, &pub_enum_names, monomorphized_methods_for_struct_cg(&impls, &structs, &enums, &checker.method_mono_needed, mono_name, &checker.method_mono_decls), &fns, &impls, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, &classpath, default_package);
         } else {
             let mono_fields = monomorphized_fields(&structs, mono_name);
-            gen_struct(target, mono_name, mono_fields, monomorphized_methods_for_struct_cg(&impls, &structs, &enums, &checker.method_mono_needed, mono_name), empty_fn_decl_vec2(), binary_name, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, none_string2(), none_annotation2(), &sendable_struct_names, &pub_struct_names, &method_annotation_names, &method_annotation_data, &classpath, default_package);
+            gen_struct(target, mono_name, mono_fields, monomorphized_methods_for_struct_cg(&impls, &structs, &enums, &checker.method_mono_needed, mono_name, &checker.method_mono_decls), empty_fn_decl_vec2(), binary_name, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, none_string2(), none_annotation2(), &sendable_struct_names, &pub_struct_names, &method_annotation_names, &method_annotation_data, &classpath, default_package);
         }
         mi2 = mi2 + 1;
     }
@@ -936,7 +1019,7 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         var ed1_is_generic = false;
         if let Some { value: etp1 } = ed1.type_param { ed1_is_generic = true; }
         if !ed1_is_generic {
-            gen_enum(target, ed1.name, ed1.variants, ed1.module_name, &structs, &enums, &pub_enum_names, methods_for_struct(&impls, ed1.name), &fns, &impls, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, &classpath, default_package);
+            gen_enum(target, ed1.name, binary_name, ed1.variants, ed1.module_name, &structs, &enums, &pub_enum_names, methods_for_struct(&impls, ed1.name), &fns, &impls, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, &classpath, default_package);
         }
         ei1 = ei1 + 1;
     }
@@ -1035,6 +1118,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
 
             var f_access = 8; 
             if str_vec_contains_cg(&pub_fn_names, overload_shown(f.name)) { f_access = 9; } 
+            // `fn main(args: [String])` is what Java starts, so it is public with or without `pub`
+            if f.name == "main" && f.params.length() == 1 { f_access = 9; }
             gen_fn(&mut cw, binary_name, f.name, param_names_of(f.params), param_type_names_of(f2.params), opt_string_or(f.ret_type, "Unit"), f.body, info, f_ann, f_access, &classpath);
         }
         k = k + 1;
@@ -1076,7 +1161,16 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
         hm = hm + 1;
     }
 
-    if !has_argv_main {
+    // a program without `fn main` (a library, a mod) gets no JVM entry point at all; only the compiler's
+    // own bootstrap probes supply an `entry_name` function to call instead
+    var has_entry = false;
+    var he = 0;
+    while he < n_final {
+        if fns.get(he).name == entry_name { has_entry = true; }
+        he = he + 1;
+    }
+
+    if !has_argv_main && (has_real_main || has_entry) {
         let main_mv = cg_visit_method_no_sig(&mut cw, 9, "main", "([Ljava/lang/String;)V", ["x"; 0]);
         main_mv.visitCode();
         if has_real_main {

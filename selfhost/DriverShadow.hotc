@@ -1,0 +1,132 @@
+module hc.selfhost.driver;
+
+// A program's own declaration wins over a stdlib one of the same name, so that adding something to the stdlib never breaks a program.
+// The stdlib's declaration is not dropped but renamed (to `hcstd_<name>`) in the stdlib's own tokens, so the stdlib goes on calling
+// its own, and the program's code only ever sees the program's.
+//
+// Not covered: the names the compiler itself writes into a program (below), and methods added to a stdlib type.
+
+pub struct ShadowNames {
+    types: Vec<String>,
+    fns: Vec<String>,
+    statics: Vec<String>,
+}
+
+pub fn shadow_none() -> ShadowNames {
+    return ShadowNames { types: empty_str_vec2(), fns: empty_str_vec2(), statics: empty_str_vec2() };
+}
+
+// The compiler refers to these by name (for `for` clauses, `?`, comprehensions, `@rpc`, `@gpu`, tuples, ECS), so the stdlib keeps them.
+pub fn shadow_reserved(name: String) -> Bool {
+    if str_starts_with(name, "rpc_") || str_starts_with(name, "gpu_") { return true; }
+    return ",Vec,vec_of,Option,Result,Tuple2,tuple2,Eq,Hashable,hash_string_hc,handler_on,World,Entity,JUnsafeHm,PhoenixObject,PhoenixPool,PhoenixTask,PhoenixVirtualPool,PhoenixCallable,PhoenixFunction,PhoenixSupplier,hash_map_from_pairs,hash_map2_from_pairs,int_hash_map_from_pairs,hash_set_from_vec,int_hash_set_from_vec,".contains("," + name + ",");
+}
+
+fn shadow_add(into: &mut Vec<String>, name: String) {
+    if !shadow_reserved(name) && !str_vec_contains(into, name) { into.push(name); }
+}
+
+pub fn shadow_mangle(name: String) -> String { return "hcstd_" + name; }
+
+fn shadow_kind(toks: &Vec<Token>, i: Int) -> TokType {
+    if i < 0 || i >= toks.length() { return EOF; }
+    return toks.get(i).kind;
+}
+
+// What the stdlib files `files` declare at top level that the program declares too.
+pub fn shadow_find(files: &Vec<ShadowFile>, own: &Program) -> ShadowNames {
+    var own_types = empty_str_vec2();
+    var own_fns = empty_str_vec2();
+    var own_statics = empty_str_vec2();
+    var i = 0;
+    while i < own.structs.length() { own_types.push(own.structs.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.enums.length() { own_types.push(own.enums.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.interfaces.length() { own_types.push(own.interfaces.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.components.length() { own_types.push(own.components.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.resources.length() { own_types.push(own.resources.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.fns.length() { own_fns.push(own.fns.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.const_fns.length() { own_fns.push(own.const_fns.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.statics.length() { own_statics.push(own.statics.get(i).name); i = i + 1; }
+    i = 0;
+    while i < own.const_names.length() { own_statics.push(own.const_names.get(i)); i = i + 1; }
+
+    var out = shadow_none();
+    var f = 0;
+    while f < files.length() {
+        let toks = files.get(f).toks;
+        var depth = 0;
+        var t = 0;
+        while t < toks.length() {
+            let k = toks.get(t).kind;
+            if k == LBRACE { depth = depth + 1; }
+            else if k == RBRACE { depth = depth - 1; }
+            else if depth == 0 && (k == STRUCT || k == ENUM || k == INTERFACE) && shadow_kind(&toks, t + 1) == IDENT {
+                let name = toks.get(t + 1).text;
+                if str_vec_contains(&own_types, name) || shadow_own_extern(own, name, "") { shadow_add(&mut out.types, name); }
+            } else if depth == 0 && k == EXTERN && shadow_kind(&toks, t + 1) == CLASS && shadow_kind(&toks, t + 2) == IDENT && t + 4 < toks.length() {
+                // two names for one Java class are one type, and stay one
+                let name = toks.get(t + 2).text;
+                if str_vec_contains(&own_types, name) || shadow_own_extern(own, name, toks.get(t + 4).text) { shadow_add(&mut out.types, name); }
+            } else if depth == 0 && k == FN && shadow_kind(&toks, t + 1) == IDENT {
+                let name = toks.get(t + 1).text;
+                if str_vec_contains(&own_fns, name) { shadow_add(&mut out.fns, name); }
+            } else if depth == 0 && k == STATIC && shadow_kind(&toks, t + 1) == IDENT {
+                let name = toks.get(t + 1).text;
+                if str_vec_contains(&own_statics, name) { shadow_add(&mut out.statics, name); }
+            }
+            t = t + 1;
+        }
+        f = f + 1;
+    }
+    return out;
+}
+
+// Whether the program has an extern of this name for some other class than `binary`.
+fn shadow_own_extern(own: &Program, name: String, binary: String) -> Bool {
+    var i = 0;
+    while i < own.externs.length() {
+        let e = own.externs.get(i);
+        if e.name == name && e.binary_name != binary { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub struct ShadowFile {
+    path: String,
+    toks: Vec<Token>,
+}
+
+pub fn shadow_rename(toks: &Vec<Token>, names: &ShadowNames) -> Vec<Token> {
+    var out = empty_token_vec_ev();
+    var depth = 0;
+    var i = 0;
+    while i < toks.length() {
+        let tk = toks.get(i);
+        var text = tk.text;
+        let prev = shadow_kind(toks, i - 1);
+        let next = shadow_kind(toks, i + 1);
+        if tk.kind == IDENT && prev != DOT && prev != COLONCOLON {
+            let turbofish = next == COLONCOLON && i + 2 < toks.length() && toks.get(i + 2).text == "<";
+            if next != COLON && str_vec_contains(&names.types, text) {
+                text = shadow_mangle(text);
+            } else if ((prev == FN && depth == 0) || (prev != FN && (next == LPAREN || turbofish))) && str_vec_contains(&names.fns, text) {
+                text = shadow_mangle(text);
+            } else if prev != LET && prev != VAR && prev != FN && next != LPAREN && (next != COLON || prev == STATIC) && str_vec_contains(&names.statics, text) {
+                text = shadow_mangle(text);
+            }
+        }
+        if tk.kind == LBRACE { depth = depth + 1; }
+        if tk.kind == RBRACE { depth = depth - 1; }
+        out.push(Token { kind: tk.kind, text: text, line: tk.line });
+        i = i + 1;
+    }
+    return out;
+}

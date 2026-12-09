@@ -1,0 +1,50 @@
+// The system's "open file" and "save file" windows -- `use dialogs;`. Depends on `option`.
+//
+// Each call waits until the window is closed and gives the full path chosen (with forward slashes), or `None` when
+// it was cancelled or no window can be shown. A program that must keep drawing meanwhile should call it from a
+// background task. `folder` is where the window starts; "" leaves that to the system.
+
+extern class __DlgFrame = "java.awt.Frame" {
+    fn new() -> Self;
+    fn dispose(&self) -> Unit;
+}
+extern class __DlgFileDialog = "java.awt.FileDialog" {
+    fn new(owner: __DlgFrame, title: String, mode: Int) -> Self;
+    fn setDirectory(&self, folder: String) -> Unit;
+    fn setFile(&self, name: String) -> Unit;
+    fn setVisible(&self, visible: Bool) -> Unit;
+    fn getFile(&self) -> String?;
+    fn getDirectory(&self) -> String?;
+    fn dispose(&self) -> Unit;
+}
+extern class __DlgError = "java.lang.Throwable" {}
+
+pub fn dialog_open_file(title: String, folder: String) -> Option<String> {
+    return dialog_show(title, folder, "", 0);
+}
+
+// `name` is the file name the window starts with.
+pub fn dialog_save_file(title: String, folder: String, name: String) -> Option<String> {
+    return dialog_show(title, folder, name, 1);
+}
+
+fn dialog_show(title: String, folder: String, name: String, mode: Int) -> Option<String> {
+    try {
+        let owner = __DlgFrame::new();
+        let window = __DlgFileDialog::new(owner, title, mode);
+        if folder != "" { window.setDirectory(folder); }
+        if name != "" { window.setFile(name); }
+        window.setVisible(true);
+        let file = window.getFile();
+        let dir = window.getDirectory();
+        window.dispose();
+        owner.dispose();
+        if file != null && dir != null {
+            let full = dir + file;
+            return Some { value: full.replace("\\", "/") };
+        }
+        return None;
+    } catch (e: __DlgError) {
+        return None;
+    }
+}

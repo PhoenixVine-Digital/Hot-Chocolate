@@ -1,0 +1,5 @@
+compile: ok
+exit: 0
+--- stdout
+Hello from a real java.lang.Thread, Rin!
+main thread done.

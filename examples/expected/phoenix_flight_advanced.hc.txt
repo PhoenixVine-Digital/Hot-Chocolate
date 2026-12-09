@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+all done
+caught real exception: / by zero
+task 1 running
+task 2 running
+task 3 running

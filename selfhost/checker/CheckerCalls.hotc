@@ -155,8 +155,44 @@ impl TyChecker {
             return TyBool;
         } else {
 
+            if (op == "==" || op == "!=") && !self.can_compare(ln, rn) {
+                self.error("'" + op + "' cannot compare " + ln + " with " + rn);
+            }
             return TyBool;
         }
+    }
+
+    // Whether `==` between the two means anything. Only what is certain to be wrong is refused: an unknown type, `null`
+    // or a Java type may stand for many things.
+    fn can_compare(&self, ln: String, rn: String) -> Bool {
+        if ln == "?" || rn == "?" { return true; }
+        let a = self.return_kind(ln);
+        let b = self.return_kind(rn);
+        if a == "" || b == "" || a == b { return true; }
+        var l = ln;
+        var r = rn;
+        if is_nullable_type_name(l) { l = strip_nullable(l); }
+        if is_nullable_type_name(r) { r = strip_nullable(r); }
+        if numeric_widen_result(l, r) != "" { return true; }
+        let a_ref = a == "string" || a == "array" || a == "struct" || a == "extern";
+        let b_ref = b == "string" || b == "array" || b == "struct" || b == "extern";
+        return a_ref && b_ref && (a == "extern" || b == "extern");
+    }
+
+    // `print` writes text, numbers, Bool and Char; anything else would make a class the JVM refuses to load.
+    fn check_print(&mut self, args: &Vec<Expr>, arg_tys: &Vec<Ty>) {
+        if args.length() != 1 {
+            self.error("'print' takes one value, got {args.length()}");
+            return;
+        }
+        let got = ty_name(arg_tys.get(0));
+        var kind = self.return_kind(got);
+        if kind == "extern" {
+            if let Some { value: bin } = self.externs.get(got) { if bin == "java.lang.String" { kind = "string"; } }
+        }
+        if got == "?" || kind == "int" || kind == "bool" || kind == "long" || kind == "float" || kind == "double" || kind == "string" { return; }
+        if kind == "" && !got.contains("$") { return; }
+        self.error_at_arg(args, 0, "'print' takes a String, a number, a Bool or a Char, not " + got + " (print its parts, or a method of it that returns a String)");
     }
 
     fn check_unary(&mut self, op: String, inner: &Expr) -> Ty {
@@ -221,6 +257,11 @@ impl TyChecker {
             let saved_ret_ty = self.cur_ret_ty;
             self.cur_ret_ty = m.ret_type;
             let saved_body_ret = self.body_ret_ty;
+            // where we are: errors after this belong to the enclosing statement, not the last one in the lambda
+            let saved_fn = self.cur_fn;
+            let saved_line = self.cur_line;
+            let saved_span_start = self.cur_span_start;
+            let saved_span_end = self.cur_span_end;
             self.body_ret_ty = m.ret_type;
             if m.ret_type == "Unit" { self.body_ret_ty = "?"; }
             var single_ret_handled = false;
@@ -244,6 +285,10 @@ impl TyChecker {
             }
             self.cur_ret_ty = saved_ret_ty;
             self.body_ret_ty = saved_body_ret;
+            self.cur_fn = saved_fn;
+            self.cur_line = saved_line;
+            self.cur_span_start = saved_span_start;
+            self.cur_span_end = saved_span_end;
             self.pop_scope();
             return ty_from_name(target_type);
         }
@@ -294,7 +339,104 @@ impl TyChecker {
         return TyUnknown;
     }
 
+    // `check_expr` for a value whose destination declares its type: a generic call that cannot tell its type
+    // arguments from its own arguments takes them from there
+    // Whether a place of this type may hold `null`: a `T?`, or a Java type, where passing `null` is ordinary.
+    fn takes_null(&self, type_name: String) -> Bool {
+        if type_name == "?" || type_name == "" || is_nullable_type_name(type_name) { return true; }
+        if is_dyn_type_name_chk(type_name) { return false; }
+        let kind = self.return_kind(type_name);
+        return !(kind == "int" || kind == "bool" || kind == "long" || kind == "float" || kind == "double" || kind == "string" || kind == "array" || kind == "struct");
+    }
+
+    // `null` has no type of its own, so the comparisons of types never see it: each place a value goes asks here.
+    fn refuse_null(&mut self, expected: String, value: &Expr, what: String) {
+        match value {
+            NullLit => {
+                if !self.takes_null(expected) {
+                    self.error(what + " is " + expected + ", which cannot be null (declare it " + expected + "? if it may be)");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // a bare variant of a generic enum (`None`), which does not say which `Option` it is
+    fn is_open_variant(&mut self, name: String) -> Bool {
+        if let Some { value: _local } = self.lookup_var_raw(name) { return false; }
+        if let Some { value: _static } = self.statics.get(name) { return false; }
+        // once some `Option<X>` exists its `None` is filed here too, which still does not say which one is meant
+        if let Some { value: owner } = self.variant_owner.get(name) {
+            if !is_mono_name(owner) { return false; }
+        }
+        if let Some { value: _generic } = self.generic_variant_owner.get(name) { return true; }
+        return false;
+    }
+
+    fn has_open_variant(&mut self, args: &Vec<Expr>) -> Bool {
+        var i = 0;
+        while i < args.length() {
+            if let Ident { name } = args.get(i) {
+                if self.is_open_variant(name) { return true; }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn check_wanting(&mut self, e: &Expr, want: String) -> Ty {
+        var applies = false;
+        match e {
+            Ident { name } => {
+                var plain_want = want;
+                if is_nullable_type_name(want) { plain_want = strip_nullable(want); }
+                if is_mono_name(plain_want) && self.is_open_variant(name) {
+                    if let Some { value: owner } = self.generic_variant_owner.get(name) {
+                        if mono_base(plain_want) == owner {
+                            self.ensure_instantiated(plain_want);
+                            // code generation cannot work this out for itself, so it is told which one was meant
+                            generic_call_record(e, plain_want);
+                            return self.check_struct_lit(name, empty_str_vec2(), empty_expr_vec3(), none_string3(), some_string3(plain_want));
+                        }
+                    }
+                }
+            }
+            Call { callee, args } => {
+                if let Some { value: _t } = self.generic_fn_templates.get(callee) { applies = true; }
+            }
+            StaticCall { type_name, method, args } => {
+                let hoisted = self.static_hoisted_callee(type_name, method);
+                if let Some { value: _t2 } = self.generic_fn_templates.get(hoisted) { applies = true; }
+            }
+            _ => {}
+        }
+        if applies {
+            var plain = want;
+            if is_nullable_type_name(want) { plain = strip_nullable(want); }
+            self.want_ret_ty = plain;
+        }
+        let t = self.check_expr(e);
+        self.want_ret_ty = "";
+        // an array that may hold nulls takes its type from where it is going: `[null; 3]` for a `[String?]`
+        let have = ty_name(t);
+        if is_array_type_name(want) && is_nullable_type_name(array_elem_type_name(want)) && is_array_type_name(have) {
+            let he = array_elem_type_name(have);
+            let we = strip_nullable(array_elem_type_name(want));
+            if he == "?" || he == we || he == we + "?" {
+                // `[null; 3]` says nothing about its element type, so code generation is told
+                generic_call_record(e, want);
+                return TyStruct { name: want };
+            }
+        }
+        return ty_from_name(have);
+    }
+
     fn check_args_lambda_aware(&mut self, args: &Vec<Expr>) -> Vec<Ty> {
+        return self.check_args_wanting(args, &empty_ty_vec());
+    }
+
+    // `wants` are the declared parameter types, where the callee is already known
+    fn check_args_wanting(&mut self, args: &Vec<Expr>, wants: &Vec<Ty>) -> Vec<Ty> {
         var out = empty_ty_vec();
         var i = 0;
         while i < args.length() {
@@ -312,7 +454,13 @@ impl TyChecker {
                         out.push(TyUnknown);
                     }
                 }
-                _ => { out.push(self.check_expr(a)); }
+                _ => {
+                    if i < wants.length() {
+                        out.push(self.check_wanting(a, ty_name(wants.get(i))));
+                    } else {
+                        out.push(self.check_expr(a));
+                    }
+                }
             }
             i = i + 1;
         }
@@ -440,6 +588,9 @@ impl TyChecker {
     }
 
     fn check_call(&mut self, callee: String, args: Vec<Expr>) -> Ty {
+        // the arguments are checked first and must not see what is wanted of this call
+        let want = self.want_ret_ty;
+        self.want_ret_ty = "";
         
         if is_mono_name(callee) {
             let explicit = self.explicit_generic_fn(callee);
@@ -450,8 +601,13 @@ impl TyChecker {
             }
         }
         let args = self.resolve_named_args_chk(callee, args);
-        let arg_tys = self.check_args_lambda_aware(args);
-        return self.check_call_typed(callee, args, arg_tys);
+        var wants = empty_ty_vec();
+        if let Some { value: known } = self.fn_sigs.get(callee) { wants = known.param_types; }
+        let arg_tys = self.check_args_wanting(args, &wants);
+        self.want_ret_ty = want;
+        let result = self.check_call_typed(callee, args, arg_tys);
+        self.want_ret_ty = "";
+        return result;
     }
 
     // `check_call` for arguments whose types are already known (an overloaded call looks at them before choosing)
@@ -481,6 +637,7 @@ impl TyChecker {
                     let got = arg_tys.get(i);
                     let en = ty_name(expected);
                     let gn = ty_name(got);
+                    self.refuse_null(en, &args.get(i), "argument {i + 1} to '" + overload_shown(callee) + "'");
                     if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
                         self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(callee) + "' expects " + en + ", got " + gn);
                     } else if is_ranged_int_type_chk(en) && gn == "Int" {
@@ -535,6 +692,10 @@ impl TyChecker {
             if is_ranged_int_type_chk(call_rt_name) { return TyInt; }
             return ty_from_name(call_rt_name);
         } else {
+            // before the generic call below, which takes `arg_tys` with it
+            if callee == "print" {
+                if let Some { value: _own } = self.generic_fn_templates.get(callee) {} else { self.check_print(&args, &arg_tys); }
+            }
             let gtmpl_found = self.generic_fn_templates.get(callee);
             if let Some { value: gtmpl } = gtmpl_found {
                 return self.check_generic_call(callee, gtmpl, arg_tys, &args);
@@ -543,6 +704,7 @@ impl TyChecker {
             if callee != "print" && callee != "read_line" && callee != "asset" {
                 self.error("unknown function '" + callee + "'");
             }
+            if callee == "print" { return ty_from_name("Unit"); }
             return TyUnknown;
         }
     }
@@ -637,6 +799,9 @@ impl TyChecker {
     }
 
     fn check_generic_call(&mut self, callee: String, gtmpl: FnDecl, arg_tys: Vec<Ty>, args: &Vec<Expr>) -> Ty {
+        // taken at once: lambda arguments below are checked too, and their calls must not see it
+        let want = self.want_ret_ty;
+        self.want_ret_ty = "";
         var found_tp = "";
         if let Some { value: tp } = gtmpl.type_param { found_tp = tp; }
         var has_tp2call = false;
@@ -657,15 +822,51 @@ impl TyChecker {
         if has_tp2call && pack_count(found_tp2call) > 1 && inferred2.indexOf("?") >= 0 {
             inferred2 = self.infer_pack_from_lambdas(&gtmpl, args, &arg_tys, found_tp, inferred1, found_tp2call, inferred2);
         }
+        // what the arguments leave open comes from where the result goes
+        if want != "" {
+            if let Some { value: declared } = gtmpl.ret_type {
+                if inferred1 == "?" { inferred1 = match_type_param(declared, want, found_tp); }
+                if has_tp2call && inferred2.indexOf("?") >= 0 {
+                    let names = pack_names(found_tp2call);
+                    var vals = split_n_args(inferred2, names.length());
+                    var filled = "";
+                    var k = 0;
+                    while k < names.length() {
+                        var val = "?";
+                        if k < vals.length() { val = vals.get(k); }
+                        if val.indexOf("?") >= 0 { val = match_type_param(declared, want, names.get(k)); }
+                        if k > 0 { filled = filled + "$"; }
+                        filled = filled + val;
+                        k = k + 1;
+                    }
+                    inferred2 = filled;
+                }
+            }
+        }
         if inferred2.indexOf("?") >= 0 { inferred2 = "?"; }
+        if is_nullable_type_name(inferred1) {
+            self.error("a generic type argument cannot be nullable ('" + inferred1 + "' given to '" + callee + "') -- use Option<" + strip_nullable(inferred1) + "> to hold a value that may be missing");
+            return TyUnknown;
+        }
         if inferred1 == "?" {
-            self.error("could not infer generic type argument for call to '" + callee + "'");
+            var nullable_arg = "";
+            var ai = 0;
+            while ai < arg_tys.length() {
+                let an = ty_name(arg_tys.get(ai));
+                if is_nullable_type_name(an) { nullable_arg = an; }
+                ai = ai + 1;
+            }
+            if nullable_arg != "" {
+                self.error("a generic type argument cannot be nullable ('" + nullable_arg + "' given to '" + callee + "') -- use Option<" + strip_nullable(nullable_arg) + "> to hold a value that may be missing");
+                return TyUnknown;
+            }
+            self.error("could not infer generic type argument for call to " + generic_call_hint(callee));
             return TyUnknown;
         }
         var mono_name = callee + "$" + inferred1;
         if has_tp2call {
             if inferred2 == "?" {
-                self.error("could not infer second generic type argument for call to '" + callee + "'");
+                self.error("could not infer second generic type argument for call to " + generic_call_hint(callee));
                 return TyUnknown;
             }
             mono_name = mono_name + "$" + inferred2;
@@ -676,6 +877,21 @@ impl TyChecker {
             
             var lambda_tys = arg_tys;
             self.backfill_lambda_args_ty(args, &sig.param_types, &mut lambda_tys);
+            // the type argument came from one argument; the others have to agree with it
+            var ai = 0;
+            while ai < sig.param_types.length() && ai < lambda_tys.length() {
+                let wanted = ty_name(sig.param_types.get(ai));
+                let got = ty_name(lambda_tys.get(ai));
+                if ai < args.length() { self.refuse_null(wanted, &args.get(ai), "argument {ai + 1} to '" + callee + "'"); }
+                if wanted != "?" && got != "?" && wanted != got && !wanted.contains("?") && self.is_arg_type_mismatch(wanted, got) {
+                    // a generic method is filed as `Struct__method`; say it the way it is written
+                    var shown = callee;
+                    let split = shown.indexOf("__");
+                    if split > 0 { shown = shown.substring(split + 2, shown.length()); }
+                    self.error_at_arg(args, ai, "argument {ai + 1} to '" + shown + "' expects " + wanted + ", got " + got);
+                }
+                ai = ai + 1;
+            }
             self.last_generic_mono = mono_name;
             return sig.ret_type;
         }
@@ -802,6 +1018,11 @@ impl TyChecker {
         let saved_ret_ty = self.cur_ret_ty;
         self.cur_ret_ty = "?";
         let saved_body_ret = self.body_ret_ty;
+        // where we are: errors after this belong to the enclosing statement, not the lambda's
+        let saved_fn = self.cur_fn;
+        let saved_line = self.cur_line;
+        let saved_span_start = self.cur_span_start;
+        let saved_span_end = self.cur_span_end;
         self.body_ret_ty = "?";
         self.push_scope();
         var pi = 0;
@@ -833,6 +1054,10 @@ impl TyChecker {
         self.pop_scope();
         self.cur_ret_ty = saved_ret_ty;
         self.body_ret_ty = saved_body_ret;
+        self.cur_fn = saved_fn;
+        self.cur_line = saved_line;
+        self.cur_span_start = saved_span_start;
+        self.cur_span_end = saved_span_end;
         while self.errors.length() > saved_errors {
             self.errors.pop();
         }
@@ -890,7 +1115,7 @@ impl TyChecker {
                 new_param_tys.push(ty_from_name(pty));
                 pi = pi + 1;
             }
-            let ret_ty_str = opt_string_or2(gm.ret_type, "Int");
+            let ret_ty_str = opt_string_or2(gm.ret_type, "Unit");
             var new_ret = substitute_field_type(ret_ty_str, found_tp, real_argm);
             if has_tp2m {
                 new_ret = substitute_field_type(new_ret, tp2m, arg2m);
@@ -898,6 +1123,7 @@ impl TyChecker {
             self.methods.register(key, FnSig { param_types: new_param_tys, ret_type: ty_from_name(new_ret) });
             self.method_mono_needed.push(key);
             if gm.self_consumes { self.consuming_methods.register(key, true); }
+            if gm.self_is_mut { self.consuming_methods.register("&mut " + key, true); }
             var substituted_body = subst_stmt_list(gm.body, found_tp, real_argm);
             if has_tp2m {
                 substituted_body = subst_stmt_list(substituted_body, tp2m, arg2m);
@@ -916,10 +1142,13 @@ impl TyChecker {
             let saved_mut_capable_scopes = self.mut_capable_scopes;
             let saved_ret_ty = self.cur_ret_ty;
             let saved_body_ret = self.body_ret_ty;
-            let saved_in_generic = self.in_generic_type_method;
-            self.in_generic_type_method = true;
-            self.check_method(owner, mono_decl);
-            self.in_generic_type_method = saved_in_generic;
+            // where we are: errors after this belong to the caller's line, not the generic body's
+            let saved_fn = self.cur_fn;
+            let saved_line = self.cur_line;
+            let saved_span_start = self.cur_span_start;
+            let saved_span_end = self.cur_span_end;
+            self.method_mono_decls.register(key, mono_decl);
+            if let Some { value: kept } = self.method_mono_decls.get(key) { self.check_method(owner, kept); }
             self.vars = saved_vars;
             self.var_scopes = saved_scopes;
             self.moved = saved_moved;
@@ -928,6 +1157,20 @@ impl TyChecker {
             self.mut_capable_scopes = saved_mut_capable_scopes;
             self.cur_ret_ty = saved_ret_ty;
             self.body_ret_ty = saved_body_ret;
+            self.cur_fn = saved_fn;
+            self.cur_line = saved_line;
+            self.cur_span_start = saved_span_start;
+            self.cur_span_end = saved_span_end;
         }
     }
+}
+
+// how to name a generic call in an error, with the way out
+pub fn generic_call_hint(callee: String) -> String {
+    let at = callee.indexOf("__");
+    if at > 0 {
+        let shown = callee.substring(0, at) + "::" + callee.substring(at + 2, callee.length());
+        return "'" + shown + "' -- write it, as in '" + callee.substring(0, at) + "<Int>::" + callee.substring(at + 2, callee.length()) + "(...)', or give the result a declared type";
+    }
+    return "'" + callee + "' -- write it, as in '" + callee + "::<Int>(...)', or give the result a declared type";
 }

@@ -1,0 +1,11 @@
+compile: ok
+exit: 0
+--- stdout
+9999999999
+42
+43
+a
+10
+39
+{
+done

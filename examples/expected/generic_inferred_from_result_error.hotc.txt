@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/generic_inferred_from_result_error.hotc:9: could not infer generic type argument for call to 'none' -- write it, as in 'none::<Int>(...)', or give the result a declared type
+    9 | print(none().length());
+              ^^^^

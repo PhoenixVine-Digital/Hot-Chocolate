@@ -1,0 +1,220 @@
+module hc.selfhost.codegen;
+
+// An array of a value struct `V` is not a `V[]` of objects but a `V$Array`: one array per field of `V`, and a
+// `length`. A field that is itself a value struct gets that struct's own `$Array`. Everything that creates,
+// reads, writes, measures or slices an array goes through the helpers here, keyed on the element type's name.
+
+// The element type when `ty` is `[V]` for a flattened `V`, otherwise "".
+pub fn flat_array_elem_cg(ty: String) -> String {
+    if !is_array_type_name_cg(ty) { return ""; }
+    let elem = array_elem_type_name_cg(ty);
+    if flat_array_is(elem) { return elem; }
+    return "";
+}
+
+impl CodeGen {
+
+    // stack: length -> array
+    fn emit_new_array(&mut self, elem: String) {
+        if flat_array_is(elem) {
+            let cls = self.qualify(elem) + "$Array";
+            self.mv.visitMethodInsn(184, cls, "make", "(I)L" + cls + ";", false);
+            return;
+        }
+        let atype = newarray_atype_cg(elem);
+        if atype >= 0 {
+            self.mv.visitIntInsn(188, atype);
+        } else {
+            self.mv.visitTypeInsn(189, self.resolve_elem_class_name(elem));
+        }
+    }
+
+    // stack: array, index -> element
+    fn emit_array_load(&mut self, elem: String) {
+        if flat_array_is(elem) {
+            self.mv.visitMethodInsn(182, self.qualify(elem) + "$Array", "get", "(I)" + self.resolve_descriptor(elem), false);
+        } else {
+            self.mv.visitInsn(array_load_opcode_cg(elem));
+        }
+    }
+
+    // stack: array, index, element -> nothing
+    fn emit_array_store(&mut self, elem: String) {
+        if flat_array_is(elem) {
+            self.mv.visitMethodInsn(182, self.qualify(elem) + "$Array", "set", "(I" + self.resolve_descriptor(elem) + ")V", false);
+        } else {
+            self.mv.visitInsn(array_store_opcode_cg(elem));
+        }
+    }
+
+    // stack: array -> length
+    fn emit_array_length(&mut self, array_type: String) {
+        let flat = flat_array_elem_cg(array_type);
+        if flat != "" {
+            self.mv.visitFieldInsn(180, self.qualify(flat) + "$Array", "length", "I");
+        } else {
+            self.mv.visitInsn(190);
+        }
+    }
+}
+
+pub fn gen_flat_array(target: Int, name: String, fields: Vec<Param>, qname: String, access: Int, alias_names: &Vec<String>, alias_binaries: &Vec<String>, module_names: &Vec<String>, module_values: &Vec<String>) {
+    let cls = qname + "$Array";
+    let self_desc = "L" + cls + ";";
+    let value_desc = descriptor_of_type(name, &alias_names, &alias_binaries, &module_names, &module_values);
+    let n = fields.length();
+    var descs = empty_str_vec4();
+    var column_descs = empty_str_vec4();
+    var inner = empty_str_vec4();
+    var ctor_desc = "(";
+    var i = 0;
+    while i < n {
+        let ty = fields.get(i).type_name;
+        let d = descriptor_of_type(ty, &alias_names, &alias_binaries, &module_names, &module_values);
+        descs.push(d);
+        column_descs.push(descriptor_of_type("[" + ty + "]", &alias_names, &alias_binaries, &module_names, &module_values));
+        if flat_array_is(ty) {
+            inner.push(qualify_names_cg(ty, &module_names, &module_values) + "$Array");
+        } else {
+            inner.push("");
+        }
+        ctor_desc = ctor_desc + d;
+        i = i + 1;
+    }
+    ctor_desc = ctor_desc + ")V";
+
+    var cw = ClassWriter2::new(2);
+    cg_visit_class_header(&mut cw, classfile_major_for_target(target), access, cls, "java/lang/Object", ["x"; 0]);
+    cg_visit_source(&mut cw, name + ".hotc");
+    cg_visit_instance_field(&mut cw, 17, "length", "I");
+    i = 0;
+    while i < n {
+        cg_visit_instance_field(&mut cw, 17, "f$" + fields.get(i).name, column_descs.get(i));
+        i = i + 1;
+    }
+
+    // <init>(length)
+    let init = cg_visit_method_no_sig(&mut cw, 1, "<init>", "(I)V", ["x"; 0]);
+    init.visitCode();
+    init.visitVarInsn(25, 0);
+    init.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false);
+    init.visitVarInsn(25, 0);
+    init.visitVarInsn(21, 1);
+    init.visitFieldInsn(181, cls, "length", "I");
+    i = 0;
+    while i < n {
+        let ty = fields.get(i).type_name;
+        init.visitVarInsn(25, 0);
+        init.visitVarInsn(21, 1);
+        if inner.get(i) != "" {
+            init.visitMethodInsn(184, inner.get(i), "make", "(I)L" + inner.get(i) + ";", false);
+        } else if newarray_atype_cg(ty) >= 0 {
+            init.visitIntInsn(188, newarray_atype_cg(ty));
+        } else if ty == "String" {
+            init.visitTypeInsn(189, "java/lang/String");
+        } else {
+            // a ranged Int
+            init.visitIntInsn(188, 10);
+        }
+        init.visitFieldInsn(181, cls, "f$" + fields.get(i).name, column_descs.get(i));
+        i = i + 1;
+    }
+    init.visitInsn(177);
+    init.visitMaxs(0, 0);
+    init.visitEnd();
+
+    // static make(length)
+    let make = cg_visit_method_no_sig(&mut cw, 9, "make", "(I)" + self_desc, ["x"; 0]);
+    make.visitCode();
+    make.visitTypeInsn(187, cls);
+    make.visitInsn(89);
+    make.visitVarInsn(21, 0);
+    make.visitMethodInsn(183, cls, "<init>", "(I)V", false);
+    make.visitInsn(176);
+    make.visitMaxs(0, 0);
+    make.visitEnd();
+
+    // get(index): a new value holding what the columns hold
+    let get = cg_visit_method_no_sig(&mut cw, 1, "get", "(I)" + value_desc, ["x"; 0]);
+    get.visitCode();
+    get.visitTypeInsn(187, qname);
+    get.visitInsn(89);
+    i = 0;
+    while i < n {
+        let ty = fields.get(i).type_name;
+        get.visitVarInsn(25, 0);
+        get.visitFieldInsn(180, cls, "f$" + fields.get(i).name, column_descs.get(i));
+        get.visitVarInsn(21, 1);
+        if inner.get(i) != "" {
+            get.visitMethodInsn(182, inner.get(i), "get", "(I)" + descs.get(i), false);
+        } else {
+            get.visitInsn(array_load_opcode_cg(ty));
+        }
+        i = i + 1;
+    }
+    get.visitMethodInsn(183, qname, "<init>", ctor_desc, false);
+    get.visitInsn(176);
+    get.visitMaxs(0, 0);
+    get.visitEnd();
+
+    // set(index, value)
+    let set = cg_visit_method_no_sig(&mut cw, 1, "set", "(I" + value_desc + ")V", ["x"; 0]);
+    set.visitCode();
+    i = 0;
+    while i < n {
+        let ty = fields.get(i).type_name;
+        set.visitVarInsn(25, 0);
+        set.visitFieldInsn(180, cls, "f$" + fields.get(i).name, column_descs.get(i));
+        set.visitVarInsn(21, 1);
+        set.visitVarInsn(25, 2);
+        set.visitFieldInsn(180, qname, fields.get(i).name, descs.get(i));
+        if inner.get(i) != "" {
+            set.visitMethodInsn(182, inner.get(i), "set", "(I" + descs.get(i) + ")V", false);
+        } else {
+            set.visitInsn(array_store_opcode_cg(ty));
+        }
+        i = i + 1;
+    }
+    set.visitInsn(177);
+    set.visitMaxs(0, 0);
+    set.visitEnd();
+
+    // slice(from, to): a copy of that part
+    let slice = cg_visit_method_no_sig(&mut cw, 1, "slice", "(II)" + self_desc, ["x"; 0]);
+    slice.visitCode();
+    slice.visitVarInsn(21, 2);
+    slice.visitVarInsn(21, 1);
+    slice.visitInsn(100);
+    slice.visitMethodInsn(184, cls, "make", "(I)" + self_desc, false);
+    slice.visitVarInsn(58, 3);
+    slice.visitInsn(3);
+    slice.visitVarInsn(54, 4);
+    var again = Label::new();
+    var done = Label::new();
+    slice.visitLabel(&again);
+    slice.visitVarInsn(21, 4);
+    slice.visitVarInsn(25, 3);
+    slice.visitFieldInsn(180, cls, "length", "I");
+    slice.visitJumpInsn(162, &done);
+    slice.visitVarInsn(25, 3);
+    slice.visitVarInsn(21, 4);
+    slice.visitVarInsn(25, 0);
+    slice.visitVarInsn(21, 1);
+    slice.visitVarInsn(21, 4);
+    slice.visitInsn(96);
+    slice.visitMethodInsn(182, cls, "get", "(I)" + value_desc, false);
+    slice.visitMethodInsn(182, cls, "set", "(I" + value_desc + ")V", false);
+    slice.visitVarInsn(21, 4);
+    slice.visitInsn(4);
+    slice.visitInsn(96);
+    slice.visitVarInsn(54, 4);
+    slice.visitJumpInsn(167, &again);
+    slice.visitLabel(&done);
+    slice.visitVarInsn(25, 3);
+    slice.visitInsn(176);
+    slice.visitMaxs(0, 0);
+    slice.visitEnd();
+
+    cw.visitEnd();
+    cg_write_class(cw, cls + ".class");
+}

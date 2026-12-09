@@ -41,7 +41,7 @@ impl TyChecker {
             let scope = self.var_scopes.get(i);
             let found2 = scope.get(name);
             if let Some { value: _v2 } = found2 {
-                let frame = self.moved_scopes.get(i);
+                var frame = self.moved_scopes.get(i);
                 frame.register(name, true);
                 return;
             }
@@ -60,7 +60,7 @@ impl TyChecker {
             let scope = self.var_scopes.get(i);
             let found2 = scope.get(name);
             if let Some { value: _v2 } = found2 {
-                let frame = self.moved_scopes.get(i);
+                var frame = self.moved_scopes.get(i);
                 frame.register(name, false);
                 return;
             }
@@ -94,6 +94,7 @@ impl TyChecker {
         let found = self.vars.get(name);
         if let Some { value: _v } = found {
             self.mut_capable.register(name, val);
+            self.mut_capable.register("&" + name, false);
             return;
         }
         var i = self.var_scopes.length() - 1;
@@ -101,8 +102,9 @@ impl TyChecker {
             let scope = self.var_scopes.get(i);
             let found2 = scope.get(name);
             if let Some { value: _v2 } = found2 {
-                let frame = self.mut_capable_scopes.get(i);
+                var frame = self.mut_capable_scopes.get(i);
                 frame.register(name, val);
+                frame.register("&" + name, false);
                 return;
             }
             i = i - 1;
@@ -129,6 +131,32 @@ impl TyChecker {
             i = i - 1;
         }
         return false;
+    }
+
+    // `&mut` lets the value behind a parameter or `self` change, not the name itself, so such a binding is also marked as
+    // borrowed: "&" + name, kept beside the name in the same scope.
+    fn mark_borrowed(&mut self, name: String) {
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found { self.mut_capable.register("&" + name, true); }
+    }
+
+    // Whether `name = ...` is allowed: it was declared with `var`.
+    fn is_reassignable(&mut self, name: String) -> Bool {
+        if !self.is_mut_capable(name) { return false; }
+        let found = self.vars.get(name);
+        if let Some { value: _v } = found {
+            if let Some { value: b } = self.mut_capable.get("&" + name) { return !b; }
+            return true;
+        }
+        var i = self.var_scopes.length() - 1;
+        while i >= 0 {
+            if let Some { value: _v2 } = self.var_scopes.get(i).get(name) {
+                if let Some { value: b2 } = self.mut_capable_scopes.get(i).get("&" + name) { return !b2; }
+                return true;
+            }
+            i = i - 1;
+        }
+        return true;
     }
 
     fn check_borrow_rules(&mut self, names: Vec<String>, is_mut: Vec<Bool>, present: Vec<Bool>, context: String) {
@@ -187,6 +215,40 @@ impl TyChecker {
             i = i + 1;
         }
         return out;
+    }
+
+    // adds what has been moved by now to `into`, a state taken earlier at the same depth
+    fn join_moved(&mut self, into: &Vec<Registry<Bool>>) {
+        let now = self.snapshot_moved_state();
+        var i = 0;
+        while i < now.length() && i < into.length() {
+            or_true_entries_chk(into.get(i), now.get(i));
+            i = i + 1;
+        }
+    }
+
+    // A value from outside a loop that the body gives away is already gone the second time round.
+    fn report_loop_moves(&mut self, before: &Vec<Registry<Bool>>, line: Int) {
+        let after = self.snapshot_moved_state();
+        var i = 0;
+        while i < after.length() && i < before.length() {
+            let now = after.get(i);
+            let was = before.get(i);
+            var k = 0;
+            while k < now.entries.length() {
+                let name = now.entries.get(k).key;
+                var moved_before = false;
+                if let Some { value: m } = was.get(name) { moved_before = m; }
+                if now.entries.get(k).value && !moved_before {
+                    self.cur_line = line;
+                    self.cur_span_start = -1;
+                    self.cur_span_end = -1;
+                    self.error("'" + name + "' is moved inside this loop, so it is already gone the next time round (pass it by reference with '&', or make a new one in the loop)");
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
     }
 
     fn restore_moved_state(&mut self, snap: Vec<Registry<Bool>>) {

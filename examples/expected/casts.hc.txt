@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+7.0
+7.0
+3
+-3
+2

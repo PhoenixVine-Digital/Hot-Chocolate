@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: struct 'Enemy' gives a field a default ('health: Int = ...'), which only '@hot_reload' uses -- put '@hot_reload' on the struct

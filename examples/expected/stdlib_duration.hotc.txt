@@ -1,0 +1,22 @@
+compile: ok
+exit: 0
+--- stdout
+2m 30s
+30s
+3m 00s
+30s
+true
+false
+true
+true
+90
+90.0
+true
+60.0
+5m 00s
+2026-10-14T09:10:03Z
+true
+true
+true
+true
+true

@@ -567,7 +567,7 @@ impl Model {
         
         var d = dist;
         let max_reach = l1 + l2 - 0.001f;
-        let min_reach = (l1 - l2) * (l1 - l2) / (l1 + l2) + 0.001f;
+        var min_reach = (l1 - l2) * (l1 - l2) / (l1 + l2) + 0.001f;
         var lo = l1 - l2; if lo < 0.0f { lo = l2 - l1; }
         if lo + 0.001f > min_reach { min_reach = lo + 0.001f; }
         if d > max_reach { d = max_reach; }

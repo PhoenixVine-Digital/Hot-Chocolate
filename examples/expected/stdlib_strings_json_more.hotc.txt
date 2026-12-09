@@ -1,0 +1,21 @@
+compile: ok
+exit: 0
+--- stdout
+-42
+not a number
+2.5
+true
+1.2
+file
+Fig
+cba
+2
+[**ab***]
+3 two
+3 fox
+b
+80
+true
+true
+false
+{"servers":[{"host":"a","port":80},{"host":"b"}],"debug":true}

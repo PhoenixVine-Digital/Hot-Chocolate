@@ -1,0 +1,20 @@
+compile: ok
+exit: 0
+--- stdout
+3
+3
+6
+3
+3
+7
+3
+2
+2
+2
+true
+false
+1
+2
+true
+false
+done

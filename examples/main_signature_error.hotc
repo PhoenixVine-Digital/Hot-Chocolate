@@ -1,0 +1,4 @@
+// Must not compile: nothing could start a `main` that takes an Int.
+fn main(count: Int) {
+    print(count);
+}

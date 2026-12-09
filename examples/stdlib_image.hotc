@@ -1,0 +1,72 @@
+// Saves pictures with `use image;` and reads them back to check every pixel. Also `asin` and local time.
+use image;
+use math;
+use testing;
+use time;
+use vec;
+use result;
+
+extern class JReadFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn delete(&self) -> Bool;
+}
+extern class JReadImage = "java.awt.image.BufferedImage" {
+    fn getRGB(&self, x: Int, y: Int) -> Int;
+    fn getWidth(&self) -> Int;
+    fn getHeight(&self) -> Int;
+}
+extern class JReadIO = "javax.imageio.ImageIO" {
+    static fn read(file: JReadFile) -> JReadImage;
+}
+
+fn saved(r: Result<Bool, String>) -> Bool {
+    match r {
+        Ok { value } => { return value; }
+        Err { error } => { print(error); return false; }
+    }
+}
+
+fn main() {
+    var t = Tests::new("image, asin, local time");
+
+    let path = "stdlib_image_test.png";
+    // red, green / blue, see-through
+    let pixels = [(255 << 24) | (255 << 16), (255 << 24) | (255 << 8), (255 << 24) | 255, 0];
+    t.check("save", saved(image_save_png(path, 2, 2, &pixels)));
+    var back = JReadIO::read(JReadFile::new(path));
+    t.check("size", back.getWidth() == 2 && back.getHeight() == 2);
+    t.check("pixels", back.getRGB(0, 0) == pixels[0] && back.getRGB(1, 0) == pixels[1] && back.getRGB(0, 1) == pixels[2]);
+    t.eq_int("see-through stays see-through", (back.getRGB(1, 1) >> 24) & 255, 0);
+
+    var list = vec_of(255 << 16);
+    list.push(255 << 8);
+    list.push(255);
+    t.check("save opaque from a Vec", saved(image_save_png_opaque(path, 3, 1, &list)));
+    back = JReadIO::read(JReadFile::new(path));
+    t.check("opaque pixels", back.getWidth() == 3 && back.getRGB(0, 0) == ((255 << 24) | (255 << 16)) && back.getRGB(2, 0) == ((255 << 24) | 255));
+
+    t.check("wrong pixel count is an error", result_is_err(image_save_png(path, 3, 3, &pixels)));
+    t.check("no size is an error", result_is_err(image_save_png(path, 0, 2, &pixels)));
+    t.check("a folder that is not there is an error", result_is_err(image_save_png("no/such/folder/x.png", 2, 2, &pixels)));
+    JReadFile::new(path).delete();
+
+    t.check("asin of 1 is a quarter turn", abs(asin(1.0) - 1.5707963267948966) < 0.000001);
+    t.check("asin of a Float", abs(asin(0.5f) - 0.5235988f) < 0.0001f);
+
+    let now = time_now_ms();
+    let offset = time_local_offset_ms(now);
+    t.check("offset is within a day", offset > -86400000L && offset < 86400000L);
+    t.check("local is utc plus the offset", time_local_ms(now) == now + offset);
+    t.check("formatting agrees", time_format_local(now, "yyyy-MM-dd HH:mm") == time_format_utc(now + offset, "yyyy-MM-dd HH:mm"));
+    let today = date_today_local();
+    t.check("local date", today.year > 2000 && today.month >= 1 && today.month <= 12);
+
+    t.finish_and_exit();
+}
+
+fn result_is_err(r: Result<Bool, String>) -> Bool {
+    match r {
+        Ok { value } => { return false; }
+        Err { error } => { return true; }
+    }
+}

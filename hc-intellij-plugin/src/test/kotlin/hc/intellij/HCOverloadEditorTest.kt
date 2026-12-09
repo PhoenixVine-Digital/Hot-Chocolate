@@ -52,6 +52,50 @@ class HCOverloadEditorTest : BasePlatformTestCase() {
         )
     }
 
+    fun `test a name the program declares goes to its own declaration, not the stdlib's`() {
+        val head = "use testing;\nuse math;\nstruct Tests { n: Int }\nfn asin(x: Double) -> Double { return x; }\n"
+        val cases = listOf("    let t = Tes<caret>ts { n: 1 };", "    print(as<caret>in(1.0));")
+        for (body in cases) {
+            myFixture.configureByText("a.hotc", head + "fn main() {\n" + body + "\n}\n")
+            val ref = myFixture.file.findReferenceAt(myFixture.caretOffset)!!
+            val found = if (ref is PsiPolyVariantReference) ref.multiResolve(false).mapNotNull { it.element } else listOfNotNull(ref.resolve())
+            assertEquals(body, listOf("a.hotc"), found.map { it.containingFile.name })
+        }
+    }
+
+    fun `test an array and a list are told apart by how the variable was made`() {
+        val head = "fn put(a: &[Int]) {}\nfn put(v: &Vec<Int>) {}\nfn listed<T>(x: T) -> Vec<T> { return Vec<T> { data: [x], len: 1 }; }\n"
+        val cases = listOf(
+            "    let a = [(1 << 4) | 2, 3];\n    pu<caret>t(&a);" to "fn put(a: &[Int]) {}",
+            "    let a = [0; 8];\n    let b = a;\n    pu<caret>t(&b);" to "fn put(a: &[Int]) {}",
+            "    var v = listed(1 << 3);\n    pu<caret>t(&v);" to "fn put(v: &Vec<Int>) {}",
+            "}\nfn pass(given: &[Int]) {\n    pu<caret>t(given);" to "fn put(a: &[Int]) {}",
+        )
+        for ((body, want) in cases) {
+            myFixture.configureByText("a.hotc", head + "fn main() {\n" + body + "\n}\n")
+            val ref = myFixture.file.findReferenceAt(myFixture.caretOffset)!!
+            val found = if (ref is PsiPolyVariantReference) ref.multiResolve(false).mapNotNull { it.element?.parent?.text }
+                else listOfNotNull(ref.resolve()?.parent?.text)
+            assertEquals(body, 1, found.size)
+            assertTrue(body + " went to " + found[0], found[0].startsWith(want.substringBefore(" {")))
+        }
+    }
+
+    fun `test a name bound by a pattern picks by the field's declared type`() {
+        val head = "enum Shape { Round { c: Circle }, Flat { r: Rect } }\n"
+        val body = "    let s: Shape = Round { c: Circle { r: 1 } };\n"
+        val cases = listOf(
+            "    match s { Round { c } => { print(ar<caret>ea(&c)); } Flat { r } => {} }" to "fn area(c: &Circle) -> Int",
+            "    match s { Round { c } => {} Flat { r: box_ } => { print(ar<caret>ea(&box_)); } }" to "fn area(r: &Rect) -> Int",
+            "    if let Flat { r } = s { print(ar<caret>ea(&r)); }" to "fn area(r: &Rect) -> Int",
+        )
+        for ((use, expected) in cases) {
+            myFixture.configureByText("a.hotc", head + program(body + use))
+            val ref = myFixture.file.findReferenceAt(myFixture.caretOffset)
+            assertEquals(use, expected, ref?.resolve()?.parent?.text?.substringBefore(" {")?.trim())
+        }
+    }
+
     fun `test a variable of the same name does not capture the call`() {
         assertEquals(listOf("fn area(w: Int, h: Int) -> Int"), targets("    var area = 0;\n    area = ar<caret>ea(1, 2);"))
     }

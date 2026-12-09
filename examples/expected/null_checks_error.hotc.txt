@@ -1,0 +1,39 @@
+compile: failed (1)
+--- compiler
+examples/null_checks_error.hotc:11: 'count' is Int, which cannot be null (declare it Int? if it may be)
+    11 | let count: Int = null;
+             ^^^^^
+examples/null_checks_error.hotc:14: 'title' is String, which cannot be null (declare it String? if it may be)
+    14 | title = null;
+         ^^^^^
+examples/null_checks_error.hotc:16: field 'name' of 'Player' is String, which cannot be null (declare it String? if it may be)
+    16 | var player = Player { name: null };
+                               ^^^^
+examples/null_checks_error.hotc:17: field 'name' is String, which cannot be null (declare it String? if it may be)
+    17 | player.name = null;
+                ^^^^
+examples/null_checks_error.hotc:19: argument 1 to 'greet' is String, which cannot be null (declare it String? if it may be)
+    19 | greet(null);
+         ^^^^^
+examples/null_checks_error.hotc:22: argument 1 to 'push' is String, which cannot be null (declare it String? if it may be)
+    22 | names.push(null);
+               ^^^^
+examples/null_checks_error.hotc:25: an element of this array is String, which cannot be null (declare it String? if it may be)
+    25 | list[0] = null;
+examples/null_checks_error.hotc:27: there is nothing to put in 'first': the value on the right returns nothing
+    27 | let first = print(1);
+             ^^^^^
+examples/null_checks_error.hotc:28: there is nothing to put in 'second': the value on the right returns nothing
+    28 | let second = quiet();
+             ^^^^^^
+examples/null_checks_error.hotc:29: there is nothing to put in 'third': the value on the right returns nothing
+    29 | let third = names.push("b");
+             ^^^^^
+examples/null_checks_error.hotc:42: argument 1 to 'Named.take' is String, which cannot be null (declare it String? if it may be)
+    42 | n.take(null);
+examples/null_checks_error.hotc:43: argument 1 to 'Named.take' expects String, got Int
+    43 | n.take(5);
+examples/null_checks_error.hotc:44: 'Named.take' expects 1 args, got 0
+    44 | n.take();
+examples/null_checks_error.hotc:39: static 'HEADLINE' is String, which cannot be null (declare it String? if it may be)
+    39 | impl Named for Label { fn take(&self, text: String) -> Int { return text.length(); } }

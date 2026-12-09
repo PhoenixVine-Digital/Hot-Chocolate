@@ -1,0 +1,37 @@
+compile: ok
+exit: 0
+--- stdout
+Ada
+36
+true
+9.5
+2 -
+y
+London
+true
+true
+not a string
+7 name nothing
+{"name":"Ada","age":36,"admin":true,"score":9.5,"tags":["x","y"],"address":{"city":"London"},"nothing":null}
+{"id":8,"ok":true,"ratio":0.25,"title":"say \"hi\"\nnow","list":[1,"two",null]}
+{
+  "id": 8,
+  "ok": true,
+  "ratio": 0.25,
+  "title": "say \"hi\"\nnow",
+  "list": [
+    1,
+    "two",
+    null
+  ]
+}
+true
+["a\tbA\\",-12,1000,0.05,""]
+5
+unexpected character at position 6
+expected ',' or ']' at position 5
+expected ':' at position 5
+unexpected character at position 0
+unexpected trailing text at position 4
+unterminated string at position 4
+unexpected end of input at position 0

@@ -1,0 +1,22 @@
+compile: failed (1)
+--- compiler
+examples/conveniences_error.hotc:7: cannot assign to 'fixed' -- only a 'var' can be reassigned, not a 'let', a parameter or a loop or pattern variable
+    7 | fixed += 1;
+        ^^^^^
+examples/conveniences_error.hotc:10: cannot assign Double to 'whole' of type Int
+    10 | whole += 1.5;
+         ^^^^^
+examples/conveniences_error.hotc:12: the branches of this 'if' give different types: Int and String
+    12 | let mixed = if whole > 0 { 1 } else { "one" };
+                     ^^
+examples/conveniences_error.hotc:14: the branches of this 'if' give Int and null, but Int cannot be null
+    14 | let nothing = if whole > 0 { 1 } else { null };
+                       ^^
+examples/conveniences_error.hotc:16: a 'match' used as a value needs a '_' arm, so that it always has one
+    16 | let open = match whole { 1 => { 2 } };
+                    ^^^^^
+examples/conveniences_error.hotc:18: a branch of this 'if' has no value
+    18 | let silent = if whole > 0 { print(1) } else { print(2) };
+                      ^^
+examples/conveniences_error.hotc:20: 'for x in ...' needs a range (a..b), an array or a Vec, got Int
+    20 | for each in 5 { print(each); }

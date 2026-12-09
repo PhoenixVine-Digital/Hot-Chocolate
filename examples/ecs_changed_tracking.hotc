@@ -1,0 +1,51 @@
+// `Changed<T>` over components that move between archetypes, next to a component no system filters on.
+use ecs;
+
+component Health { hp: Int }
+component Mana { mp: Int }
+component Poisoned { dmg: Int }
+
+system Hurt {
+    fn run(h: &mut Health, p: &Poisoned) {
+        h.hp = h.hp - p.dmg;
+    }
+}
+
+system Charge {
+    fn run(m: &mut Mana) {
+        m.mp = m.mp + 1;
+    }
+}
+
+@after(Hurt)
+system Watch {
+    fn run(h: &Health, c: Changed<Health>) {
+        print("  health changed: {h.hp}");
+    }
+}
+
+fn main() {
+    var world = World::new();
+    let a = world.spawn(Health { hp: 100 }, Mana { mp: 0 });
+    let b = world.spawn(Health { hp: 50 }, Mana { mp: 10 });
+    let c = world.spawn(Health { hp: 20 });
+
+    for tick in 0..6 {
+        if tick == 1 { world.add(b, Poisoned { dmg: 5 }); }
+        if tick == 3 { world.remove(b, Poisoned); }
+        if tick == 4 { world.despawn(a); }
+        world.run_all();
+        let hb: Option<Health> = world.get(b);
+        match hb {
+            Some { value } => { print("tick {tick}: b has {value.hp}"); }
+            None => { print("tick {tick}: b is gone"); }
+        }
+    }
+
+    let mb: Option<Mana> = world.get(b);
+    match mb {
+        Some { value } => { print("b mana {value.mp}"); }
+        None => { print("b mana missing"); }
+    }
+    world.shutdown();
+}

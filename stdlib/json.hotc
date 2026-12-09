@@ -55,7 +55,7 @@ pub fn json_object() -> Json {
 
 pub fn json_push(arr: &Json, v: Json) {
     match arr {
-        JsonArray { items } => { items.push(v); }
+        JsonArray { items } => { var items = items; items.push(v); }
         _ => {}
     }
 }
@@ -63,6 +63,8 @@ pub fn json_push(arr: &Json, v: Json) {
 pub fn json_set(obj: &Json, key: String, v: Json) {
     match obj {
         JsonObject { keys, values } => {
+            var keys = keys;
+            var values = values;
             var i = 0;
             while i < keys.length() {
                 if keys.get(i) == key {
@@ -143,6 +145,8 @@ pub fn json_has(j: &Json, key: String) -> Bool {
 pub fn json_remove(obj: &Json, key: String) {
     match obj {
         JsonObject { keys, values } => {
+            var keys = keys;
+            var values = values;
             var newKeys = Vec<String> { data: [], len: 0 };
             var newValues = Vec<Json> { data: [], len: 0 };
             var i = 0;
@@ -438,7 +442,7 @@ pub fn json_pretty_compact(j: &Json, indent: Int, width: Int) -> String {
 
 pub fn json_set_at(arr: &Json, i: Int, v: Json) {
     match arr {
-        JsonArray { items } => { if i >= 0 && i < items.length() { items.set(i, v); } }
+        JsonArray { items } => { var list = items; if i >= 0 && i < list.length() { list.set(i, v); } }
         _ => {}
     }
 }
@@ -446,6 +450,7 @@ pub fn json_set_at(arr: &Json, i: Int, v: Json) {
 pub fn json_insert_at(arr: &Json, i: Int, v: Json) {
     match arr {
         JsonArray { items } => {
+            var items = items;
             var at = i;
             if at < 0 { at = 0; }
             if at > items.length() { at = items.length(); }
@@ -457,7 +462,7 @@ pub fn json_insert_at(arr: &Json, i: Int, v: Json) {
 
 pub fn json_remove_at(arr: &Json, i: Int) {
     match arr {
-        JsonArray { items } => { if i >= 0 && i < items.length() { let gone = items.remove(i); } }
+        JsonArray { items } => { var items = items; if i >= 0 && i < items.length() { let gone = items.remove(i); } }
         _ => {}
     }
 }
@@ -465,6 +470,7 @@ pub fn json_remove_at(arr: &Json, i: Int) {
 pub fn json_move_item(arr: &Json, i: Int, delta: Int) -> Bool {
     match arr {
         JsonArray { items } => {
+            var items = items;
             let to = i + delta;
             if i < 0 || i >= items.length() || to < 0 || to >= items.length() { return false; }
             items.swap(i, to);
@@ -477,6 +483,8 @@ pub fn json_move_item(arr: &Json, i: Int, delta: Int) -> Bool {
 pub fn json_move_key(obj: &Json, key: String, delta: Int) -> Bool {
     match obj {
         JsonObject { keys, values } => {
+            var keys = keys;
+            var values = values;
             var i = 0;
             var at = -1;
             while i < keys.length() {
@@ -496,6 +504,7 @@ pub fn json_move_key(obj: &Json, key: String, delta: Int) -> Bool {
 pub fn json_rename_key(obj: &Json, old: String, new_name: String) -> Bool {
     match obj {
         JsonObject { keys, values } => {
+            var keys = keys;
             var i = 0;
             var at = -1;
             while i < keys.length() {

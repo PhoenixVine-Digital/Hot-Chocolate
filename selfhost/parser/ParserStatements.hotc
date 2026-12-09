@@ -165,7 +165,8 @@ impl Parser {
                 self.expect(EQ);
                 let uinit = self.expression();
                 self.expect(SEMI);
-                stmts.push(Let { name: uname, mutable: false, init: uinit, declared_type: none_string(), line: start_line3 });
+                // a resource is there to be used, and `close` itself may change it, so the name can be worked with like a `var`
+                stmts.push(Let { name: uname, mutable: true, init: uinit, declared_type: none_string(), line: start_line3 });
                 stmts.push(Defer { expr: MethodCall { recv: Ident { name: uname }, method: "close", args: empty_expr_vec() }, line: start_line3 });
             } else if self.is_stmt_macro_ahead() {
 
@@ -217,33 +218,7 @@ impl Parser {
             return Return { value: some_expr(e), line: start_line };
         }
         if self.check(IF) {
-            self.advance();
-            if self.check(LET) {
-                return self.if_let_stmt(start_line);
-            }
-
-            var narrow_name = "";
-            var narrow_is_eq = false;
-            if self.check(IDENT) && (self.tokens.get(self.pos + 1).kind == EQEQ || self.tokens.get(self.pos + 1).kind == BANGEQ) && self.tokens.get(self.pos + 2).kind == NULL {
-                narrow_name = self.tokens.get(self.pos).text;
-                narrow_is_eq = self.tokens.get(self.pos + 1).kind == EQEQ;
-            }
-            self.no_struct_lit = true;
-            let cond = self.expression();
-            self.no_struct_lit = false;
-            let then_body = self.block();
-            if self.match_kind(ELSE) {
-
-                if self.check(IF) {
-                    let nested = self.statement();
-                    return If { cond: cond, then_body: then_body, else_body: some_stmt_vec(vec_of(nested)), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
-                } else {
-                    let else_body = self.block();
-                    return If { cond: cond, then_body: then_body, else_body: some_stmt_vec(else_body), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
-                }
-            } else {
-                return If { cond: cond, then_body: then_body, else_body: none_stmt_vec(), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
-            }
+            return self.if_stmt(start_line, false);
         }
         if self.check(WHILE) {
             self.advance();
@@ -274,7 +249,7 @@ impl Parser {
             }
         }
         if self.check(MATCH) {
-            return self.match_stmt(start_line);
+            return self.match_stmt(start_line, false);
         }
         if self.check(THROW) {
             self.advance();
@@ -307,7 +282,67 @@ impl Parser {
         return ExprStmt { expr: e, line: start_line };
     }
 
-    fn if_let_stmt(&mut self, start_line: Int) -> Stmt {
+    // `if ...`, as a statement or (`value`) as a value: then every branch is one expression and there must be an `else`.
+    fn if_stmt(&mut self, start_line: Int, value: Bool) -> Stmt {
+        self.expect(IF);
+        if self.check(LET) {
+            return self.if_let_stmt(start_line, value);
+        }
+
+        var narrow_name = "";
+        var narrow_is_eq = false;
+        if self.check(IDENT) && (self.tokens.get(self.pos + 1).kind == EQEQ || self.tokens.get(self.pos + 1).kind == BANGEQ) && self.tokens.get(self.pos + 2).kind == NULL {
+            narrow_name = self.tokens.get(self.pos).text;
+            narrow_is_eq = self.tokens.get(self.pos + 1).kind == EQEQ;
+        }
+        self.no_struct_lit = true;
+        let cond = self.expression();
+        self.no_struct_lit = false;
+        let then_body = self.branch(value);
+        if self.match_kind(ELSE) {
+
+            if self.check(IF) {
+                let nested_line = self.peek().line;
+                let nested = self.if_stmt(nested_line, value);
+                return If { cond: cond, then_body: then_body, else_body: some_stmt_vec(vec_of(nested)), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+            } else {
+                let else_body = self.branch(value);
+                return If { cond: cond, then_body: then_body, else_body: some_stmt_vec(else_body), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+            }
+        } else {
+            if value { throw ParseError::new("Parse error at line " + JString3::valueOf(start_line) + ": an 'if' used as a value needs an 'else'"); }
+            return If { cond: cond, then_body: then_body, else_body: none_stmt_vec(), line: start_line, narrow_name: narrow_name, narrow_is_eq: narrow_is_eq };
+        }
+    }
+
+    // the `{ ... }` of a branch: a block, or for a value exactly one expression (its `;` is optional)
+    fn branch(&mut self, value: Bool) -> Vec<Stmt> {
+        if !value { return self.block(); }
+        self.expect(LBRACE);
+        let line = self.peek().line;
+        let one = "Parse error at line " + JString3::valueOf(line) + ": a branch of an 'if' or 'match' used as a value holds exactly one expression (no 'let', 'return' or 'throw')";
+        if self.check(LET) || self.check(VAR) || self.check(RETURN) || self.check(THROW) || self.check(BREAK) || self.check(CONTINUE) || self.check(WHILE) || self.check(FOR) || self.check(RBRACE) {
+            throw ParseError::new(one);
+        }
+        let e = self.expression();
+        self.match_kind(SEMI);
+        if !self.check(RBRACE) { throw ParseError::new(one); }
+        self.advance();
+        return vec_of(ExprStmt { expr: e, line: line });
+    }
+
+    // `if` or `match` where an expression is wanted
+    fn value_expr(&mut self) -> Expr {
+        let outer = self.no_struct_lit;
+        self.no_struct_lit = false;
+        let line = self.peek().line;
+        var body = ExprStmt { expr: IntLit { value: 0 }, line: line };
+        if self.check(IF) { body = self.if_stmt(line, true); } else { body = self.match_stmt(line, true); }
+        self.no_struct_lit = outer;
+        return ValueOf { body: body };
+    }
+
+    fn if_let_stmt(&mut self, start_line: Int, value: Bool) -> Stmt {
         self.expect(LET);
         var variant_name = self.expect(IDENT).text;
         if self.check(COLONCOLON) {
@@ -333,19 +368,20 @@ impl Parser {
         self.no_struct_lit = true;
         let subject = self.expression();
         self.no_struct_lit = false;
-        let then_body = self.block();
+        let then_body = self.branch(value);
         var arms = empty_matcharm_vec();
         arms.push(MatchArm { variant_name: variant_name, field_names: field_names, bind_names: bind_names, body: then_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
         if self.match_kind(ELSE) {
-            let else_body = self.block();
+            let else_body = self.branch(value);
             arms.push(MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: else_body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
         } else {
+            if value { throw ParseError::new("Parse error at line " + JString3::valueOf(start_line) + ": an 'if' used as a value needs an 'else'"); }
             arms.push(MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: empty_stmt_vec(), is_literal: false, literal: IntLit { value: 0 }, is_positional: false });
         }
         return Match { subject: subject, arms: arms, line: start_line };
     }
 
-    fn match_stmt(&mut self, start_line: Int) -> Stmt {
+    fn match_stmt(&mut self, start_line: Int, value: Bool) -> Stmt {
         self.expect(MATCH);
         self.no_struct_lit = true; 
         let subject = self.expression();
@@ -353,7 +389,7 @@ impl Parser {
         self.expect(LBRACE);
         var arms = empty_matcharm_vec();
         while !self.check(RBRACE) {
-            arms.push(self.match_arm());
+            arms.push(self.match_arm(value));
         }
         self.expect(RBRACE);
         return Match { subject: subject, arms: arms, line: start_line };
@@ -420,17 +456,17 @@ impl Parser {
         return none_expr();
     }
 
-    fn match_arm(&mut self) -> MatchArm {
+    fn match_arm(&mut self, value: Bool) -> MatchArm {
         let lit_found = self.try_literal_pattern();
         if let Some { value: lit } = lit_found {
             self.expect(FATARROW);
-            let body = self.block();
+            let body = self.branch(value);
             return MatchArm { variant_name: "$literal", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: body, is_literal: true, literal: lit, is_positional: false };
         }
         let head0 = self.expect(IDENT).text;
         if head0 == "_" {
             self.expect(FATARROW);
-            let body = self.block();
+            let body = self.branch(value);
             return MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false };
         }
         var head = head0;
@@ -470,7 +506,7 @@ impl Parser {
             self.expect(RPAREN);
         }
         self.expect(FATARROW);
-        let body = self.block();
+        let body = self.branch(value);
         return MatchArm { variant_name: head, field_names: field_names, bind_names: bind_names, body: body, is_literal: false, literal: IntLit { value: 0 }, is_positional: is_positional };
     }
 

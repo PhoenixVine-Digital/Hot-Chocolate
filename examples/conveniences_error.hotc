@@ -1,0 +1,21 @@
+// Must not compile.
+
+struct Counter { n: Int }
+
+fn main() {
+    let fixed = 1;
+    fixed += 1;
+
+    var whole = 1;
+    whole += 1.5;
+
+    let mixed = if whole > 0 { 1 } else { "one" };
+
+    let nothing = if whole > 0 { 1 } else { null };
+
+    let open = match whole { 1 => { 2 } };
+
+    let silent = if whole > 0 { print(1) } else { print(2) };
+
+    for each in 5 { print(each); }
+}

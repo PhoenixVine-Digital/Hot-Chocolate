@@ -1,0 +1,10 @@
+compile: ok
+exit: 0
+--- stdout
+1 two true
+two true 1
+1 two true 2.5
+triple
+string hi
+6
+1-x-true

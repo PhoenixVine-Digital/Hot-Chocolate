@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+image, asin, local time: 15 passed, 0 failed

@@ -48,4 +48,5 @@ fn main() {
     world.run_all(); 
 
     print("done");
+    world.shutdown();
 }

@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+<varies> INFO  [test] shown
+<varies> WARN  [test] careful
+tools: 39 passed, 0 failed

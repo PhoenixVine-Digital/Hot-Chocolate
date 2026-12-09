@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+10
+20
+30
+cancel() returned true
+quick task 10 finished
+quick task 20 finished
+quick task 30 finished
+slow task 1 finished
+t1.is_done() = true
+t2.is_cancelled() = true

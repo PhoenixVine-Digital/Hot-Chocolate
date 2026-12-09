@@ -1,0 +1,45 @@
+// A bare `None` (or any generic variant with no fields) takes its type from the parameter it is handed to.
+use option;
+use vec;
+
+enum Maybe<T> { Has { v: T }, Nothing }
+
+struct Reader { fallback: Int }
+
+impl Reader {
+    fn read(&self, o: Option<Int>) -> Int {
+        match o { Some { value } => { return value; } None => { return self.fallback; } }
+    }
+
+    static fn empty(o: Option<Int>) -> Bool {
+        match o { Some { value } => { return false; } None => { return true; } }
+    }
+}
+
+fn number(o: Option<Int>) {
+    match o { Some { value } => { print(value); } None => { print("no number"); } }
+}
+
+fn word(o: Option<String>) -> Option<String> {
+    match o { Some { value } => { print(value); } None => { print("no word"); } }
+    number(None);
+    return None;
+}
+
+fn show(m: Maybe<String>) {
+    match m { Has { v } => { print(v); } Nothing => { print("nothing"); } }
+}
+
+fn main() {
+    number(None);
+    number(Some { value: 7 });
+    let back = word(None);
+    let reader = Reader { fallback: 9 };
+    print(reader.read(None));
+    print(Reader::empty(None));
+    var first: Option<Int> = None;
+    var all = vec_of(first);
+    all.push(None);
+    print(all.length());
+    show(Nothing);
+}

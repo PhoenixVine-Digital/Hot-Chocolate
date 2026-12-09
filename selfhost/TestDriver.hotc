@@ -58,6 +58,7 @@ fn dump_expr(e: Expr) -> String {
         SafeCall { recv, method, args } => { return dump_expr(recv) + "?." + method + "(" + dump_args(args) + ")"; }
         SafeFieldAccess { recv, field } => { return dump_expr(recv) + "?." + field; }
         Elvis { left, right } => { return dump_expr(left) + " ?: " + dump_expr(right); }
+        ValueOf { body } => { return "(" + dump_stmt(body, "") + ")"; }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             var cond_str = "";
             match cond {

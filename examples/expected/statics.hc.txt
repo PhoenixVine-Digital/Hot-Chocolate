@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+1
+2
+3
+boot
+hello
+world

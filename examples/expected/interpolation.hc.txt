@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+Enemy Goblin has 42 health
+no interpolation here
+3 and 3.5
+empty braces: , adjacent: 12
+outer inner concat done

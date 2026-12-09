@@ -1,0 +1,36 @@
+// A program's own declarations win over the stdlib's: none of these are "duplicate" errors, and the stdlib goes on
+// using its own versions. (`testing` itself declares `Tests`, so this one checks by hand.)
+use math;
+use testing;
+use collections;
+use strings;
+use vec;
+
+// same name and signature as math's
+fn asin(x: Double) -> Double { return 42.0; }
+// same name as a stdlib type
+struct Tests { n: Int }
+// same name as one in `strings`
+fn str_repeat(times: Int) -> String { return "mine {times}"; }
+// same name as one in `collections`
+struct HashSet { label: String }
+// a stdlib function the stdlib calls itself: math's `abs(Int)` is `return abs_int(x);`
+fn abs_int(x: Int) -> Int { return 99; }
+// one function of your own hides every stdlib one of that name, whatever its parameters
+fn min(word: String) -> String { return "least {word}"; }
+
+fn main() {
+    print(asin(1.0));
+    print(Tests { n: 3 }.n);
+    print(str_repeat(2));
+    print("in a string: {str_repeat(5)}");
+    print(HashSet { label: "my set" }.label);
+    print(abs_int(-5));
+    // 5: inside the stdlib, `abs` still reaches the stdlib's own `abs_int`
+    print(abs(-5));
+    print(min("effort"));
+    // `IntHashSet` is not shadowed, and still works next to a shadowed `HashSet`
+    var seen = IntHashSet::new();
+    print(seen.add(1));
+    print(seen.add(1));
+}

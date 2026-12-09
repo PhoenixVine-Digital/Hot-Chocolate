@@ -8,7 +8,9 @@ plugins {
 // advertises actually match what gets published, instead of silently publishing under the
 // hardcoded local group/version and leaving every copy-pasted dependency line broken.
 group = (findProperty("group") as String?) ?: "hc"
-version = (findProperty("version") as String?) ?: "0.1.0"
+// the one version number is in the VERSION file at the top of the repository (JitPack passes the tag with -Pversion instead).
+// With nothing passed, Gradle reports the property as "unspecified", not as missing.
+version = (findProperty("version") as String?)?.takeIf { it != "unspecified" } ?: file("VERSION").readText().trim()
 
 repositories {
     mavenCentral()
@@ -65,7 +67,19 @@ sourceSets.main.get().runtimeClasspath += selfhostBootstrap
 // (see its `HotChocolatePlugin.hotc`) extracts them next to each real compile's own working
 // directory before invoking the compiler, since `stdlib_topic_path`'s own filesystem-relative
 // lookup isn't something a consuming project's `hcCompile*` task can just leave to chance.
+// What `hotchocolate --version` prints: a resource holding the version, without the "v" a release tag starts with.
+val versionResource by tasks.registering {
+    val number = project.version.toString().removePrefix("v")
+    val out = layout.buildDirectory.dir("generated/hc-version")
+    inputs.property("number", number)
+    outputs.dir(out)
+    doLast { out.get().file("hc-version.txt").asFile.writeText(number) }
+}
+sourceSets.main.get().resources.srcDir(versionResource)
+
 tasks.named<Jar>("jar") {
+    // always `hotchocolate.jar`: the installer, game packaging and project templates look for it by that name
+    archiveVersion.set("")
     from(selfhostBootstrap)
     from("stdlib") { into("stdlib") }
 }

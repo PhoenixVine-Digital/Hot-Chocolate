@@ -102,6 +102,7 @@ extern class Et = "hc.intellij.HCElementTypes" {
     static USE_DECL: TiType;
     static FIELD_INIT: TiType;
     static VARIANT_PATTERN: TiType;
+    static MATCH_ARM: TiType;
     static CONST_FN_DECL: TiType;
     static STATIC_DECL: TiType;
     static CONST_DECL: TiType;
@@ -174,7 +175,7 @@ fn ti_parent(el: &TiElem) -> Vec<TiElem> { return ti_opt(el.getParent()); }
 fn ti_first_child(el: &TiElem) -> Vec<TiElem> { return ti_opt(el.getFirstChild()); }
 fn ti_name_el(decl: &TiElem) -> Vec<TiElem> { return ti_opt(TiRefs::declaredName(decl)); }
 
-fn ti_is(el: &TiElem, type: TiType) -> Bool {
+fn ti_is(el: &TiElem, type: &TiType) -> Bool {
     let node = el.getNode();
     if node == null { return false; }
     return node.getElementType() == type;

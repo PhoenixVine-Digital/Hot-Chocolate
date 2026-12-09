@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+step a running
+step b running, prev was ignored on purpose
+step c running, prev was ignored on purpose
+1

@@ -1,0 +1,8 @@
+compile: failed (1)
+--- compiler
+examples/generic_error_line_error.hotc:17: cannot assign Int to 'a' of declared type String
+    17 | let a: String = id(5);                // error here
+             ^
+examples/generic_error_line_error.hotc:19: cannot assign Int to 'c' of declared type String
+    19 | let c: String = b.get();              // and here
+             ^

@@ -1,0 +1,34 @@
+compile: ok
+exit: 0
+--- stdout
+src/main
+src/main
+c.txt
+a/b
+txt
+[]
+c
+true
+true
+false
+wrote
+appended
+13 chars
+13
+2 a.txt notes.txt
+missing file reported
+2 lines: buy milk / write code
+4 [two] [] [four]
+bar foo
+unreadable gives none
+true
+false
+true
+false
+false
+true
+1 true false
+2 9
+true
+three ? 1
+true false

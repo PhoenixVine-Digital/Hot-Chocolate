@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Hit' and 'Reaper' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+true
+true
+true
+true
+a is gone
+b hp -2
+true
+false

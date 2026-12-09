@@ -1,0 +1,29 @@
+compile: ok
+exit: 0
+--- stdout
+--- normal_completion ---
+finally: normal completion
+1
+--- returns_from_try ---
+in try, about to return
+finally: return path
+42
+--- returns_from_catch ---
+caught: boom
+finally: catch-return path
+7
+--- break_through_try ---
+loop body i=0
+finally: loop iteration 0
+breaking at i=1
+finally: loop iteration 1
+after loop
+--- escapes_every_catch ---
+finally: inner, exception escapes
+outer caught: unhandled
+finally: outer
+99
+--- zero_catch_finally ---
+zero-catch try body
+finally: zero-catch
+5

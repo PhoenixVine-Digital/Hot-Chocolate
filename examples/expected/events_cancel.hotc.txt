@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+shield check for Steve: 3
+small hit cancelled: true
+shield check for Steve: 20
+Steve loses 20 hp
+big hit cancelled: false

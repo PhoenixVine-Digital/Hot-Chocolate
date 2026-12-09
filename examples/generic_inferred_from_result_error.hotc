@@ -1,0 +1,10 @@
+// Nothing says what T is here, so the compiler asks for it. This must not compile.
+use vec;
+
+fn none<T>() -> Vec<T> {
+    return Vec<T> { data: [], len: 0 };
+}
+
+fn main() {
+    print(none().length());
+}

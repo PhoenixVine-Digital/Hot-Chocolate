@@ -6,7 +6,7 @@ fn main() {
     print(fs_create_dirs(dir));                                 
 
     let bin = path_join(dir, "data.bin");
-    let bytes = vec_of(1);
+    var bytes = vec_of(1);
     bytes.push(200);
     bytes.push(255);
     bytes.push(256 + 7);                                        

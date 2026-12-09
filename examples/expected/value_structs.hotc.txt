@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+(0.0, 2.0, 0.0) after 2 steps
+was (0.0, 2.0, 0.0), now (0.0, 3.0, 0.0)
+same numbers: true
+moved: true
+two reads: true
+ball 7 5000000000 0.25 true
+ray: (0.0, 1.0, 0.0) true
+ray from (0.0, 3.0, 0.0)
+in a list: (1.0, 4.0, 0.0)
+matched (1.0, 4.0, 0.0) 5

@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: examples\scoped_paths_ambiguous\main.hotc: 'import video.*;' and another import both bring in 'LEVEL' -- say which with 'import <module>.LEVEL as <Name>;'

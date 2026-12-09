@@ -1,0 +1,16 @@
+compile: failed (1)
+--- compiler
+examples/return_type_error.hotc:21: 'return' needs a value: the declared return type is Int
+    21 | return;
+         ^^^^^^
+examples/return_type_error.hotc:25: cannot return null: the declared return type is Bool
+    25 | return null;
+examples/return_type_error.hotc:29: cannot return Box: the declared return type is Int
+    29 | return Box { n: 1 };
+examples/return_type_error.hotc:8: cannot return String: the declared return type is Int
+    8 | return "no";
+examples/return_type_error.hotc:16: nothing is declared to be returned, but 'return' gives Int (add '-> Int')
+    16 | return self.n;
+         ^^^^^^
+examples/return_type_error.hotc:12: cannot return Int: the declared return type is String
+    12 | return 3;

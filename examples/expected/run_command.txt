@@ -1,0 +1,5 @@
+hc run: exit 3
+--- compiler
+[one]
+[two words]
+[--]

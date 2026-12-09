@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+9
+4
+shapes: 2
+4
+42
+holding something

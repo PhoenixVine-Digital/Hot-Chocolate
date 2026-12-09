@@ -1,0 +1,32 @@
+compile: ok
+exit: 0
+--- stdout
+--- defer_order_demo ---
+body
+defer 2 (registered second, runs FIRST)
+defer 1 (registered first, runs LAST)
+--- defer_with_early_return(true) ---
+cleanup A
+1
+--- defer_with_early_return(false) ---
+cleanup B
+cleanup A
+2
+--- defer_survives_a_loop_break(false) ---
+0
+1
+2
+3
+4
+after loop
+cleanup after loop
+--- defer_survives_a_loop_break(true) ---
+0
+1
+after loop
+cleanup after loop
+--- using_demo ---
+opening R
+using body
+closing R
+done

@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+value struct arrays: 22 passed, 0 failed

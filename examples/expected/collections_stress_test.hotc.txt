@@ -1,0 +1,25 @@
+compile: ok
+exit: 0
+--- stdout
+=== Stage A: N=2000, Registry<Int> (O(n) linear scan) vs HashMap<Int> (real hashed) ===
+Registry  insert ms:
+<varies>
+Registry  get    ms (n lookups, each O(n)):
+<varies>
+HashMap   insert ms:
+<varies>
+HashMap   get    ms (n lookups, each O(1) average):
+<varies>
+correctness check (both sums should match, expected sum of 0..1999):
+1999000
+1999000
+=== Stage B: N=100000, HashMap<Int> only ===
+insert ms:
+<varies>
+get    ms (n lookups):
+<varies>
+final bucket_count (should have grown well past 16 via real resizes):
+262144
+length (should be n2):
+100000
+done

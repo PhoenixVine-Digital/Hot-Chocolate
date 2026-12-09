@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+start
+debug: hitboxes
+5
+done

@@ -1,0 +1,11 @@
+compile: ok
+exit: 0
+--- stdout
+Rin
+3
+95
+true
+3
+185
+Mo
+4

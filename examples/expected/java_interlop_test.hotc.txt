@@ -1,0 +1,5 @@
+compile: ok
+exit: 0
+--- stdout
+Math result: max = 42, abs = 99
+StringBuilder result: Hot Chocolate!

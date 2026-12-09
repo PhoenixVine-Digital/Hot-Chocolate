@@ -1,0 +1,12 @@
+compile: ok
+exit: 0
+--- stdout
+42
+caught: For input string: "not a number"
+-1
+result: 5
+divide failed: / by zero
+ok: 5
+ise: negative: -3
+parsed: 7
+error: bad number: nope

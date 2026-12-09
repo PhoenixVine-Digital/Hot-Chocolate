@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+3
+6
+2
+true
+fig
+5

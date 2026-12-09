@@ -99,6 +99,7 @@ pub enum TokType {
     DEFER, USING,
     LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET, COMMA, COLON, COLONCOLON, ARROW, FATARROW, SEMI, DOT, DOTDOT, DOTDOTEQ,
     PLUS, MINUS, STAR, SLASH, PERCENT,
+    PLUSEQ, MINUSEQ, STAREQ, SLASHEQ, PERCENTEQ,
     EQ, EQEQ, BANGEQ, LT, LTEQ, GT, GTEQ, BANG, AMP, AMPAMP, PIPE, PIPEPIPE, PIPEGT, QUESTION, AT,
 
     CARET, LTLT,
@@ -275,14 +276,27 @@ impl Lexer {
             }
             return Token { kind: DOT, text: ".", line: start_line };
         }
-        if c == CP_PLUS { return Token { kind: PLUS, text: "+", line: start_line }; }
+        if c == CP_PLUS {
+            if self.match_cp(CP_EQ) { return Token { kind: PLUSEQ, text: "+=", line: start_line }; }
+            return Token { kind: PLUS, text: "+", line: start_line };
+        }
         if c == CP_MINUS {
             if self.match_cp(CP_GT) { return Token { kind: ARROW, text: "->", line: start_line }; }
+            if self.match_cp(CP_EQ) { return Token { kind: MINUSEQ, text: "-=", line: start_line }; }
             return Token { kind: MINUS, text: "-", line: start_line };
         }
-        if c == CP_STAR { return Token { kind: STAR, text: "*", line: start_line }; }
-        if c == CP_SLASH { return Token { kind: SLASH, text: "/", line: start_line }; }
-        if c == CP_PERCENT { return Token { kind: PERCENT, text: "%", line: start_line }; }
+        if c == CP_STAR {
+            if self.match_cp(CP_EQ) { return Token { kind: STAREQ, text: "*=", line: start_line }; }
+            return Token { kind: STAR, text: "*", line: start_line };
+        }
+        if c == CP_SLASH {
+            if self.match_cp(CP_EQ) { return Token { kind: SLASHEQ, text: "/=", line: start_line }; }
+            return Token { kind: SLASH, text: "/", line: start_line };
+        }
+        if c == CP_PERCENT {
+            if self.match_cp(CP_EQ) { return Token { kind: PERCENTEQ, text: "%=", line: start_line }; }
+            return Token { kind: PERCENT, text: "%", line: start_line };
+        }
         if c == CP_QUESTION { return Token { kind: QUESTION, text: "?", line: start_line }; }
         if c == CP_AT { return Token { kind: AT, text: "@", line: start_line }; }
         if c == CP_AMP {

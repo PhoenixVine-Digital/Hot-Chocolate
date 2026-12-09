@@ -1,0 +1,10 @@
+compile: ok
+exit: 0
+--- stdout
+parent name: y none
+parent is y: true false false
+no parent or y: true true false
+depth: 4
+names: n;
+both: b+e -
+negated: k none

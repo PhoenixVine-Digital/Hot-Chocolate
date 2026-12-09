@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+argc = 2
+arg[0] = first
+arg[1] = second word

@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+  FAIL numbers: deliberate failure (expected 5, found 4)
+  FAIL numbers: far (expected 1.0 give or take 0.01, found 1.5)
+inner: 6 passed, 2 failed
+good: 2 passed, 0 failed
+  FAIL numbers: nope
+testing: 6 passed, 0 failed

@@ -359,6 +359,7 @@ pub fn merge_codegen_sources(prog: Program) -> Program {
     p = merge_program(p, parse_source_file("selfhost/codegen/CodegenDecls.hotc"));
     p = merge_program(p, parse_source_file("selfhost/codegen/CodegenTypeHelpers.hotc"));
     p = merge_program(p, parse_source_file("selfhost/codegen/CodegenMono.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/codegen/CodegenFlatArrays.hotc"));
     p = merge_program(p, parse_source_file("selfhost/codegen/CodegenEcs.hotc"));
     p = merge_program(p, parse_source_file("selfhost/codegen/CodegenProgram.hotc"));
     return p;
@@ -376,6 +377,8 @@ pub fn merge_driver_sources(prog: Program) -> Program {
     p = merge_program(p, parse_source_file("selfhost/DriverVisibility.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverConsts.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverStdlib.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverShadow.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverBuild.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverSelfcompile.hotc"));
     return p;
 }

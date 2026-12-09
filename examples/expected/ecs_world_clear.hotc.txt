@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Move' and 'Show' both touch component 'Pos' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+tag 1 at 1
+tag 2 at 11
+cleared
+tag 3 at 101

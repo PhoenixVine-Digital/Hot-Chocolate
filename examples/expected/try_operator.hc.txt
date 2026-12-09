@@ -1,0 +1,5 @@
+compile: ok
+exit: 0
+--- stdout
+100 / 5 / 2 = 10
+Error caught: division by zero

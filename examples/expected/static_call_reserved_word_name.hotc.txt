@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+parsed Type::open(...)/Type::is(...) static calls OK

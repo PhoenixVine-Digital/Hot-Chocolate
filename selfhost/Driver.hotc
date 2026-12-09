@@ -11,6 +11,8 @@ module hc.selfhost.driver;
 //   DriverVisibility.hotc  `priv` checks
 //   DriverConsts.hotc      `const fn` evaluation and folding
 //   DriverStdlib.hotc      resolving `use` topics to stdlib files
+//   DriverShadow.hotc      a program's own names winning over the stdlib's
+//   DriverBuild.hotc       usage text and the `build` command
 //   DriverSelfcompile.hotc the compiler building itself, and the classpath probe
 // A new file has to be added to `merge_driver_sources` in DriverSources.hotc.
 
@@ -79,7 +81,8 @@ extern class JFileCli = "java.io.File" {
     fn isFile(&self) -> Bool;
     fn getPath(&self) -> String;
     fn getName(&self) -> String;
-    
+    fn getCanonicalPath(&self) -> String;
+
     fn exists(&self) -> Bool;
 
     fn lastModified(&self) -> Long;
@@ -392,6 +395,17 @@ pub fn side_flag_len(flag: String, value: String) -> Int {
 
 pub fn run_cli(args: [String]) {
 
+    if args.length == 0 { cli_fail(""); }
+    if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+        print(cli_usage());
+        return;
+    }
+
+    if args[0] == "--version" || args[0] == "-V" {
+        print(cli_version());
+        return;
+    }
+
     var target = 17;
     var off = 0;
     if args[0] == "--target" {
@@ -460,6 +474,10 @@ pub fn run_cli(args: [String]) {
         off = off + 1;
     }
     
+    if args[off] == "build" {
+        run_build_cli(args, off, target, explain_schedule, quiet_schedule, dev_mode, classpath, check_module_dirs_flag, assets_dir, package_name, watch_mode);
+        return;
+    }
     if args[off] == "check" {
         run_check_cli(args, off, target);
         return;
@@ -481,14 +499,25 @@ pub fn run_cli(args: [String]) {
     var execute = false;
     var out_idx = off + 1;
     if args[off] == "run" {
+        if args.length <= off + 1 { cli_fail("'run' needs a file or folder"); }
         path = args[off + 1];
         execute = true;
         out_idx = off + 2;
     }
 
     var out_path_override = "";
-    if args.length > out_idx {
+    if args.length > out_idx && args[out_idx] != "--" {
         out_path_override = args[out_idx];
+        out_idx = out_idx + 1;
+    }
+    // `run <path> [out] -- a b c`: what follows `--` goes to the program being run
+    var program_args = empty_str_vec4();
+    if execute && args.length > out_idx && args[out_idx] == "--" {
+        var pa = out_idx + 1;
+        while pa < args.length {
+            program_args.push(args[pa]);
+            pa = pa + 1;
+        }
     }
     if watch_mode {
         run_watch_loop(path, target, explain_schedule, quiet_schedule, dev_mode, &classpath, check_module_dirs_flag, assets_dir, package_name, out_path_override);
@@ -496,7 +525,7 @@ pub fn run_cli(args: [String]) {
     }
     var compiled_ok = false;
     try {
-        compiled_ok = compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, classpath, check_module_dirs_flag, assets_dir, package_name, execute, out_path_override);
+        compiled_ok = compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, classpath, check_module_dirs_flag, assets_dir, package_name, execute, out_path_override, &program_args);
     } catch (e: JRuntimeExceptionWatchCli) {
 
         if cli_trace_wanted() || e.getClass().getName() != "java.lang.RuntimeException" { throw e; }
@@ -545,40 +574,9 @@ pub fn library_fn_names(lib: &Program, prog: &Program) -> String {
     return out;
 }
 
-// The maths library's one-name families (stdlib/math.hotc and mathx.hotc).
-pub fn is_math_short_name(n: String) -> Bool {
-    return ",abs,min,max,clamp,sqrt,sin,cos,tan,acos,sign,atan2,pow,exp,".contains("," + n + ",");
-}
-
-// A program that declares a function of one of those names gets only its own: the library's step aside, so the
-// short names never change what an existing program means.
-pub fn drop_shadowed_math_names(lib: Program, prog: &Program) -> Program {
-    var own = ",";
-    var i = 0;
-    while i < prog.fns.length() {
-        own = own + prog.fns.get(i).name + ",";
-        i = i + 1;
-    }
-    i = 0;
-    while i < prog.const_fns.length() {
-        own = own + prog.const_fns.get(i).name + ",";
-        i = i + 1;
-    }
-    var kept = empty_fn_decl_vec();
-    i = 0;
-    while i < lib.fns.length() {
-        let f = lib.fns.get(i);
-        if !(is_math_short_name(f.name) && own.contains("," + f.name + ",")) { kept.push(f); }
-        i = i + 1;
-    }
-    var out = lib;
-    out.fns = kept;
-    return out;
-}
-
 pub fn prepare_program(prog0: Program, target: Int, dev_mode: Bool, assets_dir: String) -> Program {
     var prog = prog0;
-    let lib = drop_shadowed_math_names(resolve_stdlib_modules(prog.uses, target), &prog);
+    let lib = resolve_stdlib_for(&prog, target);
     set_lib_fns(library_fn_names(&lib, &prog));
     prog = merge_program(lib, prog);
     prog = strip_dev_code(prog, dev_mode);
@@ -589,6 +587,8 @@ pub fn prepare_program(prog0: Program, target: Int, dev_mode: Bool, assets_dir: 
     check_assets(&prog, assets_dir);
 
     check_duplicate_decls(&prog);
+    check_duplicate_members(&prog);
+    check_main_signature(&prog);
     prog = infer_main_thread_systems(prog);
     check_deterministic_fns(&prog);
 
@@ -620,8 +620,9 @@ pub fn run_compile_program(prog: Program, name: String, out_path: String, target
     );
 }
 
-pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet_schedule: Bool, dev_mode: Bool, classpath: Vec<String>, check_module_dirs_flag: Bool, assets_dir: String, package_name: String, execute: Bool, out_path_override: String) -> Bool {
+pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet_schedule: Bool, dev_mode: Bool, classpath: Vec<String>, check_module_dirs_flag: Bool, assets_dir: String, package_name: String, execute: Bool, out_path_override: String, program_args: &Vec<String>) -> Bool {
     let f = JFileCli::new(path);
+    if !f.exists() { cli_fail("no such file or folder: " + path); }
 
     reset_fn_lines();
     var prog = parse_source_string("");
@@ -635,7 +636,10 @@ pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet
     }
     prog = prepare_program(prog, target, dev_mode, assets_dir);
 
-    let name0 = base_name_no_ext(path);
+    // a folder is named after what it is called on disk, so `.` and `src/` work too
+    var name_source = path;
+    if f.isDirectory() { name_source = f.getCanonicalPath(); }
+    let name0 = base_name_no_ext(name_source);
     var name = name0;
     if name_collides_with_decl(name0, &prog.structs, &prog.enums) {
         name = name0 + "$Program";
@@ -650,22 +654,40 @@ pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet
         out_path = out_path_override;
     }
 
+    let has_main = program_has_main(&prog);
+    let has_deps = classpath.length() > 0;
     if f.isDirectory() { set_check_file(""); } else { set_check_file(path); }
     let errors = run_compile_program(prog, name, out_path, target, explain_schedule, classpath, quiet_schedule, package_name);
     var compile_clean = true;
     if f.isDirectory() { compile_clean = report_errors(errors); } else { compile_clean = report_errors_with_source(errors, path); }
     if compile_clean {
-        print("wrote " + out_path);
+        print("wrote " + cg_out_path(out_path));
+        if CG_OUT_ROOT.length() > 0 { print(build_summary(name, has_main, has_deps)); }
         if execute {
+            if !has_main {
+                print("error: nothing to run, " + path + " has no 'fn main'");
+                JSystemCli::exit(1);
+            }
 
             let sep = JSystemCli::getProperty("path.separator");
             let cp = "." + sep + JSystemCli::getProperty("java.class.path");
 
-            var cmd = ["java", "-cp", cp, slash_to_dot_driver(name)];
+            var cmd = [""; 4 + program_args.length()];
+            cmd[0] = "java";
+            cmd[1] = "-cp";
+            cmd[2] = cp;
+            cmd[3] = slash_to_dot_driver(name);
+            var n = 0;
+            while n < program_args.length() {
+                cmd[4 + n] = program_args.get(n);
+                n = n + 1;
+            }
             var pb = JProcessBuilderCli::new(cmd);
             pb.inheritIO();
             var proc = pb.start();
-            proc.waitFor();
+            // `run` answers with the program's own exit code, so a script or a build can tell that it failed
+            let code = proc.waitFor();
+            if code != 0 { JSystemCli::exit(code); }
         }
     }
     return compile_clean;
@@ -717,7 +739,7 @@ pub fn run_watch_loop(path: String, target: Int, explain_schedule: Bool, quiet_s
     var files = watch_source_files(path);
     var last_sum = 0L;
     try {
-        compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, copy_str_vec4(classpath), check_module_dirs_flag, assets_dir, package_name, false, out_path_override);
+        compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, copy_str_vec4(classpath), check_module_dirs_flag, assets_dir, package_name, false, out_path_override, &empty_str_vec4());
     } catch (e: JRuntimeExceptionWatchCli) {
         print("--watch: compile error: " + e.getMessage());
     }
@@ -730,7 +752,7 @@ pub fn run_watch_loop(path: String, target: Int, explain_schedule: Bool, quiet_s
             last_sum = cur_sum;
             print("--watch: change detected, recompiling '" + path + "'");
             try {
-                compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, copy_str_vec4(classpath), check_module_dirs_flag, assets_dir, package_name, false, out_path_override);
+                compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, copy_str_vec4(classpath), check_module_dirs_flag, assets_dir, package_name, false, out_path_override, &empty_str_vec4());
             } catch (e: JRuntimeExceptionWatchCli) {
                 print("--watch: compile error: " + e.getMessage());
             }

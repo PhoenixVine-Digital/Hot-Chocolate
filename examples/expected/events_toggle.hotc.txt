@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+  armor soaks some of the hit on Steve
+Steve takes 10
+armor on: false
+Steve takes 10
+  armor soaks some of the hit on Steve
+Steve takes 10

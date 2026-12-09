@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- compiler
+warning: 'examples\module_dir_check\client\Wrong.hotc' declares module 'wrong.name', but its own directory location suggests module 'client' -- move the file to match, or fix the 'module' declaration
+--- stdout
+done

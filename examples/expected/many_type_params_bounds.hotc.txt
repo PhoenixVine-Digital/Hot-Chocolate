@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+rex
+1 two 3.5
+5

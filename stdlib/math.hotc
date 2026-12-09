@@ -53,6 +53,7 @@ pub fn sin_float(x: Float) -> Float { return Math::sin(x as Double) as Float; }
 pub fn cos_float(x: Float) -> Float { return Math::cos(x as Double) as Float; }
 pub fn tan_float(x: Float) -> Float { return Math::tan(x as Double) as Float; }
 pub fn acos_float(x: Float) -> Float { return Math::acos(x as Double) as Float; }
+pub fn asin_float(x: Float) -> Float { return Math::asin(x as Double) as Float; }
 
 // One name for each family above: the argument types pick the member, and nothing is converted (`sqrt(2)` is an
 // error; write `sqrt(2.0)`). A program that declares a function of one of these names gets only its own.
@@ -82,6 +83,8 @@ pub fn tan(x: Float) -> Float { return tan_float(x); }
 pub fn tan(x: Double) -> Double { return Math::tan(x); }
 pub fn acos(x: Float) -> Float { return acos_float(x); }
 pub fn acos(x: Double) -> Double { return Math::acos(x); }
+pub fn asin(x: Float) -> Float { return asin_float(x); }
+pub fn asin(x: Double) -> Double { return Math::asin(x); }
 
 pub struct Vec2 {
     x: Float,

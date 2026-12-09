@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+Idle
+Walking
+Attacking
+Attacking
+Idle
+done

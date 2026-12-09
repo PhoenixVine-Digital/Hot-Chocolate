@@ -12,6 +12,35 @@ fn pp_block(b: &PbBuilder) {
     m.done(El::BLOCK);
 }
 
+// A branch of an `if`/`match` used as a value: one expression, whose `;` may be left off.
+fn pp_value_block(b: &PbBuilder) {
+    let m = b.mark();
+    pp_expect(b, Tk::LBRACE, "'\{'");
+    if !pp_at(b, Tk::RBRACE) {
+        let one = b.mark();
+        pp_expression(b);
+        if pp_at(b, Tk::SEMI) { b.advanceLexer(); }
+        one.done(El::EXPR_STMT);
+    }
+    while !pp_at(b, Tk::RBRACE) && !b.eof() {
+        let before = b.getCurrentOffset();
+        b.error("a branch of an 'if' or 'match' used as a value holds exactly one expression");
+        pp_statement(b);
+        pp_stuck(b, before, "unexpected token");
+    }
+    pp_expect(b, Tk::RBRACE, "'\}'");
+    m.done(El::BLOCK);
+}
+
+fn pp_value_match_arm(b: &PbBuilder) {
+    let m = b.mark();
+    pp_match_pattern(b);
+    pp_expect(b, Tk::FATARROW, "'=>'");
+    pp_value_block(b);
+    if pp_at(b, Tk::COMMA) { b.advanceLexer(); }
+    m.done(El::MATCH_ARM);
+}
+
 fn pp_statement(b: &PbBuilder) {
     
     if pp_at(b, Tk::AT) { pp_leading_annotations(b); }

@@ -74,6 +74,10 @@ impl Parser {
     }
 
     fn primary_raw(&mut self) -> Expr {
+        if self.check(IF) || self.check(MATCH) {
+            return self.value_expr();
+        }
+
         if self.check(PIPE) || self.check(PIPEPIPE) {
             return self.lambda_lit();
         }

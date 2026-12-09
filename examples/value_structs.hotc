@@ -1,0 +1,76 @@
+// A `value struct` never changes after creation, and `==` compares what is in it.
+// A struct that holds one stores its numbers directly, with no object per field.
+
+value struct V3 { x: Float, y: Float, z: Float }
+
+value struct Tag { name: String, id: Int, big: Long, precise: Double, on: Bool }
+
+value struct Ray { from: V3, dir: V3 }
+
+sealed interface Thing {}
+
+struct Body { pos: V3, vel: V3, tag: Tag, ray: Ray, hits: Int }
+
+impl Thing for Body {}
+
+impl V3 {
+    fn plus(&self, o: &V3) -> V3 {
+        return V3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z };
+    }
+}
+
+impl Body {
+    fn step(&mut self) {
+        self.pos = self.pos.plus(&self.vel);
+        self.hits = self.hits + 1;
+    }
+}
+
+fn show(v: &V3) -> String {
+    return "({v.x}, {v.y}, {v.z})";
+}
+
+fn describe(t: dyn Thing) {
+    match t {
+        Body { pos, hits } => { let at = show(&pos);
+            print("matched {at} {hits}"); }
+    }
+}
+
+fn main() {
+    let zero = V3 { x: 0.0f, y: 0.0f, z: 0.0f };
+    let up = V3 { x: 0.0f, y: 1.0f, z: 0.0f };
+    let tag = Tag { name: "ball", id: 7, big: 5000000000L, precise: 0.25, on: true };
+    var b = Body { pos: zero, vel: up, tag: tag, ray: Ray { from: zero, dir: up }, hits: 0 };
+    b.step();
+    b.step();
+    let at = show(&b.pos);
+    print("{at} after {b.hits} steps");                  // (0.0, 2.0, 0.0) after 2 steps
+
+    // keeping a value keeps what it held then
+    let before = b.pos;
+    b.step();
+    print("was " + show(&before) + ", now " + show(&b.pos));    // was (0.0, 2.0, 0.0), now (0.0, 3.0, 0.0)
+
+    let same = b.vel == up;
+    print("same numbers: {same}");                          // true
+    let moved = b.pos != before;
+    print("moved: {moved}");                                // true
+    let twice = b.pos == b.pos;
+    print("two reads: {twice}");                            // true
+
+    print("{b.tag.name} {b.tag.id} {b.tag.big} {b.tag.precise} {b.tag.on}");  // ball 7 5000000000 0.25 true
+    let unchanged = b.ray == Ray { from: zero, dir: up };
+    print("ray: " + show(&b.ray.dir) + " {unchanged}");          // ray: (0.0, 1.0, 0.0) true
+    b.ray = Ray { from: b.pos, dir: up };
+    print("ray from " + show(&b.ray.from));                 // ray from (0.0, 3.0, 0.0)
+
+    var many = Vec<Body> { data: [], len: 0 };
+    many.push(b);
+    many.get(0).step();
+    many.get(0).vel = V3 { x: 1.0f, y: 0.0f, z: 0.0f };
+    many.get(0).step();
+    print("in a list: " + show(&many.get(0).pos));          // in a list: (1.0, 4.0, 0.0)
+
+    describe(many.get(0));                                  // matched (1.0, 4.0, 0.0) 5
+}

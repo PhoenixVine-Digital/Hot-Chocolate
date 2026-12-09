@@ -3,11 +3,11 @@ struct Counter {
 }
 
 impl Counter {
-    fn get(self) -> Int {
+    fn get(&self) -> Int {
         return self.value;
     }
 
-    fn add(self, n: Int) -> Int {
+    fn add(&self, n: Int) -> Int {
         self.value = self.value + n;
         return self.value;
     }

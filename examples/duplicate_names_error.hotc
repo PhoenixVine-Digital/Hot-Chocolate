@@ -1,0 +1,8 @@
+// A name used twice in one declaration is refused: the second would hide the first.
+struct Pair { x: Int, x: Int }
+
+enum Side { Left, Left }
+
+fn add(a: Int, a: Int) -> Int { return a; }
+
+fn main() {}

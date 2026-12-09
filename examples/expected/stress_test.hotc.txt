@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: examples/stress_test.hotc:39: unexpected token 'let'

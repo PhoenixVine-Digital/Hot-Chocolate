@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+goblin with 5 hp
+fire dragon, 100 hp
+dragon, 80 hp
+a ghost
+done

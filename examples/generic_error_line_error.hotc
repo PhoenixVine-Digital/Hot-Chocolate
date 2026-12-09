@@ -1,0 +1,20 @@
+// Must not compile, and both errors must point into main, not into the generic bodies.
+fn id<T>(v: T) -> T {
+    return v;
+}
+
+struct Box<T> {
+    v: T,
+}
+
+impl Box<T> {
+    fn get(&self) -> T {
+        return self.v;
+    }
+}
+
+fn main() {
+    let a: String = id(5);                // error here
+    let b = Box<Int> { v: 1 };
+    let c: String = b.get();              // and here
+}

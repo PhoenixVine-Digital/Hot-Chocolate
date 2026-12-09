@@ -1,0 +1,44 @@
+// 200,000 positions and velocities in two arrays, replaced every frame. Prints one time per frame in nanoseconds.
+// `V3` is a value struct; drop the word `value` to see what it is worth. Not part of run.py.
+use vec;
+
+extern class Sys = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+value struct V3 { x: Float, y: Float, z: Float }
+
+fn add(a: &V3, b: &V3) -> V3 { return V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }; }
+fn scale(a: &V3, s: Float) -> V3 { return V3 { x: a.x * s, y: a.y * s, z: a.z * s }; }
+
+fn frame(pos: &mut [V3], vel: &mut [V3], push: &V3, total: Double) -> Double {
+    var sum = total;
+    for i in 0..pos.length {
+        let faster = add(&vel[i], push);
+        vel[i] = scale(&faster, 0.99f);
+        let moved = scale(&vel[i], 0.016f);
+        pos[i] = add(&pos[i], &moved);
+        sum = sum + pos[i].x as Double;
+    }
+    return sum;
+}
+
+fn main() {
+    let n = 200000;
+    var pos = [V3 { x: 0.0f, y: 0.0f, z: 0.0f }; n];
+    var vel = [V3 { x: 0.0f, y: 0.0f, z: 0.0f }; n];
+    for i in 0..n {
+        pos[i] = V3 { x: (i % 100) as Float, y: ((i * 3) % 100) as Float, z: ((i * 7) % 100) as Float };
+        vel[i] = V3 { x: 0.0f, y: 0.0f, z: 0.0f };
+    }
+    let push = V3 { x: 0.1f, y: 0.2f, z: 0.3f };
+    var times = [0L; 600];
+    var total = 0.0;
+    for f in 0..600 {
+        let t0 = Sys::nanoTime();
+        total = frame(&mut pos, &mut vel, &push, total);
+        times[f] = Sys::nanoTime() - t0;
+    }
+    for f in 0..600 { print(times[f]); }
+    print("check {total as Long}");
+}

@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+transition stress test done: 2000 entities, 20 add/remove cycles each

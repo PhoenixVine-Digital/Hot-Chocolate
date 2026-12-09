@@ -88,7 +88,7 @@ impl Parser {
         var fields = empty_param_vec();
         fields.push(Param { name: "value", type_name: base, is_ref: false, is_mut_ref: false });
         let mod0 = self.current_module_opt();
-        let sd = StructDecl { name: name, type_param: none_string(), fields: fields, is_arena: false, module_name: mod0, super_class: none_string(), type_param2: none_string() };
+        let sd = StructDecl { name: name, type_param: none_string(), fields: fields, is_arena: false, module_name: mod0, super_class: none_string(), type_param2: none_string(), is_value: false };
 
         var methods = empty_fn_decl_vec();
         methods.push(unit_binop_fn("add", "+", name));
@@ -134,7 +134,7 @@ impl Parser {
                 let fields = self.struct_fields();
                 state_names.push(sname);
                 let mod0 = self.current_module_opt();
-                out_structs.push(StructDecl { name: sname, type_param: none_string(), fields: fields, is_arena: false, module_name: mod0, super_class: none_string(), type_param2: none_string() });
+                out_structs.push(StructDecl { name: sname, type_param: none_string(), fields: fields, is_arena: false, module_name: mod0, super_class: none_string(), type_param2: none_string(), is_value: false });
             } else if self.check(IMPL) {
                 let imd = self.impl_decl();
                 if !str_vec_contains_ts(&state_names, imd.struct_name) {

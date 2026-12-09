@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+examples/nullable_generic_error.hotc:5: a generic type argument cannot be nullable ('String?' given to 'vec_of') -- use Option<String> to hold a value that may be missing
+    5 | var v = vec_of(s);

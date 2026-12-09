@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+lib config, retries 3
+ui config, title hello
+3
+hello

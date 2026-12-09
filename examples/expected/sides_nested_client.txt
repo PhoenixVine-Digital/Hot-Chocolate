@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+Ann 10
+drawing ann.png
+client sees healthy

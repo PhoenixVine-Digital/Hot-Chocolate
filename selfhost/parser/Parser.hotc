@@ -109,6 +109,13 @@ pub static FN_LINES_PAUSED: Bool = false;
 
 pub static AFFINE_EXTERNS: String = ",";
 
+// every type parameter name written anywhere so far, as ",T,K,": each one is a type name where its declaration reaches
+pub static SEEN_TYPE_PARAMS: String = ",";
+
+pub fn note_type_param(name: String) {
+    if !SEEN_TYPE_PARAMS.contains("," + name + ",") { SEEN_TYPE_PARAMS = SEEN_TYPE_PARAMS + name + ","; }
+}
+
 pub fn reset_fn_lines() {
     FN_LINES = ";";
 }
@@ -358,9 +365,22 @@ impl Parser {
     fn assignment_raw(&mut self) -> Expr {
         let expr = self.pipe();
 
-        if self.check(EQ) {
-            self.advance();
-            let value = self.assignment();
+        var op = "";
+        if self.check(PLUSEQ) { op = "+"; }
+        if self.check(MINUSEQ) { op = "-"; }
+        if self.check(STAREQ) { op = "*"; }
+        if self.check(SLASHEQ) { op = "/"; }
+        if self.check(PERCENTEQ) { op = "%"; }
+        if op != "" || self.check(EQ) {
+            let at = self.advance();
+            var value = self.assignment();
+            if op != "" {
+                // `a += b` is `a = a + b`, which reads the target twice, so nothing in it may be a call
+                if !is_repeatable_target(&expr) {
+                    throw ParseError::new("Parse error at line " + JString3::valueOf(at.line) + ": '" + at.text + "' cannot be used on a target that contains a call, which would then happen twice (put it in a local first)");
+                }
+                value = Binary { op: op, left: expr, right: value };
+            }
             match expr {
                 Ident { name } => { return Assign { name: name, value: value }; }
                 FieldAccess { obj, field } => { return FieldAssign { obj: obj, field: field, value: value }; }
@@ -603,14 +623,14 @@ pub fn build_event_emit_fn(name: String, fields: &Vec<Param>, handler_names: &Ve
     while hi < handler_names.length() {
         let label = handler_label_of(all_fn_names, all_labels, handler_names.get(hi));
         if label == "" {
-            body.push(event_call_stmt(handler_names.get(hi), fwd_args, cancellable));
+            body.push(event_call_stmt(handler_names.get(hi), copy_call_args(&fwd_args), cancellable));
         } else {
             
             var gate_args = empty_expr_vec();
             gate_args.push(StringLit { value: name });
             gate_args.push(StringLit { value: label });
             var gated = empty_stmt_vec();
-            gated.push(event_call_stmt(handler_names.get(hi), fwd_args, cancellable));
+            gated.push(event_call_stmt(handler_names.get(hi), copy_call_args(&fwd_args), cancellable));
             body.push(If { cond: Call { callee: "handler_on", args: gate_args }, then_body: gated, else_body: none_stmt_vec(), line: 0, narrow_name: "", narrow_is_eq: false });
         }
         hi = hi + 1;
@@ -677,6 +697,44 @@ pub fn derive_field_eq_expr(f: &Param) -> Expr {
     var args = empty_expr_vec();
     args.push(rhs);
     return MethodCall { recv: lhs, method: "equals", args: args };
+}
+
+pub fn declares_method_ps(impls: &Vec<ImplDecl>, owner: String, method: String) -> Bool {
+    var i = 0;
+    while i < impls.length() {
+        let im = impls.get(i);
+        if im.struct_name == owner {
+            var j = 0;
+            while j < im.methods.length() {
+                if im.methods.get(j).name == method { return true; }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn value_eq_impl(sd: &StructDecl) -> ImplDecl {
+    var eq_expr = BoolLit { value: true };
+    var i = 0;
+    while i < sd.fields.length() {
+        let f = sd.fields.get(i);
+        let one = Binary { op: "==", left: FieldAccess { obj: Ident { name: "self" }, field: f.name }, right: FieldAccess { obj: Ident { name: "other" }, field: f.name } };
+        if i == 0 {
+            eq_expr = one;
+        } else {
+            eq_expr = Binary { op: "&&", left: eq_expr, right: one };
+        }
+        i = i + 1;
+    }
+    var body = empty_stmt_vec();
+    body.push(Return { value: some_expr(eq_expr), line: 0 });
+    var params = empty_param_vec();
+    params.push(Param { name: "other", type_name: sd.name, is_ref: true, is_mut_ref: false });
+    var methods = empty_fn_decl_vec();
+    methods.push(FnDecl { name: "eq", params: params, ret_type: some_string("Bool"), body: body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+    return ImplDecl { struct_name: sd.name, methods: methods, static_methods: empty_fn_decl_vec(), interface_name: none_string(), delegate_field: none_string() };
 }
 
 pub fn derive_field_hash_expr(f: &Param) -> Expr {
@@ -847,7 +905,7 @@ pub fn placeholder_fn_decl() -> FnDecl {
 }
 
 pub fn empty_struct_decl_vec() -> Vec<StructDecl> {
-    var v = vec_of(StructDecl { name: "_", type_param: none_string(), fields: empty_param_vec(), is_arena: false, module_name: none_string(), super_class: none_string(), type_param2: none_string() });
+    var v = vec_of(StructDecl { name: "_", type_param: none_string(), fields: empty_param_vec(), is_arena: false, module_name: none_string(), super_class: none_string(), type_param2: none_string(), is_value: false });
     return Vec { data: v.data, len: 0 };
 }
 
@@ -1012,6 +1070,24 @@ pub fn empty_expr_vec() -> Vec<Expr> {
     return Vec { data: v.data, len: 0 };
 }
 
+// whether reading `e` twice is the same as reading it once
+pub fn is_repeatable_target(e: &Expr) -> Bool {
+    match e {
+        IntLit { value } => { return true; }
+        CharLit { value } => { return true; }
+        StringLit { value } => { return true; }
+        Ident { name } => { return true; }
+        FieldAccess { obj, field } => { return is_repeatable_target(&obj); }
+        ExternStaticFieldGet { type_name, field } => { return true; }
+        Index { arr, index } => { return is_repeatable_target(&arr) && is_repeatable_target(&index); }
+        IndexFieldGet { arr_name, index, field } => { return is_repeatable_target(&index); }
+        Binary { op, left, right } => { return is_repeatable_target(&left) && is_repeatable_target(&right); }
+        Unary { op, expr } => { return is_repeatable_target(&expr); }
+        Cast { expr, target_type } => { return is_repeatable_target(&expr); }
+        _ => { return false; }
+    }
+}
+
 pub fn subst_macro_expr(e: Expr, pnames: &Vec<String>, pargs: &Vec<Expr>, rnames: &Vec<String>, rvals: &Vec<String>) -> Expr {
     match e {
         IntLit { value } => { return IntLit { value: value }; }
@@ -1072,6 +1148,7 @@ pub fn subst_macro_expr(e: Expr, pnames: &Vec<String>, pargs: &Vec<Expr>, rnames
         SafeCall { recv, method, args } => { return SafeCall { recv: subst_macro_expr(recv, pnames, pargs, rnames, rvals), method: method, args: subst_macro_expr_list(args, pnames, pargs, rnames, rvals) }; }
         SafeFieldAccess { recv, field } => { return SafeFieldAccess { recv: subst_macro_expr(recv, pnames, pargs, rnames, rvals), field: field }; }
         Elvis { left, right } => { return Elvis { left: subst_macro_expr(left, pnames, pargs, rnames, rvals), right: subst_macro_expr(right, pnames, pargs, rnames, rvals) }; }
+        ValueOf { body } => { return ValueOf { body: subst_macro_stmt(body, pnames, pargs, rnames, rvals) }; }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             var new_cond = none_expr();
             if let Some { value: c } = cond { new_cond = some_expr(subst_macro_expr(c, pnames, pargs, rnames, rvals)); }

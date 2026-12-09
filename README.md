@@ -142,10 +142,14 @@ fn main() {
 ./gradlew run --args="run examples/hello.hc"
 ```
 
-or emit class files:
+or build it into a folder (`out` if you name none), which then runs with plain `java`:
 
 ```bash
 ./gradlew run --args="build examples/hello.hc out"
+```
+
+```bash
+java -cp out hello
 ```
 
 For a program that uses `read_line()`, `./gradlew run` needs stdin
@@ -158,6 +162,20 @@ name, then throws three enemies at you:
 ```bash
 ./gradlew playBattle
 ```
+
+## Checking a change
+
+```bash
+./gradlew installDist
+```
+
+```bash
+python tools/check_examples.py
+```
+
+compiles and runs everything in `examples/` and compares it with `examples/expected/`, including the compile errors.
+When a difference is intended, record it with `python tools/check_examples.py --update <name>` and read the diff
+before committing. CI runs the same check on every push.
 
 ## Using it in a real project
 
@@ -174,7 +192,7 @@ pluginManagement {
     resolutionStrategy {
         eachPlugin {
             if (requested.id.id == "hc") {
-                useModule("com.github.P-H-O-E-N-I-X-PackForge.HotChocolate:hc-gradle-plugin:${requested.version}")
+                useModule("com.github.PhoenixVine-Digital.HotChocolate:hc-gradle-plugin:${requested.version}")
             }
         }
     }
@@ -184,11 +202,11 @@ pluginManagement {
 ```kotlin
 // build.gradle.kts
 plugins {
-    id("hc") version "v0.1.6"
+    id("hc") version "v0.2.0"
 }
 
 hotChocolate {
-    version = "v0.1.6"   // resolves the compiler from JitPack
+    version = "v0.2.0"   // resolves the compiler from JitPack
     sourceDir("src/main/hc")
 }
 ```
@@ -198,6 +216,12 @@ resolve from JitPack. See [ARCHITECTURE.md](docs/ARCHITECTURE.md)'s own
 "Gradle plugin" and "Published on JitPack" sections for the full setup
 (including the local-checkout `compilerHome`/`includeBuild` path for
 working on the compiler itself, and known JitPack quirks).
+
+## Versions
+
+One number, in [VERSION](VERSION), covers the compiler, standard library and both plugins; `hotchocolate --version`
+prints it. [CHANGELOG.md](CHANGELOG.md) says what each release changed. A release is the commit tagged `v<version>`,
+which is also the name JitPack publishes it under.
 
 ## Ideas backlog
 

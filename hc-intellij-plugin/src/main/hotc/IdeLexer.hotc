@@ -88,6 +88,11 @@ fn tok_category(k: TokType) -> String {
         STAR => { return "OPERATOR"; }
         SLASH => { return "OPERATOR"; }
         PERCENT => { return "OPERATOR"; }
+        PLUSEQ => { return "OPERATOR"; }
+        MINUSEQ => { return "OPERATOR"; }
+        STAREQ => { return "OPERATOR"; }
+        SLASHEQ => { return "OPERATOR"; }
+        PERCENTEQ => { return "OPERATOR"; }
         EQ => { return "OPERATOR"; }
         EQEQ => { return "OPERATOR"; }
         BANGEQ => { return "OPERATOR"; }
@@ -189,6 +194,17 @@ fn ide_istring(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
     ide_emit(out, "ISTRING_END", base, b - 1, b);
 }
 
+// `value` is a keyword only in front of `struct`; everywhere else it is an ordinary name.
+fn ide_is_value_struct(src: String, start: Int, end: Int) -> Bool {
+    if src.substring(start, end) != "value" { return false; }
+    var i = end;
+    while i < src.length() && src.codePointAt(i) <= 32 {
+        i = i + 1;
+    }
+    if i == end || i + 6 > src.length() { return false; }
+    return src.substring(i, i + 6) == "struct";
+}
+
 fn ide_collect(src: String, base: Int, out: &mut Vec<String>) {
     var lex = lexer_new_raw(src);
     var done = false;
@@ -210,7 +226,9 @@ fn ide_collect(src: String, base: Int, out: &mut Vec<String>) {
             }
             if ok && lex.pos > tok_start {
                 if toks.length() == 1 {
-                    ide_emit(out, tok_category(toks.get(0).kind), base, tok_start, lex.pos);
+                    var cat = tok_category(toks.get(0).kind);
+                    if cat == "IDENT" && ide_is_value_struct(src, tok_start, lex.pos) { cat = "KEYWORD"; }
+                    ide_emit(out, cat, base, tok_start, lex.pos);
                 } else {
                     ide_istring(src, tok_start, lex.pos, base, out);
                 }

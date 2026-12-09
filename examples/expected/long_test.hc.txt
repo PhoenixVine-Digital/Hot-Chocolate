@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+579
+c is big
+579
+10000000000
+10000

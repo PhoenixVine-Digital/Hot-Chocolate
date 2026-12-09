@@ -76,6 +76,11 @@ fn unused_expr(e: &Expr, used: &mut Vec<String>) {
         SafeCall { recv, method, args } => { unused_expr(recv, used); unused_exprs(args, used); }
         SafeFieldAccess { recv, field } => { unused_expr(recv, used); }
         Elvis { left, right } => { unused_expr(left, used); unused_expr(right, used); }
+        ValueOf { body } => {
+            var lets = Vec<UnusedLocal> { data: [], len: 0 };
+            let one = vec_of(body);
+            unused_stmts(&one, used, &mut lets);
+        }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             unused_expr(iter_expr, used);
             unused_expr(result_expr, used);

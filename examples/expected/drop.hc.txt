@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/drop.hc:38: unknown function 'drop'
+    38 | drop(moved); // manual drop -- fires immediately, not again at scope end
+         ^^^^

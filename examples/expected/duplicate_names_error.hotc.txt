@@ -1,0 +1,6 @@
+compile: failed (1)
+--- compiler
+error: a name is used twice in one declaration:
+  fn 'add' has two parameters called 'a'
+  struct 'Pair' has two fields called 'x'
+  enum 'Side' has two variants called 'Left'

@@ -1,0 +1,10 @@
+compile: ok
+exit: 0
+--- stdout
+isOn: true
+flipped: true false
+total: 6
+java sees: public boolean Switch.flipped(boolean) varargs=false
+java sees: public boolean Switch.isOn() varargs=false
+java sees: public int Switch.total(int[]) varargs=true
+java sees: public void Switch.setOn(boolean) varargs=false

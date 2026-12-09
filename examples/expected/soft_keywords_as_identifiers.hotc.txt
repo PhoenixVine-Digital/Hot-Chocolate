@@ -1,0 +1,5 @@
+compile: ok
+exit: 0
+--- stdout
+combined: 19
+door is open

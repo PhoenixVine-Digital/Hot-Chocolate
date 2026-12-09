@@ -13,7 +13,7 @@ fn main() {
     t.check("equal counts for <= and >=", "pear" <= "pear" && "pear" >= "pear");
     t.check("prefix sorts first", "app" < "apple" && "apple" > "app");
     t.check("capitals before small letters", "Zebra" < "apple");
-    let words = vec_of("pear");
+    var words = vec_of("pear");
     words.push("fig");
     words.push("apple");
     var swapped = true;

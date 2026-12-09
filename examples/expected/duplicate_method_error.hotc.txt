@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+duplicate method 'flip' on 'Switch': methods of one name need different parameter types, also across its `impl` blocks and interfaces

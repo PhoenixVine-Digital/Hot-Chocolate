@@ -1,0 +1,13 @@
+compile: ok
+--- compiler
+Documentation coverage
+
+Functions  0%  (0/3)
+Structs    0%  (0/2)
+
+Missing documentation:
+  examples\doc_check\main.hotc:7  fn add(...)
+  examples\doc_check\main.hotc:9  fn main(...)
+  examples\doc_check\main.hotc:13  fn helper(...)
+  examples\doc_check\main.hotc  struct Point
+  examples\doc_check\main.hotc  struct Undocumented

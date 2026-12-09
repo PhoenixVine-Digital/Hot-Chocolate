@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+this build is the client
+client: drawing the hud
+sent 1 request(s), hp is still 100

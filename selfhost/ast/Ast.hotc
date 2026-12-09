@@ -62,6 +62,10 @@ pub enum Expr {
     SafeFieldAccess { recv: Expr, field: String },
 
     Elvis { left: Expr, right: Expr },
+
+    // `if`/`match` used as a value. `body` is an ordinary If or Match statement whose branches each hold one
+    // expression (the parser sees to that); that expression is the branch's value.
+    ValueOf { body: Stmt },
 }
 
 pub enum Stmt {
@@ -139,6 +143,8 @@ pub struct StructDecl {
     super_class: Option<String>,
 
     type_param2: Option<String>,
+
+    is_value: Bool,
 }
 
 pub struct ImplDecl {

@@ -212,6 +212,61 @@ fn ov_is_range_counter(ref_expr: &TiElem) -> Bool {
     return false;
 }
 
+// A name bound by `Variant { field }` or `Variant { field: name }` in a match arm or `if let`: the editor's local types leave
+// these out, and the type is the one the variant declares for the field. "" when `ref_expr` is not such a name.
+fn ov_binding_type(ref_expr: &TiElem, file: &TiFile) -> String {
+    let name = ti_ident_text(ref_expr);
+    var cur = ti_parent(ref_expr);
+    while cur.length() > 0 {
+        let p = cur.get(0);
+        cur = ti_parent(&p);
+        if !ti_is(&p, Et::MATCH_ARM) && !ti_is(&p, Et::IF_LET_STMT) { continue; }
+        let patterns = ti_first_of(&p, Et::VARIANT_PATTERN);
+        if patterns.length() == 0 { continue; }
+        let kids = ti_kids(&patterns.get(0));
+        var words = ti_empty_strings();
+        var i = 0;
+        while i < kids.length() {
+            if !ti_is_ws(&kids.get(i)) { words.push(kids.get(i).getText()); }
+            i = i + 1;
+        }
+        var open = 0;
+        while open < words.length() && words.get(open) != "\{" { open = open + 1; }
+        var at = open + 1;
+        while at < words.length() && words.get(at) != "\}" {
+            let field = words.get(at);
+            var bound = field;
+            if at + 2 < words.length() && words.get(at + 1) == ":" {
+                at = at + 2;
+                bound = words.get(at);
+            }
+            if bound == name { return ov_field_type(words.get(0), words.get(open - 1), field, file); }
+            at = at + 1;
+            if at < words.length() && words.get(at) == "," { at = at + 1; }
+        }
+    }
+    return "";
+}
+
+// The declared type of `field` in the variant a pattern names (`first` is the enum when the pattern is `Enum::Variant`).
+fn ov_field_type(first: String, variant: String, field: String, file: &TiFile) -> String {
+    var named = rf_no_elems();
+    if first == variant { named = rf_unique_variant(variant, file); } else { named = rf_first_variant(first, variant, file); }
+    if named.length() == 0 { return ""; }
+    let owner = ti_parent(&named.get(0));
+    if owner.length() == 0 { return ""; }
+    let fields = ti_all_of(&owner.get(0), Et::FIELD_DECL);
+    var i = 0;
+    while i < fields.length() {
+        let f = fields.get(i);
+        i = i + 1;
+        if ti_name(&f) != field { continue; }
+        let ty = ti_first_of(&f, Et::TYPE_REF);
+        if ty.length() > 0 { return ov_type_key(ty.get(0).getText()); }
+    }
+    return "";
+}
+
 // What a call among overloads answers: the result type of the members its arguments can mean, when they agree.
 fn ov_result_type(call: &TiElem, ctx: &TiContext) -> String {
     var members = rf_no_elems();
@@ -242,8 +297,85 @@ fn ov_result_type(call: &TiElem, ctx: &TiContext) -> String {
     return out;
 }
 
+// The local types leave out arrays and what a generic function answers, which is what tells `&[Int]` from `&Vec<Int>`:
+// find where the variable was declared, among the parameters and the `let`s written before this use.
+fn ov_declared_type(ref_expr: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext) -> String {
+    let fn_decl = rf_enclosing_fn_decl(ref_expr);
+    if fn_decl.length() == 0 { return ""; }
+    let name = ti_ident_text(ref_expr);
+    let at = ref_expr.getTextRange().getStartOffset();
+    let lets = ti_all_of(&fn_decl.get(0), Et::LET_STMT);
+    var i = lets.length() - 1;
+    while i >= 0 {
+        let let_stmt = lets.get(i);
+        i = i - 1;
+        // ending before the use also keeps `let a = f(a);` from asking itself
+        if ti_name(&let_stmt) != name || let_stmt.getTextRange().getEndOffset() > at { continue; }
+        let written = ti_first_of(&let_stmt, Et::TYPE_REF);
+        if written.length() > 0 { return ov_type_key(written.get(0).getText()); }
+        let init = ti_let_init_expr(&let_stmt);
+        if init.length() == 0 { return ""; }
+        let generic = ov_generic_result(&init.get(0), ctx);
+        if generic != "" { return generic; }
+        return ov_arg_type(&init.get(0), locals, ctx);
+    }
+    let lists = ti_first_of(&fn_decl.get(0), Et::PARAM_LIST);
+    if lists.length() == 0 { return ""; }
+    let params = ti_all_of(&lists.get(0), Et::PARAM);
+    var p = 0;
+    while p < params.length() {
+        let param = params.get(p);
+        p = p + 1;
+        if ti_name(&param) != name { continue; }
+        let written = ti_first_of(&param, Et::TYPE_REF);
+        if written.length() > 0 { return ov_type_key(written.get(0).getText()); }
+    }
+    return "";
+}
+
+// `Vec` for a call to a function declared to answer `Vec<T>`.
+fn ov_generic_result(call: &TiElem, ctx: &TiContext) -> String {
+    if !ti_is(call, Et::CALL_EXPR) { return ""; }
+    let callee = ti_first_of(call, Et::REF_EXPR);
+    if callee.length() == 0 { return ""; }
+    let members = ov_free_fns(ti_ident_text(&callee.get(0)), &ctx.file);
+    var out = "";
+    var i = 0;
+    while i < members.length() {
+        let ret = ti_first_of(&members.get(i), Et::TYPE_REF);
+        if ret.length() == 0 { return ""; }
+        let key = ov_type_key(ret.get(0).getText());
+        let angle = key.indexOf("<");
+        if angle <= 0 || key.startsWith("[") { return ""; }
+        let base = key.substring(0, angle);
+        if i > 0 && base != out { return ""; }
+        out = base;
+        i = i + 1;
+    }
+    return out;
+}
+
+// `a | b`, `a << 2`: the bit operators, which the editor's general typing does not cover.
+fn ov_bit_type(expr: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext) -> String {
+    let raw = TiRefs::binaryOpText(expr);
+    if raw == null { return ""; }
+    let op: String = raw;
+    let shift = op == "<<" || op == ">>" || op == ">>>";
+    if !shift && op != "|" && op != "&" && op != "^" { return ""; }
+    let ops = ti_real_children(expr);
+    if ops.length() != 2 { return ""; }
+    let left = ov_arg_type(&ops.get(0), locals, ctx);
+    if shift { return left; }
+    return ti_widen_numeric(left, ov_arg_type(&ops.get(1), locals, ctx));
+}
+
 // The type of an argument as far as the editor can tell, "" when it cannot.
 fn ov_arg_type(arg: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext) -> String {
+    // `&x`, `&mut x` and `(x)` have the type of `x`, whatever worked that one out
+    if ti_is(arg, Et::PAREN_EXPR) || ti_is(arg, Et::BORROW_EXPR) {
+        let ops = ti_real_children(arg);
+        if ops.length() > 0 { return ov_arg_type(&ops.get(0), locals, ctx); }
+    }
     if ti_is(arg, Et::ARRAY_LIT_EXPR) {
         let items = ti_real_children(arg);
         var i = 0;
@@ -261,10 +393,22 @@ fn ov_arg_type(arg: &TiElem, locals: &Vec<TiNamedType>, ctx: &TiContext) -> Stri
     if ti_is(arg, Et::CALL_EXPR) || ti_is(arg, Et::METHOD_CALL_EXPR) || ti_is(arg, Et::STATIC_CALL_EXPR) {
         let answered = ov_result_type(arg, ctx);
         if answered != "" { return answered; }
+        let generic = ov_generic_result(arg, ctx);
+        if generic != "" { return generic; }
+    }
+    if ti_is(arg, Et::REF_EXPR) {
+        let bound = ov_binding_type(arg, &ctx.file);
+        if bound != "" { return bound; }
+    }
+    if ti_is(arg, Et::BINARY_EXPR) {
+        let bits = ov_bit_type(arg, locals, ctx);
+        if bits != "" { return bits; }
     }
     let inferred = ti_infer_expr_type(arg, locals, ctx);
-    if inferred == "" && ti_is(arg, Et::REF_EXPR) && ov_is_range_counter(arg) { return "Int"; }
-    return inferred;
+    // `Unit` here means a result the general typing could not read, such as `Vec<T>`: no argument is really a Unit
+    if (inferred != "" && inferred != "Unit") || !ti_is(arg, Et::REF_EXPR) { return inferred; }
+    if ov_is_range_counter(arg) { return "Int"; }
+    return ov_declared_type(arg, locals, ctx);
 }
 
 fn ov_type_fits(param: String, arg: String) -> Bool {

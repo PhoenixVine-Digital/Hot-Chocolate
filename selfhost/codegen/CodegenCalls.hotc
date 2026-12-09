@@ -587,6 +587,7 @@ impl CodeGen {
         if name == "Double" { return "D"; }
         if name == "Char" { return "C"; }
         if name == "Byte" { return "B"; }
+        if flat_array_elem_cg(name) != "" { return "L" + self.qualify(array_elem_type_name_cg(name)) + "$Array;"; }
         if is_array_type_name_cg(name) {
             let inner = array_elem_type_name_cg(name);
             return "[" + self.resolve_descriptor(inner);
@@ -612,6 +613,7 @@ impl CodeGen {
 
     fn resolve_elem_class_name(&mut self, ty: String) -> String {
         if ty == "String" { return "java/lang/String"; }
+        if flat_array_elem_cg(ty) != "" { return self.qualify(array_elem_type_name_cg(ty)) + "$Array"; }
         if is_array_type_name_cg(ty) { return self.resolve_descriptor(ty); }
         
         if is_dyn_type_name_cg(ty) { return self.resolve_elem_class_name(dyn_interface_name_cg(ty)); }

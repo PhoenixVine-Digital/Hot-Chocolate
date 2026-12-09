@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+video level 100
+audio level 3
+100
+3
+5
+hi

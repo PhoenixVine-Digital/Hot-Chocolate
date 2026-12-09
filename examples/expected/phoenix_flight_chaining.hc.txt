@@ -1,0 +1,10 @@
+compile: ok
+exit: 0
+--- stdout
+2
+5
+step 1 running
+step 2 running
+step 3 running
+step 4 running
+step 5 running

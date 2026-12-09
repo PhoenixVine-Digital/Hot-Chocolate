@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+examples/check_mode/bad.hotc:8:18: error: use of moved value 'nums'
+examples/check_mode/bad.hotc:13:12: error: unknown variable 'missing_name'

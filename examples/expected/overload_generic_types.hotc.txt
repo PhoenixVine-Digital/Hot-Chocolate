@@ -1,0 +1,12 @@
+compile: ok
+exit: 0
+--- stdout
+Int 7
+String hi / String hi
+9
+9
+1.0
+Int 3
+String nothing
+String red
+Int 4

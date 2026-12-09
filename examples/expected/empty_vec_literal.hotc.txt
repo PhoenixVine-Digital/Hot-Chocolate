@@ -1,0 +1,14 @@
+compile: ok
+exit: 0
+--- stdout
+0
+3
+10
+20
+30
+0
+2
+a
+b
+0
+done

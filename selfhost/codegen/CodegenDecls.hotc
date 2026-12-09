@@ -124,6 +124,16 @@ pub fn struct_iface_jvm_name(iface_name: String, interfaces: &Vec<InterfaceDecl>
     return iface_name;
 }
 
+pub fn struct_fields_of_cg(structs: &Vec<StructDecl>, name: String) -> Vec<Param> {
+    var i = 0;
+    while i < structs.length() {
+        let sd = structs.get(i);
+        if sd.name == name { return sd.fields; }
+        i = i + 1;
+    }
+    throw CodegenError::new("codegen: unknown value struct '" + name + "'");
+}
+
 pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<FnDecl>, static_methods: Vec<FnDecl>, binary_name: String, fns: &Vec<FnDecl>, structs: &Vec<StructDecl>, impls: &Vec<ImplDecl>, enums: &Vec<EnumDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, super_class: Option<String>, annotation: Option<Annotation>, sendable_struct_names: &Vec<String>, pub_struct_names: &Vec<String>, method_annotation_names: &Vec<String>, method_annotation_data: &Vec<Annotation>, classpath: &Vec<String>, default_package: String) {
     var cw = ClassWriter2::new(2); 
     let qname = qualify_with_opt_module_cg(name, find_struct_module_cg(name, &structs), default_package);
@@ -216,7 +226,18 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
     while fi < n {
         let f = fields.get(fi);
         let ftype = f.type_name;
-        cg_visit_instance_field(&mut cw, 1, f.name, descriptor_of_type(ftype, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); 
+        let flat = flat_field_lookup(name, f.name);
+        if flat != "" {
+            let parts = struct_fields_of_cg(structs, flat);
+            var pi = 0;
+            while pi < parts.length() {
+                let part = parts.get(pi);
+                cg_visit_instance_field(&mut cw, 1, f.name + "$" + part.name, descriptor_of_type(part.type_name, &alias_names, &alias_binaries, &field_module_names, &field_module_values));
+                pi = pi + 1;
+            }
+        } else {
+            cg_visit_instance_field(&mut cw, 1, f.name, descriptor_of_type(ftype, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); 
+        }
         fi = fi + 1;
     }
 
@@ -270,16 +291,80 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
         while ci < n {
             let f2 = fields.get(ci);
             let ftype2 = f2.type_name;
-            ctor.visitVarInsn(25, 0); 
-
-            ctor.visitVarInsn(load_opcode(ftype2), slot);
-            ctor.visitFieldInsn(181, qname, f2.name, descriptor_of_type(ftype2, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); 
+            let flat2 = flat_field_lookup(name, f2.name);
+            if flat2 != "" {
+                let parts2 = struct_fields_of_cg(structs, flat2);
+                let vq2 = qualify_with_opt_module_cg(flat2, find_struct_module_cg(flat2, &structs), default_package);
+                var pi2 = 0;
+                while pi2 < parts2.length() {
+                    let part2 = parts2.get(pi2);
+                    let pdesc2 = descriptor_of_type(part2.type_name, &alias_names, &alias_binaries, &field_module_names, &field_module_values);
+                    ctor.visitVarInsn(25, 0);
+                    ctor.visitVarInsn(25, slot);
+                    ctor.visitFieldInsn(180, vq2, part2.name, pdesc2);
+                    ctor.visitFieldInsn(181, qname, f2.name + "$" + part2.name, pdesc2);
+                    pi2 = pi2 + 1;
+                }
+            } else {
+                ctor.visitVarInsn(25, 0); 
+                ctor.visitVarInsn(load_opcode(ftype2), slot);
+                ctor.visitFieldInsn(181, qname, f2.name, descriptor_of_type(ftype2, &alias_names, &alias_binaries, &field_module_names, &field_module_values)); 
+            }
             if ftype2 == "Long" || ftype2 == "Double" { slot = slot + 2; } else { slot = slot + 1; }
             ci = ci + 1;
         }
         ctor.visitInsn(177); 
         ctor.visitMaxs(0, 0);
         ctor.visitEnd();
+    }
+
+    var ai = 0;
+    while ai < n {
+        let f3 = fields.get(ai);
+        let flat3 = flat_field_lookup(name, f3.name);
+        if flat3 != "" {
+            let parts3 = struct_fields_of_cg(structs, flat3);
+            let vq3 = qualify_with_opt_module_cg(flat3, find_struct_module_cg(flat3, &structs), default_package);
+            let vdesc = descriptor_of_type(flat3, &alias_names, &alias_binaries, &field_module_names, &field_module_values);
+            var vctor = "(";
+            var ci3 = 0;
+            while ci3 < parts3.length() {
+                vctor = vctor + descriptor_of_type(parts3.get(ci3).type_name, &alias_names, &alias_binaries, &field_module_names, &field_module_values);
+                ci3 = ci3 + 1;
+            }
+            vctor = vctor + ")V";
+            let getter = cg_visit_method_no_sig(&mut cw, 1, "get$" + f3.name, "()" + vdesc, ["x"; 0]);
+            getter.visitCode();
+            getter.visitTypeInsn(187, vq3);
+            getter.visitInsn(89);
+            var gi = 0;
+            while gi < parts3.length() {
+                let part3 = parts3.get(gi);
+                getter.visitVarInsn(25, 0);
+                getter.visitFieldInsn(180, qname, f3.name + "$" + part3.name, descriptor_of_type(part3.type_name, &alias_names, &alias_binaries, &field_module_names, &field_module_values));
+                gi = gi + 1;
+            }
+            getter.visitMethodInsn(183, vq3, "<init>", vctor, false);
+            getter.visitInsn(176);
+            getter.visitMaxs(0, 0);
+            getter.visitEnd();
+            let setter = cg_visit_method_no_sig(&mut cw, 1, "set$" + f3.name, "(" + vdesc + ")V", ["x"; 0]);
+            setter.visitCode();
+            var si = 0;
+            while si < parts3.length() {
+                let part4 = parts3.get(si);
+                let pdesc4 = descriptor_of_type(part4.type_name, &alias_names, &alias_binaries, &field_module_names, &field_module_values);
+                setter.visitVarInsn(25, 0);
+                setter.visitVarInsn(25, 1);
+                setter.visitFieldInsn(180, vq3, part4.name, pdesc4);
+                setter.visitFieldInsn(181, qname, f3.name + "$" + part4.name, pdesc4);
+                si = si + 1;
+            }
+            setter.visitInsn(177);
+            setter.visitMaxs(0, 0);
+            setter.visitEnd();
+        }
+        ai = ai + 1;
     }
 
     var mi2 = 0;
@@ -312,9 +397,12 @@ pub fn gen_struct(target: Int, name: String, fields: Vec<Param>, methods: Vec<Fn
 
     cw.visitEnd();
     cg_write_class(cw, qname + ".class");
+    if flat_array_is(name) {
+        gen_flat_array(target, name, fields, qname, class_access, &alias_names, &alias_binaries, &field_module_names, &field_module_values);
+    }
 }
 
-pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_name: Option<String>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, pub_enum_names: &Vec<String>, methods: Vec<FnDecl>, fns: &Vec<FnDecl>, impls: &Vec<ImplDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, sendable_struct_names: &Vec<String>, classpath: &Vec<String>, default_package: String) {
+pub fn gen_enum(target: Int, name: String, binary_name: String, variants: Vec<EnumVariant>, module_name: Option<String>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, pub_enum_names: &Vec<String>, methods: Vec<FnDecl>, fns: &Vec<FnDecl>, impls: &Vec<ImplDecl>, mono_names: &Vec<String>, fn_mono_names: &Vec<String>, method_mono_names: &Vec<String>, statics: &Vec<StaticDecl>, externs: &Vec<ExternClassDecl>, interfaces: &Vec<InterfaceDecl>, sendable_struct_names: &Vec<String>, classpath: &Vec<String>, default_package: String) {
     var cw = ClassWriter2::new(2); 
     let qname = qualify_with_opt_module_cg(name, module_name, default_package);
 
@@ -480,7 +568,7 @@ pub fn gen_enum(target: Int, name: String, variants: Vec<EnumVariant>, module_na
         let em3b = methods.get(emi3); 
         let einfo = build_program_info_cached(target, &fns, &structs, &impls, &enums, &mono_names, &fn_mono_names, &method_mono_names, &statics, &externs, &interfaces, sendable_struct_names, default_package); 
 
-        gen_method(&mut cw, qname, name, em3.name, param_names_of(em3.params), param_type_names_of(em3b.params), opt_string_or(em3.ret_type, "Unit"), em3.body, einfo, none_annotation2(), classpath, none_reflected_method_opt());
+        gen_method(&mut cw, binary_name, name, em3.name, param_names_of(em3.params), param_type_names_of(em3b.params), opt_string_or(em3.ret_type, "Unit"), em3.body, einfo, none_annotation2(), classpath, none_reflected_method_opt());
         emi3 = emi3 + 1;
     }
 

@@ -434,6 +434,7 @@ pub fn subst_expr_cg(e: &Expr, type_param: String, arg: String) -> Expr {
         SafeCall { recv, method, args } => { return SafeCall { recv: subst_expr_cg(recv, type_param, arg), method: method, args: subst_expr_list_cg(args, type_param, arg) }; }
         SafeFieldAccess { recv, field } => { return SafeFieldAccess { recv: subst_expr_cg(recv, type_param, arg), field: field }; }
         Elvis { left, right } => { return Elvis { left: subst_expr_cg(left, type_param, arg), right: subst_expr_cg(right, type_param, arg) }; }
+        ValueOf { body } => { return ValueOf { body: subst_stmt_cg(body, type_param, arg) }; }
         Comprehension { result_expr, var_name, iter_expr, cond } => {
             var new_cond2 = none_expr_cg();
             if let Some { value: c } = cond { new_cond2 = some_expr_cg(subst_expr_cg(c, type_param, arg)); }
@@ -695,7 +696,8 @@ pub fn monomorphized_method_decl_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructD
     return FnDecl { name: method, params: params, ret_type: some_string2(ret), body: body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: tmpl2.self_is_mut, self_consumes: tmpl2.self_consumes, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
-pub fn monomorphized_methods_for_struct_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, method_mono_names: &Vec<String>, mono_name: String) -> Vec<FnDecl> {
+// `checked` holds each method's body as the type checker saw it (see `method_mono_decls`).
+pub fn monomorphized_methods_for_struct_cg(impls: &Vec<ImplDecl>, structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, method_mono_names: &Vec<String>, mono_name: String, checked: &Registry<FnDecl>) -> Vec<FnDecl> {
     var out = empty_fn_decl_vec2();
     var i = 0;
     while i < method_mono_names.length() {
@@ -704,7 +706,9 @@ pub fn monomorphized_methods_for_struct_cg(impls: &Vec<ImplDecl>, structs: &Vec<
         let owner = key.substring(0, idx);
         let method = key.substring(idx + 1, key.length());
         if owner == mono_name {
-            out.push(monomorphized_method_decl_cg(&impls, &structs, &enums, owner, method));
+            var made = monomorphized_method_decl_cg(&impls, &structs, &enums, owner, method);
+            if let Some { value: seen } = checked.get(key) { made.body = seen.body; }
+            out.push(made);
         }
         i = i + 1;
     }

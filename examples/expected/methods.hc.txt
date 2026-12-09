@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+70
+Rin
+7
+50

@@ -681,6 +681,7 @@ impl TextureCache {
     fn get_or_load(&mut self, path: String) -> Texture {
         match self.cache {
             Some { value: m } => {
+                var m = m;
                 match m.get(path) {
                     Some { value: tex } => {
                         return tex;

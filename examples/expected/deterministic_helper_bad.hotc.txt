@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: '@deterministic' fn 'simulate' calls 'roll_dice(...)', which reaches a non-deterministic operation (random_new, nanoTime or currentTimeMillis) -- pass any randomness/time in as a parameter instead

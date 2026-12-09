@@ -17,6 +17,7 @@ pub fn descriptor_of_type(name0: String, alias_names: &Vec<String>, alias_binari
     if name == "Double" { return "D"; }
     if name == "Char" { return "C"; }
     if name == "Byte" { return "B"; }
+    if flat_array_elem_cg(name) != "" { return "L" + qualify_names_cg(array_elem_type_name_cg(name), &module_names, &module_values) + "$Array;"; }
     if is_array_type_name_cg(name) { return "[" + descriptor_of_type(array_elem_type_name_cg(name), &alias_names, &alias_binaries, &module_names, &module_values); }
     if is_dyn_type_name_cg(name) {
 

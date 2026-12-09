@@ -201,7 +201,7 @@ extern class JSystemAudio = "java.lang.System" {
 static AUDIO_PUMPED: JHolderAudio = JHolderAudio::new();
 
 fn audio_pump_loop() {
-    let m = AUDIO_PUMPED.get() as Mixer;
+    var m = AUDIO_PUMPED.get() as Mixer;
     var running = true;
     while running {
         m.update_raw();

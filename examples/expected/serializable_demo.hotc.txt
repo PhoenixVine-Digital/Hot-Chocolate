@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+level match (expect true): true
+score match (expect true): true
+is_active match (expect true): true
+name match (expect true): true
+restored: Rin (Level 42, Score: 9950)

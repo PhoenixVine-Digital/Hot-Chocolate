@@ -1,0 +1,14 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Hurt' and 'Watch' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+tick 0: b has 50
+  health changed: 45
+tick 1: b has 45
+  health changed: 40
+tick 2: b has 40
+tick 3: b has 40
+tick 4: b has 40
+tick 5: b has 40
+b mana 16

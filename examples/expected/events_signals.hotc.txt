@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+death effect for Steve (fall damage)
+logging death: Steve died to fall damage
+score delta: 10
+done

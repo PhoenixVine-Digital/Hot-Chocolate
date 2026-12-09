@@ -1,0 +1,19 @@
+compile: ok
+exit: 0
+--- stdout
+true
+false
+false
+true
+5
+5
+99
+caught: called 'unwrap()' on a 'None' value
+true
+false
+false
+true
+7
+7
+99
+caught: called 'unwrap()' on an 'Err' value

@@ -575,4 +575,17 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
         assertEquals(src, file.node.text)
         assertNull(com.intellij.psi.util.PsiTreeUtil.findChildOfType(file, com.intellij.psi.PsiErrorElement::class.java))
     }
+
+    // checking a generic body must not leave the error location inside it
+    fun `test an error after a generic call is underlined on the caller's line`() {
+        val src = "fn id<T>(v: T) -> T {\n    return v;\n}\n" + "struct Box<T> { v: T }\nimpl Box<T> {\n    fn get(&self) -> T {\n        return self.v;\n    }\n}\n" +
+            "fn main() {\n    let a: String = id(5);\n    let b = Box<Int> { v: 1 };\n    let c: String = b.get();\n}\n"
+        val found = errors(src)
+        for (name in listOf("a", "c")) {
+            val hit = found.firstOrNull { it.description?.contains("to '$name' of declared type String") == true }
+            assertNotNull("expected a mismatch for '$name', got ${found.map { it.description }}", hit)
+            val line = myFixture.editor.document.getLineNumber(hit!!.startOffset)
+            assertEquals(src.substring(0, src.indexOf("let $name:")).count { it == '\n' }, line)
+        }
+    }
 }

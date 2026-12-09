@@ -1,0 +1,77 @@
+// Methods of generic types, and of enums, calling free and overloaded functions.
+use math;
+use vec;
+
+fn show(x: Int) -> String { return "Int {x}"; }
+fn show(x: String) -> String { return "String {x}"; }
+
+struct Box<T> {
+    value: T,
+}
+
+impl Box<T> {
+    // `show` is picked again for each T the type is used with.
+    fn shown(&self) -> String { return show(self.value); }
+    fn twice(&self) -> String { return self.shown() + " / " + self.shown(); }
+}
+
+struct Range<T> {
+    low: T,
+    high: T,
+}
+
+impl Range<T> {
+    fn fit(&self, x: T) -> T { return clamp(x, self.low, self.high); }
+    fn widest(&self, x: T) -> T { return max(x, self.high); }
+}
+
+enum Maybe<T> {
+    Just { value: T },
+    Nothing,
+}
+
+impl Maybe<T> {
+    fn shown(&self) -> String {
+        match self {
+            Just { value } => { return show(value); }
+            Nothing => { return show("nothing"); }
+        }
+    }
+}
+
+enum Light {
+    Red,
+    Count { n: Int },
+}
+
+impl Light {
+    fn describe(&self) -> String {
+        match self {
+            Red => { return show("red"); }
+            Count { n } => { return show(n); }
+        }
+    }
+}
+
+fn main() {
+    let n = Box<Int> { value: 7 };
+    let s = Box<String> { value: "hi" };
+    print(n.shown());                       // Int 7
+    print(s.twice());                       // String hi / String hi
+
+    let ints = Range<Int> { low: 0, high: 9 };
+    let doubles = Range<Double> { low: 0.0, high: 1.0 };
+    print(ints.fit(12));                    // 9
+    print(ints.widest(3));                  // 9
+    print(doubles.fit(2.5));                // 1.0
+
+    let just: Maybe<Int> = Just { value: 3 };
+    let none: Maybe<String> = Nothing;
+    print(just.shown());                    // Int 3
+    print(none.shown());                    // String nothing
+
+    let red: Light = Red;
+    let four: Light = Count { n: 4 };
+    print(red.describe());                  // String red
+    print(four.describe());                 // Int 4
+}

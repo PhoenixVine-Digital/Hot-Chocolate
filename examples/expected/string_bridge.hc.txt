@@ -1,0 +1,10 @@
+compile: ok
+exit: 0
+--- stdout
+10 20 30
+10
+20
+30
+false
+true
+10

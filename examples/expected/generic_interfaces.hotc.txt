@@ -1,0 +1,16 @@
+compile: ok
+exit: 0
+--- stdout
+sword apple shield pear
+100 4
+5 6
+2 apple pear
+true
+false
+2
+apple pear shield sword
+1 25
+bow=12
+2 1
+20 70
+PEAR FIG

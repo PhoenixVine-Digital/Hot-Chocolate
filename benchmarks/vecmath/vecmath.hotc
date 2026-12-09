@@ -1,0 +1,53 @@
+// Entities steering toward a point with small vector values, many of them short-lived.
+// `V3` is a value struct; drop the word `value` to see what it is worth.
+use math;
+
+extern class Sys = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+value struct V3 { x: Float, y: Float, z: Float }
+struct Body { pos: V3, vel: V3 }
+
+fn add(a: &V3, b: &V3) -> V3 { return V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }; }
+fn sub(a: &V3, b: &V3) -> V3 { return V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }; }
+fn scale(a: &V3, s: Float) -> V3 { return V3 { x: a.x * s, y: a.y * s, z: a.z * s }; }
+fn len(a: &V3) -> Float { return sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+
+fn step(b: &mut Body, target: &V3) -> Float {
+    let to = sub(target, &b.pos);
+    let force = scale(&to, 0.5f);
+    let push = scale(&force, 0.016f);
+    let faster = add(&b.vel, &push);
+    b.vel = scale(&faster, 0.99f);
+    let moved = scale(&b.vel, 0.016f);
+    b.pos = add(&b.pos, &moved);
+    let left = sub(target, &b.pos);
+    return len(&left);
+}
+
+fn frame(bodies: &mut [Body], target: &V3, total: Double) -> Double {
+    var sum = total;
+    for i in 0..bodies.length { sum = sum + step(&mut bodies[i], target) as Double; }
+    return sum;
+}
+
+fn main() {
+    let n = 100000;
+    let zero = V3 { x: 0.0f, y: 0.0f, z: 0.0f };
+    var bodies = [Body { pos: V3 { x: 0.0f, y: 0.0f, z: 0.0f }, vel: V3 { x: 0.0f, y: 0.0f, z: 0.0f } }; n];
+    for i in 0..n {
+        bodies[i] = Body { pos: V3 { x: (i % 100) as Float, y: ((i * 3) % 100) as Float, z: ((i * 7) % 100) as Float },
+                           vel: V3 { x: 0.0f, y: 0.0f, z: 0.0f } };
+    }
+    let target = V3 { x: 50.0f, y: 50.0f, z: 50.0f };
+    var times = [0L; 600];
+    var total = 0.0;
+    for f in 0..600 {
+        let t0 = Sys::nanoTime();
+        total = frame(&mut bodies, &target, total);
+        times[f] = Sys::nanoTime() - t0;
+    }
+    for f in 0..600 { print(times[f]); }
+    print("check {total as Long}");
+}

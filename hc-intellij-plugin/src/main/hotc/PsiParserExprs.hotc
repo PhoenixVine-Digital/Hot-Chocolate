@@ -16,7 +16,7 @@ fn pp_header_expression(b: &PbBuilder) {
 fn pp_assignment(b: &PbBuilder) {
     let m = b.mark();
     pp_pipe(b);
-    if pp_at_op(b, "=") {
+    if pp_at_op(b, "=") || pp_at_op(b, "+=") || pp_at_op(b, "-=") || pp_at_op(b, "*=") || pp_at_op(b, "/=") || pp_at_op(b, "%=") {
         b.advanceLexer();
         pp_assignment(b);
         m.done(El::ASSIGN_EXPR);
@@ -298,11 +298,16 @@ fn pp_primary(b: &PbBuilder) {
         
         let m = b.mark();
         b.advanceLexer();
+        if pp_at_kw(b, "let") {
+            b.advanceLexer();
+            pp_variant_pattern(b);
+            pp_expect_op(b, "=");
+        }
         pp_header_expression(b);
-        pp_block(b);
+        pp_value_block(b);
         if pp_at_kw(b, "else") {
             b.advanceLexer();
-            if pp_at_kw(b, "if") { pp_primary(b); } else { pp_block(b); }
+            if pp_at_kw(b, "if") { pp_primary(b); } else { pp_value_block(b); }
         } else {
             b.error("an 'if' used as an expression needs an 'else'");
         }
@@ -316,7 +321,7 @@ fn pp_primary(b: &PbBuilder) {
         pp_expect(b, Tk::LBRACE, "'\{'");
         while !pp_at(b, Tk::RBRACE) && !b.eof() {
             let before = b.getCurrentOffset();
-            pp_match_arm(b);
+            pp_value_match_arm(b);
             pp_stuck(b, before, "expected a match arm");
         }
         pp_expect(b, Tk::RBRACE, "'\}'");

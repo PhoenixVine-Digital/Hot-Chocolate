@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+startup: init_world
+startup: init_audio
+update: move_player dt=0.016
+fixed_update: physics_step dt=0.02
+render: draw_scene dt=0.016
+done

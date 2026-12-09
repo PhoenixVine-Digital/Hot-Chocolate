@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+compareTo apple banana < 0: true
+compareTo banana apple > 0: true
+compareTo same == 0: true
+compareToIgnoreCase: true
+equalsIgnoreCase: true
+startsWith: true false
+endsWith: true false
+lastIndexOf: 3 -1
+replace: a+b+c
+repeat: ababab

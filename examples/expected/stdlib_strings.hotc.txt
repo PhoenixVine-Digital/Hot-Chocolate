@@ -1,0 +1,17 @@
+compile: ok
+exit: 0
+--- stdout
+true true false
+3 3 -1
+4 [a] [] [b] []
+a||b|
+1 two 1
+ababab
+[007] [ab...]
+apple fig pear
+1 -1
+30 20 10
+10 30
+5
+2
+5

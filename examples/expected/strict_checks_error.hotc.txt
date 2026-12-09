@@ -1,0 +1,41 @@
+compile: failed (1)
+--- compiler
+field 'Typo.label' uses the type 'Strin', which is not declared anywhere
+'Counter.name' returns Int, but interface 'Named' declares String
+examples/strict_checks_error.hotc:20: fn 'gap' says it returns Int but not every path through it returns a value
+    20 | fn gap(a: Int) -> Int {
+            ^^^
+examples/strict_checks_error.hotc:26: cannot return null: the declared return type is String (declare it String? if it may be null)
+    26 | fn nothing() -> String { return null; }
+examples/strict_checks_error.hotc:28: cannot assign to 'x' -- only a 'var' can be reassigned, not a 'let', a parameter or a loop or pattern variable
+    28 | fn param(x: Int) { x = 2; }
+                  ^
+examples/strict_checks_error.hotc:32: cannot assign to 'fixed' -- only a 'var' can be reassigned, not a 'let', a parameter or a loop or pattern variable
+    32 | fixed = 2;
+         ^^^^^
+examples/strict_checks_error.hotc:33: 'wrong' uses the type 'Intt', which is not declared anywhere
+    33 | let wrong: Intt = 1;
+             ^^^^^
+examples/strict_checks_error.hotc:35: 'print' takes a String, a number, a Bool or a Char, not Color (print its parts, or a method of it that returns a String)
+    35 | print(color);
+         ^^^^^
+examples/strict_checks_error.hotc:36: 'print' takes a String, a number, a Bool or a Char, not Vec$Int (print its parts, or a method of it that returns a String)
+    36 | print(vec_of(1));
+         ^^^^^
+examples/strict_checks_error.hotc:37: '==' cannot compare Int with String
+    37 | print(1 == "1");
+                 ^^
+examples/strict_checks_error.hotc:38: argument 1 to 'same' expects String, got Int
+    38 | print(same(1, "a"));
+               ^^^^
+examples/strict_checks_error.hotc:41: use of moved value 'counter'
+    41 | print(counter.n);
+               ^^^^^^^
+examples/strict_checks_error.hotc:45: cannot call 'push' on 'v', which it would change -- it's not a 'var' local, an '&mut'-borrowed param, or '&mut self'
+    45 | fn through_shared(v: &Vec<Int>) { v.push(2); }
+                                             ^^^^
+examples/strict_checks_error.hotc:49: cannot call 'push' on 'v', which it would change -- it's not a 'var' local, an '&mut'-borrowed param, or '&mut self'
+    49 | v.push(2);
+           ^^^^
+examples/strict_checks_error.hotc:58: 'c' is moved inside this loop, so it is already gone the next time round (pass it by reference with '&', or make a new one in the loop)
+    58 | while i < 2 {

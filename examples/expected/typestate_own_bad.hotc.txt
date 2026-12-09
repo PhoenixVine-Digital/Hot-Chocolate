@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/typestate_own_bad.hotc:11: use of moved value 'loading'
+    11 | let b = loading.poll();
+                 ^^^^^^^

@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: '@deterministic' fn 'step' calls '.jitter(...)', and every method of that name (or, for a name an interface declares, at least one implementation) reaches a non-deterministic operation (random_new, nanoTime or currentTimeMillis) -- pass any randomness/time in as a parameter instead

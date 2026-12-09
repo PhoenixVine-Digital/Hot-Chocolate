@@ -1,0 +1,11 @@
+compile: ok
+exit: 0
+--- stdout
+no number
+7
+no word
+no number
+9
+true
+2
+nothing

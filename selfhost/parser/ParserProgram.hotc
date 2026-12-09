@@ -208,6 +208,12 @@ impl Parser {
 
             let is_priv = self.match_kind(PRIV);
 
+            var is_value_decl = false;
+            if self.check(IDENT) && self.tokens.get(self.pos).text == "value" && self.tokens.get(self.pos + 1).kind == STRUCT {
+                self.advance();
+                is_value_decl = true;
+            }
+
             if pending_replicated && !self.check(STRUCT) {
                 throw ParseError::new("'@replicated' is only supported on 'struct' declarations");
             }
@@ -261,7 +267,12 @@ impl Parser {
                 if pending_must_use {
                     throw ParseError::new("'@must_use' isn't supported on 'struct' declarations");
                 }
-                let sd = self.struct_decl();
+                let sd = self.struct_decl(is_value_decl);
+                if is_value_decl {
+                    if str_vec_contains_ts(&pending_derive, "Snapshot") {
+                        throw ParseError::new("'@derive(Snapshot)' isn't supported on value struct '" + sd.name + "' -- it never changes, so keeping the value is already a snapshot");
+                    }
+                }
                 if pending_sendable {
                     sendable_struct_names.push(sd.name);
                 }
@@ -730,6 +741,14 @@ impl Parser {
             evi = evi + 1;
         }
         impls = normalize_impl_targets(impls, &structs, &enums, false);
+        var vsi = 0;
+        while vsi < structs.length() {
+            let vsd = structs.get(vsi);
+            if vsd.is_value && !declares_method_ps(&impls, vsd.name, "eq") {
+                impls.push(value_eq_impl(&vsd));
+            }
+            vsi = vsi + 1;
+        }
         
         var dyn_src = "";
         var dv = 0;

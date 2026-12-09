@@ -1,0 +1,36 @@
+// Moving particles that bounce off walls. Prints one frame time in ns per line, then a checksum.
+extern class Sys = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+struct P { x: Float, y: Float, vx: Float, vy: Float }
+
+fn step(p: &mut P) {
+    p.x = p.x + p.vx * 0.016f;
+    p.y = p.y + p.vy * 0.016f;
+    if p.x < 0.0f || p.x > 1000.0f { p.vx = -p.vx; }
+    if p.y < 0.0f || p.y > 1000.0f { p.vy = -p.vy; }
+}
+
+fn frame(ps: &mut [P]) {
+    for i in 0..ps.length { step(&mut ps[i]); }
+}
+
+fn main() {
+    let n = 200000;
+    var ps = [P { x: 0.0f, y: 0.0f, vx: 0.0f, vy: 0.0f }; n];
+    for i in 0..n {
+        ps[i] = P { x: (i % 1000) as Float, y: ((i * 7) % 1000) as Float,
+                    vx: ((i % 13) - 6) as Float * 10.0f, vy: ((i % 11) - 5) as Float * 10.0f };
+    }
+    var times = [0L; 600];
+    for f in 0..600 {
+        let t0 = Sys::nanoTime();
+        frame(&mut ps);
+        times[f] = Sys::nanoTime() - t0;
+    }
+    for f in 0..600 { print(times[f]); }
+    var sum = 0.0;
+    for i in 0..n { sum = sum + (ps[i].x + ps[i].y) as Double; }
+    print("check {sum as Long}");
+}

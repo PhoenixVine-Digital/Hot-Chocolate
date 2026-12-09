@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+hi Rin
+true
+hi Guest
+hi Rin

@@ -20,6 +20,26 @@ pub fn time_sleep_ms(ms: Long) {
     __TimeThread::sleep(ms);
 }
 
+// Local time. Everything else here reads a time as UTC, so a local time is that time shifted by the computer's
+// offset (summer time included): `time_hour(time_local_ms(time_now_ms()))` is the hour on the wall clock.
+extern class __TimeZone = "java.util.TimeZone" {
+    static fn getDefault() -> __TimeZone;
+    fn getOffset(&self, ms: Long) -> Int;
+}
+
+// How far ahead of UTC the computer is at `ms`, in milliseconds (negative west of Greenwich).
+pub fn time_local_offset_ms(ms: Long) -> Long {
+    return __TimeZone::getDefault().getOffset(ms) as Long;
+}
+
+pub fn time_local_ms(ms: Long) -> Long {
+    return ms + time_local_offset_ms(ms);
+}
+
+pub fn time_format_local(ms: Long, pattern: String) -> String {
+    return time_format_utc(time_local_ms(ms), pattern);
+}
+
 pub struct Stopwatch {
     started_ns: Long,
 }
@@ -307,6 +327,11 @@ pub fn date_from_ms(ms: Long) -> Date {
 
 pub fn date_today() -> Date {
     return date_from_ms(time_now_ms());
+}
+
+// `date_today` is the date in UTC; this is the date where the computer is.
+pub fn date_today_local() -> Date {
+    return date_from_ms(time_local_ms(time_now_ms()));
 }
 
 fn date_digit(ch: String) -> Int {

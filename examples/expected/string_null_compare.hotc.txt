@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+not set
+is null
+still null
+fig

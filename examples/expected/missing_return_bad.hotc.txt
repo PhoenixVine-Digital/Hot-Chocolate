@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/missing_return_bad.hotc:2: fn 'f' says it returns Int but has no 'return' (it would give back a default value)
+    2 | fn f(a: Int) -> Int {
+           ^

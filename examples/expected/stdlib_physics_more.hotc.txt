@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+physics more: 40 passed, 0 failed

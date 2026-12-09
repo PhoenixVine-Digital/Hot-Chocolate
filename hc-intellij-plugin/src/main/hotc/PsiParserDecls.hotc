@@ -42,6 +42,7 @@ fn pp_top_level_item(b: &PbBuilder) {
     if pp_at_kw(b, "open") { b.advanceLexer(); }
     
     if pp_at_kw(b, "priv") { b.advanceLexer(); }
+    if pp_at_kw(b, "value") { b.advanceLexer(); }
     if pp_at_kw(b, "use") { pp_use_decl(b); return; }
     if pp_at_ident(b, "import") { pp_import_decl(b); return; }
     if pp_at_kw(b, "module") { pp_module_decl(b); return; }

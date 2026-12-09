@@ -9,7 +9,9 @@ plugins {
 // Gradle's own defaults (group = the root project's name, version = "unspecified") instead of
 // whatever JitPack passed via `-Pgroup`/`-Pversion`.
 group = (findProperty("group") as String?) ?: "hc"
-version = (findProperty("version") as String?) ?: "0.1.0"
+// the one version number is in the VERSION file at the top of the repository (JitPack passes the tag with -Pversion instead).
+// With nothing passed, Gradle reports the property as "unspecified", not as missing.
+version = (findProperty("version") as String?)?.takeIf { it != "unspecified" } ?: file("../VERSION").readText().trim()
 
 repositories {
     mavenCentral()

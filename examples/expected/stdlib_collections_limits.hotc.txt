@@ -1,0 +1,19 @@
+compile: ok
+exit: 0
+--- stdout
+4 minus five two billion ?
+true false
+3 false
+replaced 3
+1000 1 999 -1
+1000
+-7 12 30 500 1000000
+abcde
+Zebra apple fig pear
+abc
+0 true ?
+after clear 1
+0 false
+3 1
+0 false
+0 false

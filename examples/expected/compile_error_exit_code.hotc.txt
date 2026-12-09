@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/compile_error_exit_code.hotc:8: use of moved value 'nums'
+    8 | let b = take(nums);
+                     ^^^^

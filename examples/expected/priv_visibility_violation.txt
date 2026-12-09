@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: 'Cache' is declared 'priv' in examples\priv_visibility_violation\lib.hotc and can't be referenced from examples\priv_visibility_violation\main.hotc

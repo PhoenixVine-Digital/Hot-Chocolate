@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+cannot read scene 'assets/scene_demo.json': assets\scene_demo.json
+missing file reported
+scene entry 0 has no "prefab"

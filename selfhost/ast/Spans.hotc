@@ -62,6 +62,44 @@ pub fn generic_call_lookup(e: &Expr) -> String {
     return found as String;
 }
 
+// The branch expressions of an `if`/`match` used as a value, keyed by the expression object. The checker notes each
+// one's type here; code generation notes where each one's value goes.
+pub static yield_table: JIdentityMapSp = JIdentityMapSp::new();
+
+pub fn yield_mark(e: &Expr, info: JObjectSp) {
+    yield_table.put(e as JObjectSp, info);
+}
+
+pub fn yield_lookup(e: &Expr) -> JObjectSp {
+    return yield_table.get(e as JObjectSp);
+}
+
+fn value_yields_in(ss: &Vec<Stmt>, out: &mut Vec<Expr>) {
+    var i = 0;
+    while i < ss.length() {
+        value_yields(&ss.get(i), out);
+        i = i + 1;
+    }
+}
+
+pub fn value_yields(s: &Stmt, out: &mut Vec<Expr>) {
+    match s {
+        ExprStmt { expr, line } => { out.push(expr); }
+        If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+            value_yields_in(&then_body, out);
+            if let Some { value: eb } = else_body { value_yields_in(&eb, out); }
+        }
+        Match { subject, arms, line } => {
+            var i = 0;
+            while i < arms.length() {
+                value_yields_in(&arms.get(i).body, out);
+                i = i + 1;
+            }
+        }
+        _ => {}
+    }
+}
+
 pub static ufcs_table: JIdentityMapSp = JIdentityMapSp::new();
 
 pub fn ufcs_clear() {
@@ -258,4 +296,28 @@ pub fn count_type_args(args: String) -> Int {
         n = n + 1;
     }
     return n;
+}
+
+pub static flat_field_table: JHashMapAr = JHashMapAr::new();
+
+pub fn flat_field_clear() {
+    flat_field_table.clear();
+}
+
+pub fn flat_field_record(owner: String, field: String, value_type: String) {
+    flat_field_table.put((owner + "#" + field) as JObjectSp, value_type as JObjectSp);
+}
+
+pub fn flat_field_lookup(owner: String, field: String) -> String {
+    let found = flat_field_table.get((owner + "#" + field) as JObjectSp);
+    if found == null { return ""; }
+    return found as String;
+}
+
+pub fn flat_array_record(value_type: String) {
+    flat_field_table.put(("[]" + value_type) as JObjectSp, value_type as JObjectSp);
+}
+
+pub fn flat_array_is(value_type: String) -> Bool {
+    return flat_field_table.get(("[]" + value_type) as JObjectSp) != null;
 }

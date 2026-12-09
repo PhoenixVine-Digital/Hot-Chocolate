@@ -64,8 +64,30 @@ extern class CgOut = "java.io.FileOutputStream" {
     fn close(&self);
 }
 
-pub fn cg_write_class(cw: ClassWriter2, path: String) {
+extern class CgText = "java.lang.StringBuilder" {
+    fn new() -> Self;
+    fn append(&self, s: String) -> Self;
+    fn length(&self) -> Int;
+    fn setLength(&self, n: Int);
+    fn toString(&self) -> String;
+}
+
+// the folder `build` writes into; empty means the current folder
+pub static CG_OUT_ROOT: CgText = CgText::new();
+
+pub fn cg_set_out_root(dir: String) {
+    CG_OUT_ROOT.setLength(0);
+    CG_OUT_ROOT.append(dir);
+}
+
+pub fn cg_out_path(rel_path: String) -> String {
+    if CG_OUT_ROOT.length() == 0 { return rel_path; }
+    return CG_OUT_ROOT.toString() + "/" + rel_path;
+}
+
+pub fn cg_write_class(cw: ClassWriter2, rel_path: String) {
     let bytes = cw.toByteArray();
+    let path = cg_out_path(rel_path);
     let parent = CgFile::new(path).getParent();
     if parent != null { let made = CgFile::new(parent).mkdirs(); }
     let out = CgOut::new(path);
@@ -532,7 +554,7 @@ impl CodeGen {
             if field != "length" {
                 throw CodegenError::new("array has no field '" + field + "' (only 'length')");
             }
-            self.mv.visitInsn(190); 
+            self.emit_array_length(ot);
             return "Int";
         }
         let ebinary_found0 = self.extern_binary.get(ot);
@@ -578,7 +600,7 @@ impl CodeGen {
             throw CodegenError::new("codegen: unknown field '" + field + "' on extern class '" + ot + "'");
         }
         let fty = self.field_type_of(ot, field);
-        self.mv.visitFieldInsn(180, self.qualify(ot), field, self.resolve_descriptor(fty)); 
+        self.emit_get_field(ot, field, fty);
         return fty;
     }
 
@@ -652,8 +674,20 @@ impl CodeGen {
             dup_opcode = 93; 
         }
         self.mv.visitInsn(dup_opcode); 
-        self.mv.visitFieldInsn(181, self.qualify(ot), field, self.resolve_descriptor(fty)); 
+        if flat_field_lookup(ot, field) != "" {
+            self.mv.visitMethodInsn(182, self.qualify(ot), "set$" + field, "(" + self.resolve_descriptor(fty) + ")V", false);
+        } else {
+            self.mv.visitFieldInsn(181, self.qualify(ot), field, self.resolve_descriptor(fty)); 
+        }
         return fty;
+    }
+
+    fn emit_get_field(&mut self, ot: String, field: String, fty: String) {
+        if flat_field_lookup(ot, field) != "" {
+            self.mv.visitMethodInsn(182, self.qualify(ot), "get$" + field, "()" + self.resolve_descriptor(fty), false);
+        } else {
+            self.mv.visitFieldInsn(180, self.qualify(ot), field, self.resolve_descriptor(fty));
+        }
     }
 
     fn gen_vec_push_ecs(&mut self, elem_type: String) {

@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+examples/check_mode/moved_value.hotc:6:18: error: use of moved value 'n'
+examples/check_mode/moved_value.hotc:9:13: error: use of moved value 'm'

@@ -532,7 +532,7 @@ pub fn music_export_wav(mixer: &mut Mixer, bank: &mut SoundBank, players: &mut V
     while mixer.rendered < total {
         var i = 0;
         while i < players.length() {
-            let player = players.get(i);
+            var player = players.get(i);
             let scheduled = player.schedule(mixer, bank, 1.0f);
             i = i + 1;
         }

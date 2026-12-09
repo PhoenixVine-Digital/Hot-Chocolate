@@ -1,0 +1,58 @@
+// Generic calls whose arguments do not say what T is.
+use vec;
+
+struct Wrap<T> {
+    items: Vec<T>,
+}
+
+impl Wrap<T> {
+    // never mentions T: callable as Wrap::tag()
+    static fn tag() -> String { return "wrap"; }
+
+    static fn empty() -> Wrap<T> {
+        return Wrap<T> { items: Vec<T> { data: [], len: 0 } };
+    }
+
+    fn size(&self) -> Int { return self.items.length(); }
+}
+
+struct Holder {
+    w: Wrap<Int>,
+}
+
+fn none<T>() -> Vec<T> {
+    return Vec<T> { data: [], len: 0 };
+}
+
+fn make() -> Wrap<String> {
+    return Wrap::empty();
+}
+
+fn fresh<T>() -> Wrap<T> {
+    let w: Wrap<T> = Wrap::empty();
+    return w;
+}
+
+fn sizes(a: Wrap<String>, b: Vec<Int>) -> Int {
+    return a.size() + b.length();
+}
+
+fn main() {
+    print(Wrap::tag());                       // wrap
+    print(Wrap<Int>::tag());                  // wrap
+
+    var h = Holder { w: Wrap::empty() };      // from the field
+    h.w = Wrap::empty();                      // from what is assigned to
+    print(h.w.size());                        // 0
+
+    var v: Vec<Int> = none();                 // from the declared type
+    v.push(1);
+    print(v.length());                        // 1
+    v = none();
+    print(v.length());                        // 0
+
+    print(make().size());                     // 0, from the return type
+    let s: Wrap<String> = fresh();            // inside a generic function too
+    print(s.size());                          // 0
+    print(sizes(Wrap::empty(), none()));      // 0, from the parameters
+}

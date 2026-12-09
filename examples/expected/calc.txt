@@ -1,0 +1,16 @@
+compile: ok
+exit: 0
+--- stdout
+=== HC Calculator ===
+Type 'quit' as the operator any time to exit.
+
+Enter first number:
+
+Enter operator (+, -, *, /, quit):
+Enter second number:
+= 42
+
+Enter first number:
+
+Enter operator (+, -, *, /, quit):
+Goodbye!

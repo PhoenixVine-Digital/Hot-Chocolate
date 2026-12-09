@@ -35,7 +35,8 @@ impl Parser {
         }
         if self.check(LBRACKET) {
             self.advance();
-            let inner = self.expect(IDENT).text;
+            var inner = self.expect(IDENT).text;
+            if self.match_kind(QUESTION) { inner = inner + "?"; }
             self.expect(RBRACKET);
             return "[" + inner + "]";
         }
@@ -158,7 +159,7 @@ impl Parser {
         return some_string(self.current_module);
     }
 
-    fn struct_decl(&mut self) -> StructDecl {
+    fn struct_decl(&mut self, is_value: Bool) -> StructDecl {
         self.expect(STRUCT);
         let name = self.expect(IDENT).text;
         var type_param = none_string();
@@ -175,6 +176,17 @@ impl Parser {
         }
         let hot = self.hot_reload_next;
         self.hot_reload_next = false;
+        if is_value {
+            if let Some { value: vtp } = type_param {
+                throw ParseError::new("value struct '" + name + "' cannot be generic");
+            }
+            if let Some { value: vsup } = super_class {
+                throw ParseError::new("value struct '" + name + "' cannot extend a class");
+            }
+            if hot {
+                throw ParseError::new("'@hot_reload' isn't supported on value struct '" + name + "' -- put it on the struct that holds the value");
+            }
+        }
         self.fd_names = empty_str_vec();
         self.fd_types = empty_str_vec();
         self.fd_exprs = empty_expr_vec();
@@ -191,7 +203,7 @@ impl Parser {
             di = di + 1;
         }
         let mod0 = self.current_module_opt();
-        return StructDecl { name: name, type_param: type_param, fields: fields, is_arena: false, module_name: mod0, super_class: super_class, type_param2: type_param2 };
+        return StructDecl { name: name, type_param: type_param, fields: fields, is_arena: false, module_name: mod0, super_class: super_class, type_param2: type_param2, is_value: is_value };
     }
 
     fn arena_struct_decl(&mut self) -> StructDecl {
@@ -200,7 +212,7 @@ impl Parser {
         let name = self.expect(IDENT).text;
         let fields = self.struct_fields();
         let mod1 = self.current_module_opt();
-        return StructDecl { name: name, type_param: none_string(), fields: fields, is_arena: true, module_name: mod1, super_class: none_string(), type_param2: none_string() };
+        return StructDecl { name: name, type_param: none_string(), fields: fields, is_arena: true, module_name: mod1, super_class: none_string(), type_param2: none_string(), is_value: false };
     }
 
     fn self_receiver(&mut self) -> Bool {
@@ -240,6 +252,8 @@ impl Parser {
             self.advance();
             self_consumes = true;
         }
+        // `self` alone, like `own self`, takes the receiver: it cannot be used after the call
+        if self.check(IDENT) && self.peek().text == "self" { self_consumes = true; }
         let self_is_mut = self.self_receiver();
         var params = empty_param_vec();
         while self.match_kind(COMMA) {
@@ -282,18 +296,26 @@ impl Parser {
 
     fn skip_optional_type_params(&mut self) {
         if self.match_kind(LT) {
-            self.expect(IDENT);
+            note_type_param(self.expect(IDENT).text);
             while self.match_kind(COMMA) {
-                self.expect(IDENT);
+                note_type_param(self.expect(IDENT).text);
             }
             self.expect(GT);
         }
     }
 
+    fn type_arg_one(&mut self) -> String {
+        let one = self.type_name_ref();
+        if one.length() > 1 && one.codePointAt(one.length() - 1) == 63 {
+            throw ParseError::new("Parse error at line " + JString3::valueOf(self.peek().line) + ": a generic type argument cannot be nullable ('" + one + "') -- use Option<" + one.substring(0, one.length() - 1) + "> to hold a value that may be missing");
+        }
+        return one;
+    }
+
     fn type_args_rest(&mut self) -> String {
-        var out = "$" + self.type_name_ref();
+        var out = "$" + self.type_arg_one();
         while self.match_kind(COMMA) {
-            out = out + "$" + self.type_name_ref();
+            out = out + "$" + self.type_arg_one();
         }
         self.expect(GT);
         return out;
@@ -312,6 +334,7 @@ impl Parser {
         var going = true;
         while going {
             names.push(self.expect(IDENT).text);
+            note_type_param(names.get(names.length() - 1));
             var bs = empty_str_vec();
             if self.match_kind(COLON) {
                 bs.push(self.expect(IDENT).text);
@@ -387,6 +410,24 @@ impl Parser {
         return true;
     }
 
+    // whether any token in [from, to) names one of the parameters in `suffix` ("$T", "$K$V")
+    fn mentions_type_params(&mut self, suffix: String, from: Int, to: Int) -> Bool {
+        var seg_from = 1;
+        while seg_from <= suffix.length() {
+            var seg_to = suffix.indexOf("$", seg_from);
+            if seg_to < 0 { seg_to = suffix.length(); }
+            let param = suffix.substring(seg_from, seg_to);
+            var ti = from;
+            while ti < to && ti < self.tokens.length() {
+                let tok = self.tokens.get(ti);
+                if tok.kind == IDENT && tok.text == param { return true; }
+                ti = ti + 1;
+            }
+            seg_from = seg_to + 1;
+        }
+        return false;
+    }
+
     fn impl_decl(&mut self) -> ImplDecl {
         self.expect(IMPL);
 
@@ -421,12 +462,16 @@ impl Parser {
                 has_pending_method_ann = true;
             }
             if self.check(STATIC) {
+                let static_from = self.pos;
                 let sd = self.static_method_decl();
                 var own_generic = false;
                 if let Some { value: _stp } = sd.type_param { own_generic = true; }
                 if name1_suffix != "" && !own_generic && interface_name_is_none(&interface_name) && self.suffix_names_declared_types(name1_suffix) {
 
                     self.pending_event_fns.push(FnDecl { name: struct_name + "__" + sd.name + name1_suffix, params: sd.params, ret_type: sd.ret_type, body: sd.body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
+                } else if name1_suffix != "" && !own_generic && interface_name_is_none(&interface_name) && !self.mentions_type_params(name1_suffix, static_from, self.pos) {
+                    // nothing in it depends on the type's parameters: one ordinary function, so 'Wrap::tag()' works
+                    self.pending_event_fns.push(FnDecl { name: struct_name + "__" + sd.name, params: sd.params, ret_type: sd.ret_type, body: sd.body, type_param: none_string(), type_bounds: empty_str_vec(), self_is_mut: false, self_consumes: false, type_param2: none_string(), type_bounds2: empty_str_vec() });
                 } else if name1_suffix != "" || own_generic {
 
                     if let Some { value: _iface2 } = interface_name {

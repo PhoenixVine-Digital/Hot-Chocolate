@@ -1,0 +1,73 @@
+// `+=` and friends, `for` over a Vec, and `if`/`match` used as values.
+use vec;
+use option;
+
+enum Shape { Circle { radius: Int }, Square { side: Int }, Dot }
+
+struct Item { n: Int }
+
+struct Bag { total: Int, items: Vec<Item> }
+
+fn area(s: Shape) -> Int {
+    return match s {
+        Circle { radius } => { radius * radius * 3 }
+        Square { side } => { side * side }
+        Dot => { 0 }
+    };
+}
+
+fn word(n: Int) -> String {
+    return match n { 1 => { "one" } 2 => { "two" } _ => { "many" } };
+}
+
+fn or_zero(o: Option<Int>) -> Int {
+    return if let Some { value } = o { value } else { 0 };
+}
+
+fn find(found: Bool) -> String? {
+    return if !found { null } else { "here" };
+}
+
+fn main() {
+    var n = 5;
+    n += 3;
+    n -= 4;
+    n *= 5;
+    n /= 2;
+    n %= 7;
+    print(n);
+    var text = "a";
+    text += "b";
+    print(text);
+    var counts = [1, 2];
+    var at = 1;
+    counts[at] += 20;
+    print(counts[1]);
+
+    var items = vec_of(Item { n: 1 });
+    items.push(Item { n: 2 });
+    items.push(Item { n: 3 });
+    var bag = Bag { total: 0, items: items };
+    for item in bag.items {
+        if item.n == 2 { continue; }
+        bag.total += item.n;
+    }
+    print(bag.total);
+
+    let small = if n < 10 { n; } else { 10; };
+    print(small);
+    print(if small > 100 { "big" } else if small > 1 { "middling" } else { "small" });
+    print(1 + (if true { 2 } else { 3 }) * 3);
+    print(area(Circle { radius: 2 }) + area(Square { side: 3 }) + area(Dot));
+    print(word(2) + word(9));
+    print(or_zero(Some { value: 5 }));
+    let missing = find(false);
+    if missing == null { print("missing"); }
+    let present = find(true);
+    if present != null { print(present); }
+    var sum = 0;
+    for x in vec_of(1) {
+        sum += match x { 1 => { 100 } _ => { 1 } };
+    }
+    print(sum);
+}

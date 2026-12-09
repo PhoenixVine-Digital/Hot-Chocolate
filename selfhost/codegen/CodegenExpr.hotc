@@ -96,6 +96,12 @@ impl CodeGen {
                     return sty;
                 }
 
+                // the checker's note of which `Option` (or other generic enum) a bare variant meant
+                let chosen = generic_call_lookup(e);
+                if chosen != "" {
+                    return self.gen_variant_construct(chosen, name, empty_str_vec4(), empty_expr_vec_cg());
+                }
+
                 let variant_found = self.variant_owner.get(name);
                 if let Some { value: vowner2 } = variant_found {
                     return self.gen_variant_construct(vowner2, name, empty_str_vec4(), empty_expr_vec_cg());
@@ -465,12 +471,7 @@ impl CodeGen {
                         if is_empty_array_field {
                             let empty_elem_ty = array_elem_type_name_cg(ftype);
                             self.mv.visitIntInsn(17, 0); 
-                            let empty_atype = newarray_atype_cg(empty_elem_ty);
-                            if empty_atype >= 0 {
-                                self.mv.visitIntInsn(188, empty_atype); 
-                            } else {
-                                self.mv.visitTypeInsn(189, self.resolve_elem_class_name(empty_elem_ty)); 
-                            }
+                            self.emit_new_array(empty_elem_ty);
                         } else {
 
                             let saved_ret_ty_for_field = self.ret_ty;
@@ -497,22 +498,17 @@ impl CodeGen {
                 if first_ty == "Long" || first_ty == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
                 self.mv.visitVarInsn(store_opcode(first_ty), tmp_slot);
                 self.mv.visitIntInsn(17, n); 
-                let atype = newarray_atype_cg(first_ty);
-                if atype >= 0 {
-                    self.mv.visitIntInsn(188, atype); 
-                } else {
-                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(first_ty)); 
-                }
+                self.emit_new_array(first_ty);
                 self.mv.visitInsn(89); 
                 self.mv.visitIntInsn(17, 0); 
                 self.mv.visitVarInsn(load_opcode(first_ty), tmp_slot);
-                self.mv.visitInsn(array_store_opcode_cg(first_ty));
+                self.emit_array_store(first_ty);
                 var ai = 1;
                 while ai < n {
                     self.mv.visitInsn(89); 
                     self.mv.visitIntInsn(17, ai); 
                     self.gen_expr(elements.get(ai));
-                    self.mv.visitInsn(array_store_opcode_cg(first_ty));
+                    self.emit_array_store(first_ty);
                     ai = ai + 1;
                 }
                 return "[" + first_ty + "]";
@@ -528,12 +524,12 @@ impl CodeGen {
                 self.next_slot = self.next_slot + 1;
                 self.mv.visitVarInsn(54, cnt_slot); 
                 self.mv.visitVarInsn(21, cnt_slot); 
-                let atype2 = newarray_atype_cg(vty);
-                if atype2 >= 0 {
-                    self.mv.visitIntInsn(188, atype2); 
-                } else {
-                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(vty)); 
+                var arr_elem_ty = vty;
+                if vty == "?" {
+                    let declared_arr = generic_call_lookup(e);
+                    if declared_arr != "" && is_array_type_name_cg(declared_arr) { arr_elem_ty = strip_nullable_cg(array_elem_type_name_cg(declared_arr)); }
                 }
+                self.emit_new_array(arr_elem_ty);
                 let arr_slot = self.next_slot;
                 self.next_slot = self.next_slot + 1;
                 self.mv.visitVarInsn(58, arr_slot); 
@@ -550,7 +546,7 @@ impl CodeGen {
                 self.mv.visitVarInsn(25, arr_slot); 
                 self.mv.visitVarInsn(21, idx_slot); 
                 self.mv.visitVarInsn(load_opcode(vty), val_slot);
-                self.mv.visitInsn(array_store_opcode_cg(vty));
+                self.emit_array_store(vty);
                 self.mv.visitVarInsn(21, idx_slot); 
                 self.mv.visitIntInsn(17, 1); 
                 self.mv.visitInsn(96); 
@@ -558,7 +554,7 @@ impl CodeGen {
                 self.mv.visitJumpInsn(167, &loop_start); 
                 self.mv.visitLabel(&loop_end);
                 self.mv.visitVarInsn(25, arr_slot); 
-                return "[" + vty + "]";
+                return "[" + arr_elem_ty + "]";
             }
             ArenaNew { struct_name, count } => { return self.gen_arena_new(struct_name, count); }
 
@@ -587,7 +583,7 @@ impl CodeGen {
                     throw CodegenError::new("codegen: cannot index non-array type '" + at + "'");
                 }
                 let elem = array_elem_type_name_cg(at);
-                self.mv.visitInsn(array_load_opcode_cg(elem));
+                self.emit_array_load(elem);
                 return elem;
             }
             Slice { arr, start, end, inclusive } => {
@@ -603,7 +599,10 @@ impl CodeGen {
                     self.mv.visitInsn(96); 
                 }
 
-                if elem == "Long" {
+                if flat_array_is(elem) {
+                    let cls = self.qualify(elem) + "$Array";
+                    self.mv.visitMethodInsn(182, cls, "slice", "(II)L" + cls + ";", false);
+                } else if elem == "Long" {
                     self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([JII)[J", false);
                 } else if elem == "Float" {
                     self.mv.visitMethodInsn(184, "java/util/Arrays", "copyOfRange", "([FII)[F", false);
@@ -635,7 +634,7 @@ impl CodeGen {
                 } else {
                     self.mv.visitInsn(91); 
                 }
-                self.mv.visitInsn(array_store_opcode_cg(elem)); 
+                self.emit_array_store(elem);
                 return elem;
             }
             StaticCall { type_name, method, args } => {
@@ -867,6 +866,7 @@ impl CodeGen {
             SafeCall { recv, method, args } => { return self.gen_safe_call(recv, method, args); }
             SafeFieldAccess { recv, field } => { return self.gen_safe_field_access(recv, field); }
             Elvis { left, right } => { return self.gen_elvis(left, right); }
+            ValueOf { body } => { return self.gen_value_of(body); }
 
             Comprehension { result_expr, var_name, iter_expr, cond } => {
                 return self.gen_comprehension(result_expr, var_name, iter_expr, cond, "");

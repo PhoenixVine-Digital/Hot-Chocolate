@@ -1,0 +1,14 @@
+compile: ok
+exit: 0
+--- stdout
+1.5
+1.5
+9.8
+0.0
+3.0
+3.0
+2
+SPEED_MULT
+GRAVITY
+42
+done

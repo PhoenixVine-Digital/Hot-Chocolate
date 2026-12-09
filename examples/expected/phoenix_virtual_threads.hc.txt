@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+extern class 'PhoenixVirtualExecutors': no public member 'newVirtualThreadPerTaskExecutor' found on 'java.util.concurrent.Executors' on the configured classpath

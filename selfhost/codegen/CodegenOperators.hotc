@@ -13,12 +13,7 @@ impl CodeGen {
             if is_empty_literal {
                 let cast_elem_ty = array_elem_type_name_cg(target_type);
                 self.mv.visitIntInsn(17, 0); 
-                let cast_atype = newarray_atype_cg(cast_elem_ty);
-                if cast_atype >= 0 {
-                    self.mv.visitIntInsn(188, cast_atype); 
-                } else {
-                    self.mv.visitTypeInsn(189, self.resolve_elem_class_name(cast_elem_ty)); 
-                }
+                self.emit_new_array(cast_elem_ty);
                 return target_type;
             }
         }
@@ -311,7 +306,8 @@ impl CodeGen {
             }
             var lt6 = lt;
             var rt6 = rt;
-            if op == "<" || op == "<=" || op == ">" || op == ">=" {
+            let mixed_equality = (op == "==" || op == "!=") && lt != rt && numeric_widen_result_cg(lt, rt) != "";
+            if op == "<" || op == "<=" || op == ">" || op == ">=" || mixed_equality {
                 let widened6 = self.gen_widen_numeric_pair(lt, rt);
                 lt6 = widened6;
                 rt6 = widened6;

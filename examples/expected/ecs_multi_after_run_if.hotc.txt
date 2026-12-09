@@ -1,0 +1,11 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Movement' and 'Render' both touch component 'Transform' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+warning: systems 'Regen' and 'Poison' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+warning: systems 'Regen' and 'Render' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+warning: systems 'Poison' and 'Render' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+1 105
+2 110
+done

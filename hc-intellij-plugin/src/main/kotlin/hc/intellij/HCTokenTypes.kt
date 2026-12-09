@@ -126,7 +126,7 @@ object HCTokenTypes {
     // its own token here -- same asymmetry the real compiler's own `Lexer.hotc` makes. `HCPsi
     // Parser.shift`'s own header covers how `>>`/`>>>` get assembled instead, at the PARSER level.
     val OPERATORS: List<String> = listOf(
-        "==", "!=", "<=", ">=", "&&", "||", "<<", "+", "-", "*", "/", "%", "=", "<", ">", "!", "&",
+        "==", "!=", "<=", ">=", "&&", "||", "<<", "+=", "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%", "=", "<", ">", "!", "&",
         "|", "^", "?",
     )
 }

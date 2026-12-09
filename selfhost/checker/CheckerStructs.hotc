@@ -158,7 +158,7 @@ impl TyChecker {
             while i < field_values.length() {
                 let fname = field_names.get(i);
 
-                let expected_raw = find_field_type_raw(field_info, fname);
+                let expected_raw = find_field_type_raw(&field_info, fname);
                 var expected = expected_raw;
                 if is_ranged_int_type_chk(expected_raw) { expected = "Int"; }
                 var fty = TyUnknown;
@@ -201,9 +201,10 @@ impl TyChecker {
                 }
                 if !handled_empty_array && !handled_nested_lit {
                     let fv = field_values.get(i);
-                    fty = self.check_expr(&fv);
+                    fty = self.check_wanting(&fv, expected);
                 }
                 let fn_ = ty_name(fty);
+                self.refuse_null(expected, &field_values.get(i), "field '" + fname + "' of '" + name + "'");
 
                 if expected == "?" {
                     self.error("'" + name + "' has no field '" + fname + "'");
@@ -291,6 +292,32 @@ impl TyChecker {
                 self.error("struct '" + name + "' extends '" + sup + "' but declares its own field(s) -- an extends-struct must have zero fields this phase");
             }
             self.struct_extends.register(name, sup);
+        }
+    }
+
+    fn register_value_structs(&mut self, structs: &Vec<StructDecl>) {
+        var i = 0;
+        while i < structs.length() {
+            let sd = structs.get(i);
+            if sd.is_value { self.value_structs.register(sd.name, true); }
+            i = i + 1;
+        }
+        var j = 0;
+        while j < structs.length() {
+            let sd2 = structs.get(j);
+            if sd2.is_value {
+                var k = 0;
+                while k < sd2.fields.length() {
+                    let f = sd2.fields.get(k);
+                    var ok = f.type_name == "Int" || f.type_name == "Long" || f.type_name == "Float" || f.type_name == "Double" || f.type_name == "Bool" || f.type_name == "Char" || f.type_name == "Byte" || f.type_name == "String";
+                    if let Some { value: nested } = self.value_structs.get(f.type_name) { ok = true; }
+                    if !ok {
+                        self.error("value struct '" + sd2.name + "' field '" + f.name + "' has type '" + f.type_name + "' -- a value struct can only hold numbers, Bool, Char, String and other value structs");
+                    }
+                    k = k + 1;
+                }
+            }
+            j = j + 1;
         }
     }
 

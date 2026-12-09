@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+int box
+person box
+Hello, Rin
+Hello, Rin
+Rin
+1

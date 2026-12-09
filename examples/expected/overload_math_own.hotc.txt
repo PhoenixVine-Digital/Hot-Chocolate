@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+9
+my abs of -2
+3

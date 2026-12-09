@@ -73,6 +73,10 @@ impl CodeGen {
             SafeCall { recv, method, args } => { self.collect_lambda_captures(recv, exclude, out); self.collect_lambda_captures_list(args, exclude, out); }
             SafeFieldAccess { recv, field } => { self.collect_lambda_captures(recv, exclude, out); }
             Elvis { left, right } => { self.collect_lambda_captures(left, exclude, out); self.collect_lambda_captures(right, exclude, out); }
+            ValueOf { body } => {
+                let one = vec_of(body);
+                self.collect_lambda_captures_stmts(&one, exclude, out);
+            }
 
             Comprehension { result_expr, var_name, iter_expr, cond } => {
                 self.collect_lambda_captures(iter_expr, exclude, out);

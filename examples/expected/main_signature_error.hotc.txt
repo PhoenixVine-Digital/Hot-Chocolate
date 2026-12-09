@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: 'main' must be 'fn main()' or 'fn main(args: [String])' -- the program starts there, and nothing could call it otherwise

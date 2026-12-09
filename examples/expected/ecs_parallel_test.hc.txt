@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Regen' and 'Report' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+warning: systems 'Recharge' and 'Report' both touch component 'Shield' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+1 10
+2 20
+3 30

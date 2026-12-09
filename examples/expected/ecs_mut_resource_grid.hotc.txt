@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Insert' and 'Probe' both touch component 'Colliders' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+entity 0 shares a cell with 2
+entity 1 shares a cell with 2
+entity 2 shares a cell with 1

@@ -1,0 +1,21 @@
+// An array can hold `T?`: write the type as `[T?]`. A literal with a `null` in it is one too.
+fn count_missing(items: [String?]) -> Int {
+    var missing = 0;
+    for item in items {
+        if item == null { missing += 1; }
+    }
+    return missing;
+}
+
+fn main() {
+    let names = ["ann", null, "bo"];
+    print(count_missing(names));
+
+    var slots: [String?] = [null; 3];
+    slots[1] = "filled";
+    print(slots[0] ?: "empty");
+    print(slots[1] ?: "empty");
+
+    slots[1] = null;
+    print(count_missing(slots));
+}

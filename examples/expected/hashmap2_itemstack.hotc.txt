@@ -1,0 +1,16 @@
+compile: ok
+exit: 0
+--- stdout
+iron sword
+food
+currency
+FOUND (expected): iron sword
+3
+true
+false
+2
+steel sword
+2
+reforged sword
+2
+done

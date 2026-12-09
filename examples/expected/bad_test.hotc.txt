@@ -1,0 +1,107 @@
+compile: failed (1)
+--- compiler
+missing implementation of 'render' required by interface 'Renderable'
+'BrokenScreen.render' returns Int, but interface 'Renderable' declares String
+examples/bad_test.hotc:21: cannot return Int: the declared return type is String
+    21 | return x;
+examples/bad_test.hotc:26: cannot return String: the declared return type is Int
+    26 | return "hello";
+examples/bad_test.hotc:33: cannot return String: the declared return type is Int
+    33 | return "oops";
+examples/bad_test.hotc:47: match on 'Status' is not exhaustive, missing variant 'Inactive'
+    47 | return "active";
+examples/bad_test.hotc:47: match on 'Status' is not exhaustive, missing variant 'Pending'
+    47 | return "active";
+examples/bad_test.hotc:54: 'Active' is not a variant of 'Int'
+    54 | match x {
+examples/bad_test.hotc:89: field 'id' of 'Item' expects Int, got String
+    89 | let wrong_type = Item {
+examples/bad_test.hotc:93: 'Item' has no field 'name'
+    93 | let extra_field = Item {
+                           ^^^^
+examples/bad_test.hotc:104: use of moved value 'my_item'
+    104 | print(my_item.id);
+                ^^^^^^^
+examples/bad_test.hotc:108: use of moved value 'moved_item'
+    108 | print(moved_item.id);
+                ^^^^^^^^^^
+examples/bad_test.hotc:112: use of moved value 'second_move'
+    112 | print(second_move.id);
+                ^^^^^^^^^^^
+examples/bad_test.hotc:123: use of moved value 'item'
+    123 | let second = &item;
+                        ^^^^
+examples/bad_test.hotc:132: struct 'Item' has no field 'name'
+    132 | print(item.name);
+examples/bad_test.hotc:134: struct 'Item' has no field 'does_not_exist'
+    134 | let x = item.does_not_exist;
+examples/bad_test.hotc:143: 'add' expects 2 args, got 1
+    143 | add(1);
+          ^^^
+examples/bad_test.hotc:145: 'add' expects 2 args, got 3
+    145 | add(1, 2, 3);
+          ^^^
+examples/bad_test.hotc:147: argument 1 to 'add' expects Int, got String
+    147 | add("hello", "world");
+          ^^^
+examples/bad_test.hotc:147: argument 2 to 'add' expects Int, got String
+    147 | add("hello", "world");
+          ^^^
+examples/bad_test.hotc:149: unknown function 'unknown_function'
+    149 | unknown_function();
+          ^^^^^^^^^^^^^^^^
+examples/bad_test.hotc:156: '+' needs matching Int, Long, Float, or Double operands, got Int and String
+    156 | let a = number + text;
+                         ^
+examples/bad_test.hotc:158: '*' needs matching Int, Long, Float, or Double operands, got Int and String
+    158 | let b = number * text;
+                         ^
+examples/bad_test.hotc:160: '-' needs matching Int, Long, Float, or Double operands, got Int and Bool
+    160 | let c = number - true;
+                         ^
+examples/bad_test.hotc:165: if condition must be Bool, got Int
+    165 | if 42 {
+examples/bad_test.hotc:169: if condition must be Bool, got String
+    169 | if "hello" {
+examples/bad_test.hotc:173: while condition must be Bool, got Int
+    173 | while 123 {
+examples/bad_test.hotc:181: cannot assign to 'x' -- only a 'var' can be reassigned, not a 'let', a parameter or a loop or pattern variable
+    181 | x = "hello";
+          ^
+examples/bad_test.hotc:181: cannot assign String to 'x' of type Int
+    181 | x = "hello";
+          ^
+examples/bad_test.hotc:183: unknown variable 'y'
+    183 | y = 100;
+          ^
+examples/bad_test.hotc:195: unknown extern class 'Status'
+    195 | let status = Status::Active;
+                       ^^^^^^
+examples/bad_test.hotc:197: unknown extern class 'Status'
+    197 | let a = Status::Running;
+                  ^^^^^^
+examples/bad_test.hotc:199: unknown extern class 'Status'
+    199 | let b: Int = Status::Active;
+                       ^^^^^^
+examples/bad_test.hotc:208: cannot return Int: the declared return type is String
+    208 | return 123;
+examples/bad_test.hotc:214: cannot return Int: the declared return type is String
+    214 | return 456;
+examples/bad_test.hotc:217: match on 'Status' is not exhaustive, missing variant 'Pending'
+    217 | return "inactive";
+examples/bad_test.hotc:228: use of moved value 'item'
+    228 | print(item.id);
+                ^^^^
+examples/bad_test.hotc:230: struct 'Item' has no field 'name'
+    230 | print(moved.name);
+examples/bad_test.hotc:232: cannot assign Int to 'number' of declared type String
+    232 | let number: String = 123;
+              ^^^^^^
+examples/bad_test.hotc:234: argument 1 to 'add' expects Int, got String
+    234 | add("hello", 42);
+          ^^^
+examples/bad_test.hotc:236: unknown function 'explode_the_compiler'
+    236 | explode_the_compiler();
+          ^^^^^^^^^^^^^^^^^^^^
+examples/bad_test.hotc:238: cannot return Bool: the declared return type is String
+    238 | return false;

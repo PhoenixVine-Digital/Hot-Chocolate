@@ -1,0 +1,11 @@
+// Checked through `hc run <dir> -- <args>`: the arguments reach `main`, and `run` exits with the program's exit code.
+use cli;
+
+fn main(args: [String]) {
+    var i = 0;
+    while i < args.length {
+        print("[{args[i]}]");
+        i = i + 1;
+    }
+    cli_exit(args.length);
+}

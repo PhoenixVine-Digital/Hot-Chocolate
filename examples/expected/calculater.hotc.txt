@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+=== Hot Chocolate Calculator ===
+Inputs: X = 20, Y = 5
+Addition result: 25
+Subtraction result: 15
+Multiplication result: 100
+Status: The sum is greater than 20.

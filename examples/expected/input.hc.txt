@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+What's your name?
+Hello, Rin!
+Pick a number:
+Double that is:
+42

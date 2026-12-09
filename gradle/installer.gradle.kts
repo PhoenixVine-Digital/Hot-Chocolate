@@ -38,7 +38,8 @@ tasks.register("packageMsi") {
 
         val counter = layout.projectDirectory.file("msi-build-number.txt").asFile
         val build = (if (counter.exists()) counter.readText().trim().toIntOrNull() ?: 0 else 0) + 1
-        val msiVersion = "0.1.$build"
+        // major.minor from the VERSION file; the last number is the build counter, so each installer is newer than the one before
+        val msiVersion = rootProject.file("VERSION").readText().trim().split(".").take(2).joinToString(".") + ".$build"
 
         val work = temporaryDir
         work.deleteRecursively()

@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+1
+empty
+filled
+3

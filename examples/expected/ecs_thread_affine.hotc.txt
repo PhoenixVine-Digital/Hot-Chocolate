@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Draw' and 'Hud' are both '@main_thread' -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+done

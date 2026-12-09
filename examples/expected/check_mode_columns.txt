@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+examples/check_mode/columns.hotc:8:23: error: argument 1 to 'take_cols' expects [Int], got String
+examples/check_mode/columns.hotc:13:12: error: unknown variable 'ghost'

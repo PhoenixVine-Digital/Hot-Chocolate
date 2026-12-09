@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+config: 37 passed, 0 failed

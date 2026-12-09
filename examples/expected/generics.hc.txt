@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+5
+hi
+42
+100

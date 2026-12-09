@@ -1,0 +1,4 @@
+compile: ok
+--- compiler
+examples/check_mode/eager_static.hotc:11:8: warning: static 'ITEM_REGISTRY' calls into Minecraft ('Registries') while the class loads, which fails wherever the game is not bootstrapped (plain unit tests); build it lazily inside a function
+check: no errors

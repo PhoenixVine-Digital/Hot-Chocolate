@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+Ann 10
+server rolls 21
+server hp now 9

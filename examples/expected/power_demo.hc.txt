@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Damage' and 'LowHealthAlert' both touch component 'Health' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+level seed: 42
+assets ready
+low health: 5
+low health: 5

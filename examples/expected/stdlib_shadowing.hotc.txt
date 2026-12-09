@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+42.0
+3
+mine 2
+in a string: mine 5
+my set
+99
+5
+least effort
+true
+false

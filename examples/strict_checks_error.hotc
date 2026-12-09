@@ -1,0 +1,62 @@
+// Everything here must be refused. Each of these compiled once, then misbehaved or crashed when run.
+use vec;
+
+enum Color { Red, Green }
+
+struct Counter { n: Int }
+
+impl Counter {
+    fn into_n(self) -> Int { return self.n; }
+}
+
+interface Named { fn name(&self) -> String; }
+
+impl Named for Counter {
+    fn name(&self) -> Int { return 1; }
+}
+
+struct Typo { label: Strin }
+
+fn gap(a: Int) -> Int {
+    if a > 0 { return 1; }
+}
+
+fn same<T>(a: T, b: T) -> T { return a; }
+
+fn nothing() -> String { return null; }
+
+fn param(x: Int) { x = 2; }
+
+fn main() {
+    let fixed = 1;
+    fixed = 2;
+    let wrong: Intt = 1;
+    let color: Color = Red;
+    print(color);
+    print(vec_of(1));
+    print(1 == "1");
+    print(same(1, "a"));
+    let counter = Counter { n: 1 };
+    print(counter.into_n());
+    print(counter.n);
+}
+
+// A method that changes its receiver, on something that may not change.
+fn through_shared(v: &Vec<Int>) { v.push(2); }
+
+fn through_let() {
+    let v = vec_of(1);
+    v.push(2);
+}
+
+// Handed over inside a loop: gone the second time round.
+fn take(c: Counter) {}
+
+fn in_loop() {
+    let c = Counter { n: 1 };
+    var i = 0;
+    while i < 2 {
+        take(c);
+        i = i + 1;
+    }
+}

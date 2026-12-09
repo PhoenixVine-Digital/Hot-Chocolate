@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/let_type_mismatch_bad.hotc:3: cannot assign String to 'x' of declared type Int
+    3 | let x: Int = "hi";
+            ^

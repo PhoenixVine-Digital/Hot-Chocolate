@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+Hello, Hot Chocolate!
+70
+0
+1
+2
+still healthy

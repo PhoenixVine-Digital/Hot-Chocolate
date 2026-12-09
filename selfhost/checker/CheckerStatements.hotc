@@ -13,6 +13,10 @@ impl TyChecker {
                 var dt_str = "";
                 var has_dt = false;
                 if let Some { value: dt00 } = declared_type { dt_str = dt00; has_dt = true; }
+                if has_dt {
+                    self.check_written_type(dt_str, "'" + name + "'");
+                    self.refuse_null(dt_str, &init, "'" + name + "'");
+                }
 
                 var gn = "?";
                 match init {
@@ -93,11 +97,13 @@ impl TyChecker {
                     _ => {
 
                         var saved_ret_ty_let = self.cur_ret_ty;
-                        if has_dt { self.cur_ret_ty = dt_str; }
-                        let t = self.check_expr(&init);
+                        var want_let = "";
+                        if has_dt { self.cur_ret_ty = dt_str; want_let = dt_str; }
+                        let t = self.check_wanting(&init, want_let);
                         self.cur_ret_ty = saved_ret_ty_let;
 
                         gn = ty_name(t);
+                        if gn == "Unit" { self.error("there is nothing to put in '" + name + "': the value on the right returns nothing"); }
 
                         self.move_ctx = "let";
                         self.move_check_consumed(&init, gn);
@@ -154,7 +160,9 @@ impl TyChecker {
                     }
                     _ => {}
                 }
-                self.check_expr(expr);
+                let found_ty = self.check_expr(expr);
+                // the value of a branch of an `if`/`match` used as a value
+                if yield_lookup(expr) != null { yield_mark(expr, ty_name(found_ty) as JObjectSp); }
             }
             Return { value, line } => {
                 if let Some { value: v } = value {
@@ -164,7 +172,7 @@ impl TyChecker {
                         self.check_comprehension(result_expr, var_name, iter_expr, cond, self.cur_ret_ty);
                     }
                     _ => {
-                    let rt = self.check_expr(&v);
+                    let rt = self.check_wanting(&v, self.cur_ret_ty);
 
                     let rt_name = ty_name(rt);
                     
@@ -251,12 +259,18 @@ impl TyChecker {
                 let nn_loop_names = self.nn_snapshot_names();
                 let nn_loop_types = self.nn_snapshot_types();
                 self.nn_apply(&facts_true);
+                let moves_before = self.snapshot_moved_state();
+                let once = stmts_leave_loop_chk(&body);
                 self.check_block(body);
+                if !once { self.report_loop_moves(&moves_before, line); }
                 self.nn_keep_only(&nn_loop_names, &nn_loop_types);
                 self.loop_depth = self.loop_depth - 1;
             }
             For { var_name, is_range, range_start, range_end, inclusive, arr_expr, body, line } => {
+                let moves_before_for = self.snapshot_moved_state();
+                let once_for = stmts_leave_loop_chk(&body);
                 self.check_for(var_name, is_range, range_start, range_end, arr_expr, body);
+                if !once_for { self.report_loop_moves(&moves_before_for, line); }
             }
             Match { subject, arms, line } => {
                 self.check_match(subject, arms);
@@ -309,6 +323,63 @@ impl TyChecker {
         }
     }
 
+    // `if`/`match` used as a value: an ordinary statement check, then every branch has to give the same type.
+    fn check_value_of(&mut self, body: Stmt) -> Ty {
+        var yields = Vec<Expr> { data: [], len: 0 };
+        value_yields(&body, &mut yields);
+        var i = 0;
+        while i < yields.length() {
+            yield_mark(&yields.get(i), "?" as JObjectSp);
+            i = i + 1;
+        }
+        var what = "if";
+        var covered = true;
+        if let Match { subject, arms, line } = body {
+            what = "match";
+            covered = match_covers_all_chk(&arms);
+        }
+        self.check_stmt(body);
+        if !covered { self.error("a 'match' used as a value needs a '_' arm, so that it always has one"); }
+        var result = "";
+        var has_null = false;
+        var k = 0;
+        while k < yields.length() {
+            let t = yield_lookup(&yields.get(k)) as String;
+            var written_null = false;
+            match yields.get(k) {
+                NullLit => { written_null = true; }
+                _ => {}
+            }
+            if written_null {
+                has_null = true;
+            } else if t == "Unit" {
+                self.error("a branch of this '" + what + "' has no value");
+                return TyUnknown;
+            } else if t != "?" {
+                if result == "" {
+                    result = t;
+                } else if t != result {
+                    if is_nullable_type_name(t) && strip_nullable(t) == result {
+                        result = t;
+                    } else if !(is_nullable_type_name(result) && strip_nullable(result) == t) {
+                        self.error("the branches of this '" + what + "' give different types: " + result + " and " + t);
+                        return TyUnknown;
+                    }
+                }
+            }
+            k = k + 1;
+        }
+        if result == "" { return TyUnknown; }
+        if has_null && !is_nullable_type_name(result) {
+            if result == "Int" || result == "Long" || result == "Float" || result == "Double" || result == "Bool" || result == "Char" || result == "Byte" {
+                self.error("the branches of this '" + what + "' give " + result + " and null, but " + result + " cannot be null");
+                return TyUnknown;
+            }
+            result = result + "?";
+        }
+        return ty_from_name(result);
+    }
+
     fn check_match(&mut self, subject: Expr, arms: Vec<MatchArm>) {
         let st = self.check_expr(subject);
         let sn = ty_name(st);
@@ -331,8 +402,12 @@ impl TyChecker {
             var has_wildcard = false;
             var covered = empty_str_vec2();
             var i = 0;
+            // the arms are alternatives: each starts as the match did, and only those that fall through carry their moves on
+            let moves_start = self.snapshot_moved_state();
+            var moves_after = copy_moved_state(&moves_start);
             while i < arms.length() {
                 let arm = arms.get(i);
+                self.restore_moved_state(copy_moved_state(&moves_start));
                 if arm.is_literal {
 
                     let lt = self.check_expr(arm.literal);
@@ -409,10 +484,13 @@ impl TyChecker {
                     self.vars.register(bname, ty_from_name(fty));
                     fj = fj + 1;
                 }
+                let leaves = stmts_always_exit_chk(&arm.body);
                 self.check_block(arm.body);
                 self.pop_scope();
+                if !leaves { self.join_moved(&moves_after); }
                 i = i + 1;
             }
+            self.restore_moved_state(moves_after);
             if !has_wildcard && sn != "?" {
                 if is_generic_template_match {
                     var gvi3 = 0;
@@ -484,8 +562,11 @@ impl TyChecker {
             var has_wildcard = false;
             var covered = empty_str_vec2();
             var i = 0;
+            let moves_start = self.snapshot_moved_state();
+            var moves_after = copy_moved_state(&moves_start);
             while i < arms.length() {
                 let arm = arms.get(i);
+                self.restore_moved_state(copy_moved_state(&moves_start));
 
                 self.push_scope();
                 if arm.variant_name == "_" {
@@ -519,10 +600,13 @@ impl TyChecker {
                         fj = fj + 1;
                     }
                 }
+                let leaves = stmts_always_exit_chk(&arm.body);
                 self.check_block(arm.body);
                 self.pop_scope();
+                if !leaves { self.join_moved(&moves_after); }
                 i = i + 1;
             }
+            self.restore_moved_state(moves_after);
             if !has_wildcard {
                 let implementers = self.sealed_implementers(iface_name);
                 var vi = 0;

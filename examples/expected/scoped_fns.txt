@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+audio level 4 then audio level 4
+video level 200
+audio level 4
+video level 200
+200

@@ -26,13 +26,17 @@ impl TyChecker {
             if let Some { value: _ss } = self.fn_sigs.get(spec) { return spec + margs; }
         }
         let hoisted = tbase + "__" + mbase;
-        if let Some { value: _hs } = self.fn_sigs.get(hoisted) { return hoisted + targs + margs; }
+        if let Some { value: _hs } = self.fn_sigs.get(hoisted) { return hoisted + margs; }
         if let Some { value: _hg } = self.generic_fn_templates.get(hoisted) { return hoisted + targs + margs; }
         return "";
     }
 
     fn check_static_call(&mut self, type_name: String, method: String, args: Vec<Expr>) -> Ty {
-        let arg_tys = self.check_args_lambda_aware(args);
+        var wants = empty_ty_vec();
+        if self.has_open_variant(&args) {
+            if let Some { value: known } = self.static_methods.get(type_name + "#" + method) { wants = known.param_types; }
+        }
+        let arg_tys = self.check_args_wanting(&args, &wants);
         return self.check_static_call_typed(type_name, method, args, arg_tys);
     }
 
@@ -71,6 +75,7 @@ impl TyChecker {
                         let expected = m.param_types.get(i);
                         let got = arg_tys.get(i);
                         let gn = ty_name(got);
+                        self.refuse_null(expected, &args.get(i), "argument {i + 1} to '" + method + "'");
                         if expected != "?" && gn != "?" && self.is_arg_type_mismatch(expected, gn) {
                             self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + method + "' expects " + expected + ", got " + gn);
                         }
@@ -121,6 +126,7 @@ impl TyChecker {
                         let sexpected = sm2.param_types.get(si2);
                         let sgot = arg_tys.get(si2);
                         let sgn = ty_name(sgot);
+                        self.refuse_null(sexpected, &args.get(si2), "argument {si2 + 1} to '" + type_name + "::new'");
                         if sexpected != "?" && sgn != "?" && self.is_arg_type_mismatch(sexpected, sgn) {
                             self.error_at_arg(&args, si2, "argument " + JString::valueOf(si2 + 1) + " to '" + type_name + "::new' expects " + sexpected + ", got " + sgn);
                         }
@@ -156,6 +162,7 @@ impl TyChecker {
                     let got = arg_tys.get(i);
                     let en = ty_name(expected);
                     let gn = ty_name(got);
+                    self.refuse_null(en, &args.get(i), "argument {i + 1} to '" + overload_shown(method) + "'");
                     if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
                         self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(method) + "' expects " + en + ", got " + gn);
                     }
@@ -237,23 +244,37 @@ impl TyChecker {
             self.error("empty array literal not supported (element type can't be inferred)");
             return TyUnknown;
         }
-        let first_ty = self.check_expr(elements.get(0));
-        let first_name = ty_name(first_ty);
-        var i = 1;
+        // a `null` or a `T?` among the elements makes the whole array hold `T?`
+        var base = "?";
+        var may_be_null = false;
+        var i = 0;
         while i < elements.length() {
             let t = self.check_expr(elements.get(i));
-            let n = ty_name(t);
-            if n != "?" && first_name != "?" && n != first_name {
-                self.error("array elements must all have the same type, expected " + first_name + ", got " + n);
+            var n = ty_name(t);
+            match elements.get(i) {
+                NullLit => { may_be_null = true; n = "?"; }
+                _ => {}
+            }
+            if is_nullable_type_name(n) { may_be_null = true; n = strip_nullable(n); }
+            if n != "?" {
+                if base == "?" { base = n; }
+                else if n != base {
+                    self.error("array elements must all have the same type, expected " + base + ", got " + n);
+                }
             }
             i = i + 1;
         }
-        return TyStruct { name: "[" + first_name + "]" };
+        if may_be_null && base != "?" { return TyStruct { name: "[" + base + "?]" }; }
+        return TyStruct { name: "[" + base + "]" };
     }
 
     fn check_array_repeat(&mut self, value: &Expr, count: &Expr) -> Ty {
         let vt = self.check_expr(value);
-        let vn = ty_name(vt);
+        var vn = ty_name(vt);
+        match value {
+            NullLit => { vn = "?"; }
+            _ => {}
+        }
         let ct = self.check_expr(count);
         let cn = ty_name(ct);
         if cn != "Int" && cn != "?" {
@@ -451,8 +472,10 @@ impl TyChecker {
             let an = ty_name(at);
             if an == "?" {
                 self.vars.register(var_name, TyUnknown);
+            } else if is_vec_type_name_chk(an) {
+                self.vars.register(var_name, ty_from_name(mono_arg(an)));
             } else if !is_array_type_name(an) {
-                self.error("'for x in ...' needs a range (a..b) or an array, got " + an);
+                self.error("'for x in ...' needs a range (a..b), an array or a Vec, got " + an);
                 self.vars.register(var_name, TyUnknown);
             } else {
                 self.vars.register(var_name, ty_from_name(array_elem_type_name(an)));
@@ -512,7 +535,8 @@ impl TyChecker {
             return ty_from_name(vn);
         }
         let elem = array_elem_type_name(an);
-        if vn != "?" && elem != vn {
+        self.refuse_null(elem, value, "an element of this array");
+        if vn != "?" && self.is_arg_type_mismatch(elem, vn) {
             self.error("cannot assign " + vn + " to array element of type " + elem);
         }
         return ty_from_name(vn);
@@ -663,6 +687,9 @@ impl TyChecker {
             let vt0 = self.check_expr(value);
             return ty_from_name(ty_name(vt0));
         }
+        if let Some { value: frozen } = self.value_structs.get(on) {
+            self.error("cannot assign to '" + field + "' -- '" + on + "' is a value struct, which never changes after creation; make a new '" + on + "' and store that instead");
+        }
         self.ensure_instantiated(on);
         let found = self.structs.get(on);
         if let Some { value: info } = found {
@@ -694,7 +721,8 @@ impl TyChecker {
                 }
             }
             if !handled_variant_assign {
-                vt = self.check_expr(value);
+                vt = self.check_wanting(value, ft);
+                self.refuse_null(ft, value, "field '" + field + "'");
             }
             let vn = ty_name(vt);
             if ft == "?" {

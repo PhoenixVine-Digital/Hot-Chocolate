@@ -1,0 +1,45 @@
+// Must not compile: `null` where the type is not `T?`, and a value that is nothing.
+use vec;
+
+struct Player { name: String }
+
+fn greet(name: String) {}
+
+fn quiet() {}
+
+fn main() {
+    let count: Int = null;
+
+    var title = "a";
+    title = null;
+
+    var player = Player { name: null };
+    player.name = null;
+
+    greet(null);
+
+    var names = vec_of("a");
+    names.push(null);
+
+    var list = ["a"];
+    list[0] = null;
+
+    let first = print(1);
+    let second = quiet();
+    let third = names.push("b");
+}
+
+// A static, and a call through an interface (whose arguments used not to be checked at all).
+static HEADLINE: String = null;
+
+interface Named { fn take(&self, text: String) -> Int; }
+
+struct Label {}
+
+impl Named for Label { fn take(&self, text: String) -> Int { return text.length(); } }
+
+fn through(n: dyn Named) {
+    n.take(null);
+    n.take(5);
+    n.take();
+}

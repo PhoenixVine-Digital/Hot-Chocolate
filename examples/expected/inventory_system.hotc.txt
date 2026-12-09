@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+=== RPG Inventory & Stat System ===
+Equipped Item ID: 1
+Item Final Power (with rarity bonus): 100
+Total Character Power: 150
+Status: The item is light and easy to wield.

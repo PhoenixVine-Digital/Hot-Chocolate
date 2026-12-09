@@ -1,0 +1,21 @@
+compile: ok
+exit: 0
+--- stdout
+12,40,12
+105,112,103,140,112
+true
+false
+3
+-1
+72
+3,5,12,12,40
+9,4,2
+3 pear apple kiwi
+PEAR KIWI
+true
+false
+2
+fig pear kiwi apple
+Zebra apple pear
+apple pear shield sword
+20000 true

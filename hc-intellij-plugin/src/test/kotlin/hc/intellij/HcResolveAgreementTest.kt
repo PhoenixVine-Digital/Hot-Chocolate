@@ -1,6 +1,8 @@
 package hc.intellij
 
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiPolyVariantReference
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.io.File
@@ -72,12 +74,21 @@ class HcResolveAgreementTest : BasePlatformTestCase() {
             if (generateSequence(ref.parent) { it.parent }.takeWhile { it !is com.intellij.psi.PsiFile }
                     .any { it.node?.elementType == HCElementTypes.ANNOTATION }) continue
             t.uses++
-            val target = ref.references.firstOrNull()?.resolve()
-            if (target != null) { t.resolved++; continue }
+            val found = ref.references.firstOrNull()
+            if (found?.resolve() != null) { t.resolved++; continue }
+            // inside generic code the compiler picks an overload per type argument, so there is no one answer: offering the
+            // choice is right there, and only there
+            if (found is PsiPolyVariantReference && found.multiResolve(false).size > 1 && isInGenericCode(ref)) { t.resolved++; continue }
             if (ident.text !in declared) continue
             val line = file.viewProvider.document?.getLineNumber(ref.textOffset)?.plus(1)
             t.failures.append("${name}:$line  '${ident.text}' is declared in the file but does not resolve\n")
         }
+    }
+
+    private fun isInGenericCode(el: PsiElement): Boolean = generateSequence(el.parent) { it.parent }.takeWhile { it !is com.intellij.psi.PsiFile }.any {
+        val type = it.node?.elementType
+        (type == HCElementTypes.IMPL_DECL && it.text.substringBefore('{').contains('<')) ||
+            (type == HCElementTypes.FN_DECL && it.text.substringBefore('(').contains('<'))
     }
 
     private fun report(label: String, t: Tally) {

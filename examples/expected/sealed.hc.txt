@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+12
+9
+200
+3000

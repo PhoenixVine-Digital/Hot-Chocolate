@@ -20,6 +20,7 @@ class HcStdlibSuggestInspection : LocalInspectionTool() {
     override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean): PsiElementVisitor = object : PsiElementVisitor() {
         override fun visitFile(file: PsiFile) {
             if (file.language != HCLanguage) return
+            if (file.virtualFile?.parent?.name == "stdlib") return // the stdlib's own externs are what the advice points at
             val text = file.text
             val externs = externsOf(text)
             if (externs.isEmpty()) return
@@ -66,6 +67,11 @@ class HcStdlibSuggestInspection : LocalInspectionTool() {
     // `params` is null for an `auto` declaration or an overloaded one: then only a method with a single Java signature is safe to name.
     fun replacementFor(javaClass: String, method: String, params: List<String>?): Replacement? {
         if (javaClass == "java.lang.Math") {
+            if (method == "asin" || method == "acos") {
+                // `math` has one name for both widths
+                if (params == null || params == listOf("Double")) return Replacement(method, "math", true)
+                return if (params == listOf("Float")) Replacement("${method}_float", "math", true) else null
+            }
             if (method in DOUBLE_ONLY) {
                 // these Java methods take only `double`
                 return if (params == null || params.all { it == "Double" }) Replacement("${method}_double", "mathx", true)
@@ -90,6 +96,10 @@ class HcStdlibSuggestInspection : LocalInspectionTool() {
         if (javaClass == "java.lang.Thread" && method == "sleep") return Replacement("time_sleep_ms", "time", params == listOf("Long"))
         if (javaClass == "java.lang.Integer" && method == "parseInt") return Replacement("str_parse_int", "strings", false, "-- it answers an Option instead of throwing")
         if (javaClass == "java.lang.Double" && method == "parseDouble") return Replacement("str_parse_double", "strings", false, "-- it answers an Option instead of throwing")
+        if (javaClass == "javax.imageio.ImageIO" && method == "write") return Replacement("image_save_png", "image", false, "-- for a PNG: it takes the pixels instead of a BufferedImage")
+        if (javaClass == "java.awt.FileDialog" && method == "new") return Replacement("dialog_open_file", "dialogs", false, "(or dialog_save_file) -- one call that waits and answers an Option")
+        if (javaClass == "java.time.LocalTime" && method == "now") return Replacement("time_format_local", "time", false, "-- or time_hour(time_local_ms(time_now_ms())) for the numbers")
+        if (javaClass == "java.time.LocalDate" && method == "now") return Replacement("date_today_local", "time", false, "-- it answers the stdlib's Date")
         return null
     }
 

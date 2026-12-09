@@ -1,0 +1,15 @@
+compile: failed (1)
+--- compiler
+examples/type_hole_error.hotc:11: cannot return Square: the declared return type is Circle
+    11 | return Square { side: 1 };   // error: returns another struct
+examples/type_hole_error.hotc:15: cannot return [String]: the declared return type is [Int]
+    15 | return ["a"];                // error: returns an array of another kind
+examples/type_hole_error.hotc:23: cannot assign Square to 'c' of declared type Circle
+    23 | let c: Circle = Square { side: 2 };   // error: declared one struct, given another
+             ^
+examples/type_hole_error.hotc:24: no method 'twice' on 'Bool', and the function 'twice' takes Int first
+    24 | print(true.twice());                  // error: 'twice' takes an Int first
+                    ^^^^^
+examples/type_hole_error.hotc:25: no method 'twice' on 'Int', and the function 'twice' takes 1 args, not 2 (counting the one before the dot)
+    25 | print(5.twice(1));                    // error: one argument too many
+                 ^^^^^

@@ -72,7 +72,7 @@ pub fn run_doc_cli(args: [String], off: Int, target: Int, explain_schedule: Bool
     } else {
         dprog = parse_source_file(doc_path);
     }
-    dprog = merge_program(resolve_stdlib_modules(dprog.uses, target), dprog);
+    dprog = merge_program(resolve_stdlib_for(&dprog, target), dprog);
     dprog = strip_dev_code(dprog, dev_mode);
     dprog = fold_consts(dprog);
     let dname0 = base_name_no_ext(doc_path);

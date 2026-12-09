@@ -4,7 +4,7 @@
 
 How it works: before registration, `resolve_overload_names` (`selfhost/codegen/CodegenProgram.hotc`) gives each member of a set an internal name made of its parameter types (`button~String,Int`, static `button~s~String`); `resolve_fn_overload_names` does the same for free functions. For each call the checker picks a member (`pick_overload`, `selfhost/checker/CheckerFns.hotc`) and records the rewritten call in the same table UFCS uses, which the code generator already reads. A name with one method is untouched. Stack traces and Java callers see the internal names.
 
-Refused for now: generic functions and methods; annotated, `@must_use`, `@dev`, `@deterministic` and `@gpu` functions; `main`; named arguments; methods of generic types; interface methods; annotated methods; `toString`/`equals`/`hashCode`/`hash`/`eq`/`compare`/`close`/operator names; method references to an overloaded name; `?.` calls; calls from inside a method of a generic type (the code generator copies those bodies itself).
+Refused for now: generic functions and methods; annotated, `@must_use`, `@dev`, `@deterministic` and `@gpu` functions; `main`; named arguments; methods of generic types; interface methods; annotated methods; `toString`/`equals`/`hashCode`/`hash`/`eq`/`compare`/`close`/operator names; method references to an overloaded name; `?.` calls.
 
 The maths names (`abs`, `min`, `max`, `clamp`, `sqrt`, `sin`, `cos`, `tan`, `acos` in `math`; `sign`, `atan2`, `pow`, `exp` in `mathx`) step aside for a program's own function of the same name (`drop_shadowed_math_names`, `selfhost/Driver.hotc`). Left typed on purpose: `floor`/`ceil`/`round` (`floor_int` answers an `Int`, `floor_double` a `Double`) and `wrap_int`/`wrap_float` (they take different things).
 

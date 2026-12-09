@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- compiler
+warning: systems 'Move' and 'Watcher' both touch component 'Transform' (at least one writes it) -- forced to run sequentially, can't be scheduled in parallel
+--- stdout
+1 2
+2 4

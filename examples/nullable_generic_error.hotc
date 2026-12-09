@@ -1,0 +1,10 @@
+// Must not compile: a generic argument cannot be nullable, use Option<T> for a value that may be missing.
+use vec;
+
+fn wrap(s: String?) {
+    var v = vec_of(s);
+}
+
+fn main() {
+    wrap(null);
+}

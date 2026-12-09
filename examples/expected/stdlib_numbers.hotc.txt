@@ -1,0 +1,4 @@
+compile: ok
+exit: 0
+--- stdout
+numbers: 43 passed, 0 failed

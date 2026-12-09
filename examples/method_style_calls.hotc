@@ -8,7 +8,7 @@ interface Doubler {
 }
 
 fn main() {
-    let xs = vec_of(1);
+    var xs = vec_of(1);
     xs.push(2);
     xs.push(3);
     let doubled = xs.map(|x| x * 2);
@@ -17,7 +17,7 @@ fn main() {
     let big = doubled.filter(|x| x > 2);
     print(big.length());                                        
     print(xs.any(|x| x == 2));                                  
-    let words = vec_of("pear");
+    var words = vec_of("pear");
     words.push("fig");
     words.push("apple");
     let sorted = words.sort_by(|a, b| a.length() - b.length());

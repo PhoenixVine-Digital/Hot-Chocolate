@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+e1 transform: 1 2
+e2 transform: 9 9
+e2 health: missing
+e1 health after regen: 105
+done

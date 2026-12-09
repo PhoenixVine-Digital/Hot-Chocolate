@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+loading player.png
+loading player.png
+64
+64

@@ -1,0 +1,45 @@
+// The same particles written with `component` and `system`.
+use ecs;
+
+extern class Sys = "java.lang.System" {
+    static fn nanoTime() -> Long;
+}
+
+component Pos { x: Float, y: Float }
+component Vel { vx: Float, vy: Float }
+
+system Move {
+    fn run(p: &mut Pos, v: &mut Vel) {
+        p.x = p.x + v.vx * 0.016f;
+        p.y = p.y + v.vy * 0.016f;
+        if p.x < 0.0f || p.x > 1000.0f { v.vx = -v.vx; }
+        if p.y < 0.0f || p.y > 1000.0f { v.vy = -v.vy; }
+    }
+}
+
+fn main() {
+    let n = 200000;
+    var world = World::new();
+    var ids = [0; n];
+    for i in 0..n {
+        ids[i] = world.spawn(Pos { x: (i % 1000) as Float, y: ((i * 7) % 1000) as Float },
+                    Vel { vx: ((i % 13) - 6) as Float * 10.0f, vy: ((i % 11) - 5) as Float * 10.0f });
+    }
+    var times = [0L; 600];
+    for f in 0..600 {
+        let t0 = Sys::nanoTime();
+        world.run_all();
+        times[f] = Sys::nanoTime() - t0;
+    }
+    for f in 0..600 { print(times[f]); }
+    var sum = 0.0;
+    for i in 0..n {
+        let found: Option<Pos> = world.get(ids[i]);
+        match found {
+            Some { value } => { sum = sum + (value.x + value.y) as Double; }
+            None => { }
+        }
+    }
+    print("check {sum as Long}");
+    world.shutdown();
+}

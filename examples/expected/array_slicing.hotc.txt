@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+mid sum: 90
+mid_inclusive sum: 90
+head len: 2, head[0]: 10, head[1]: 20
+mid_chars len: 2, mid_chars[0]: b
+pts_slice len: 2, pts_slice[0].x: 2, pts_slice[1].y: 3
+done

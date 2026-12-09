@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+examples/check_mode/missing_impl.hotc:9:6: error: missing implementation of 'shout' required by interface 'Greeter'
+examples/check_mode/missing_impl.hotc:16:5: error: no method 'wave' on 'Person'

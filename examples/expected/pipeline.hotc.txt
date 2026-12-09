@@ -1,0 +1,9 @@
+compile: ok
+exit: 0
+--- stdout
+10
+8
+11
+<6>
+apple, pear, shield
+apple+pear

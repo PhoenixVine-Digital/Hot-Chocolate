@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+no security manager installed
+found: 17.0.16
+no such property

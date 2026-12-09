@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/units_derived_bad.hotc:8: '+' on 'MetersPerSecond' expects MetersPerSecond, got Meters
+    8 | let bad = v + meters(1.0f);
+                    ^

@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: examples\scoped_modules_ambiguous\main.hotc: 'Config' is declared in more than one module (lib, ui) and this file's module does not declare it -- say which with 'import <module>.Config as <Name>;' and use <Name>

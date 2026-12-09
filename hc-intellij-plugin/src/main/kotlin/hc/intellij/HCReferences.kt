@@ -241,7 +241,8 @@ internal fun filesInScope(file: PsiFile, withBundledStdlib: Boolean): List<PsiFi
     // a project outside this checkout has no `stdlib/` beside it: read the copy the plugin carries instead, so `use vec;` names still complete and resolve
     val stdlib = if (stdlibDir != null) stdlibDir.files.filter { it !== file && it.language == HCLanguage } else if (withBundledStdlib) bundledStdlibFiles(file.project) else emptyList()
     val extra = gradleSourceDirFiles(file).filter { it !== file && sameDir.none { s -> s === it } && stdlib.none { s -> s === it } }
-    return listOf(file) + sameDir + stdlib + extra
+    // the stdlib last: a program's own declaration wins over a library one of the same name, as in the compiler
+    return listOf(file) + sameDir + extra + stdlib
 }
 
 // The OTHER source files compiled together with `file`: same-directory siblings plus the extra `sourceDirs` roots

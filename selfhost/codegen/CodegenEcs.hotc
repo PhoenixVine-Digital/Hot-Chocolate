@@ -78,7 +78,7 @@ pub fn synthesize_archetype_struct_ecs(sig: Vec<String>) -> StructDecl {
         i = i + 1;
     }
     fields.push(Param { name: "__id", type_name: "Int", is_ref: false, is_mut_ref: false });
-    return StructDecl { name: archetype_struct_name_ecs(&sig), type_param: none_string2(), fields: fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2() };
+    return StructDecl { name: archetype_struct_name_ecs(&sig), type_param: none_string2(), fields: fields, is_arena: false, module_name: none_string2(), super_class: none_string2(), type_param2: none_string2(), is_value: false };
 }
 
 pub fn synthesize_archetype_static_ecs(sig: Vec<String>, structs: &Vec<StructDecl>, id: Int) -> StaticDecl {
@@ -239,6 +239,28 @@ pub fn changed_components_of_system_ecs(run_params: &Vec<Param>) -> Vec<String> 
     return out;
 }
 
+// The components some system filters with `Changed<T>`. Only these have their flags set and reset while systems run:
+// nothing else reads a flag, and doing it for every component cost a write per `&mut` component per entity per frame.
+pub fn changed_tracked_components_ecs(systems: &Vec<SystemDecl>) -> Vec<String> {
+    var out = empty_str_vec4();
+    var si = 0;
+    while si < systems.length() {
+        let wanted = changed_components_of_system_ecs(&systems.get(si).run_params);
+        var wi = 0;
+        while wi < wanted.length() {
+            if str_vec_index_of_ecs(&out, wanted.get(wi)) == -1 { out.push(wanted.get(wi)); }
+            wi = wi + 1;
+        }
+        si = si + 1;
+    }
+    return out;
+}
+
+// the local holding one component column's array while a system walks an archetype
+pub fn column_local_name_ecs(loop_idx: Int, idx: Int) -> String {
+    return "__ecs_col" + JString::valueOf(loop_idx) + "_" + JString::valueOf(idx);
+}
+
 pub fn synthesize_system_fn_ecs(sysd: SystemDecl) -> FnDecl {
     return FnDecl { name: system_fn_name_ecs(sysd.name), params: real_run_params_ecs(&sysd.run_params), ret_type: none_string2(), body: sysd.run_body, type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
@@ -247,7 +269,7 @@ pub fn resource_field_name_ecs(resource_name: String) -> String {
     return "__resource_" + resource_name;
 }
 
-pub fn synthesize_system_call_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, static_name: String, loop_var: String, resource_names: &Vec<String>) -> Vec<Stmt> {
+pub fn synthesize_system_call_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, static_name: String, loop_var: String, loop_idx: Int, resource_names: &Vec<String>, tracked: &Vec<String>) -> Vec<Stmt> {
     var call_args = empty_expr_vec_cg();
     let real_params = real_run_params_ecs(&sysd.run_params);
     var mark_stmts = empty_stmt_vec2();
@@ -262,10 +284,8 @@ pub fn synthesize_system_call_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, st
             call_args.push(StructLit { name: "Entity", field_names: vec_of("id"), field_values: vec_of(eid_get), generic_base: none_string2() });
         } else {
             let idx = str_vec_index_of_ecs(sig, p.type_name);
-            let field_name = archetype_field_name_ecs(idx);
-            let row_get = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: field_name }, method: "get", args: vec_of(Ident { name: loop_var }) };
-            call_args.push(row_get);
-            if p.is_mut_ref {
+            call_args.push(Index { arr: Ident { name: column_local_name_ecs(loop_idx, idx) }, index: Ident { name: loop_var } });
+            if p.is_mut_ref && str_vec_index_of_ecs(tracked, p.type_name) != -1 {
                 var mark_args = vec_of(Ident { name: loop_var });
                 mark_args.push(BoolLit { value: true });
                 let mark = ExprStmt { expr: MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_changed_name_ecs(idx) }, method: "set", args: mark_args }, line: 0 };
@@ -280,11 +300,11 @@ pub fn synthesize_system_call_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, st
     return out;
 }
 
-pub fn synthesize_archetype_loop_stmt_ecs(sysd: &SystemDecl, sig: &Vec<String>, loop_idx: Int, resource_names: &Vec<String>) -> Stmt {
+pub fn synthesize_archetype_loop_stmts_ecs(sysd: &SystemDecl, sig: &Vec<String>, loop_idx: Int, resource_names: &Vec<String>, tracked: &Vec<String>) -> Vec<Stmt> {
     let static_name = archetype_static_name_ecs(sig);
     let loop_var = "__ecs_row" + JString::valueOf(loop_idx);
     let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: "entities" }, method: "length", args: empty_expr_vec_cg() };
-    let call_stmts = synthesize_system_call_stmts_ecs(sysd, sig, static_name, loop_var, resource_names);
+    let call_stmts = synthesize_system_call_stmts_ecs(sysd, sig, static_name, loop_var, loop_idx, resource_names, tracked);
     let changed_names = changed_components_of_system_ecs(&sysd.run_params);
     var body_stmts = empty_stmt_vec2();
     if changed_names.length() > 0 {
@@ -300,7 +320,23 @@ pub fn synthesize_archetype_loop_stmt_ecs(sysd: &SystemDecl, sig: &Vec<String>, 
     } else {
         body_stmts = call_stmts;
     }
-    return For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: body_stmts, line: 0 };
+    // each column's array is fetched once: nothing moves rows while systems run (adds, removes and despawns are queued)
+    var out = empty_stmt_vec2();
+    var fetched = empty_str_vec4();
+    let real_params = real_run_params_ecs(&sysd.run_params);
+    var pi = 0;
+    while pi < real_params.length() {
+        let type_name = real_params.get(pi).type_name;
+        pi = pi + 1;
+        let idx = str_vec_index_of_ecs(sig, type_name);
+        if idx == -1 || str_vec_index_of_ecs(resource_names, type_name) != -1 || type_name == "Entity" { continue; }
+        if str_vec_index_of_ecs(&fetched, type_name) != -1 { continue; }
+        fetched.push(type_name);
+        let column = FieldAccess { obj: FieldAccess { obj: Ident { name: static_name }, field: archetype_field_name_ecs(idx) }, field: "data" };
+        out.push(Let { name: column_local_name_ecs(loop_idx, idx), mutable: false, init: column, declared_type: none_string2(), line: 0 });
+    }
+    out.push(For { var_name: loop_var, is_range: true, range_start: IntLit { value: 0 }, range_end: n_expr, inclusive: false, arr_expr: IntLit { value: 0 }, body: body_stmts, line: 0 });
+    return out;
 }
 
 pub fn any_system_profiled_ecs(systems: &Vec<SystemDecl>) -> Bool {
@@ -329,7 +365,7 @@ pub fn synthesize_profile_clock_extern_ecs() -> ExternClassDecl {
     return ExternClassDecl { name: "__ProfileClock", binary_name: "java.lang.System", methods: vec_of(m), fields: fields, is_interface: false };
 }
 
-pub fn build_system_dispatch_body_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>) -> Vec<Stmt> {
+pub fn build_system_dispatch_body_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>, tracked: &Vec<String>) -> Vec<Stmt> {
 
     var inner_body = empty_stmt_vec2();
     if profiled {
@@ -344,7 +380,9 @@ pub fn build_system_dispatch_body_ecs(sysd: &SystemDecl, archetype_signatures: &
         let sig = archetype_signatures.get(ai);
 
         if sig_has_all_ecs(&sig, &needed) && !sig_has_any_ecs(&sig, &excluded) {
-            inner_body.push(synthesize_archetype_loop_stmt_ecs(sysd, &sig, loop_idx, resource_names));
+            let loop_stmts = synthesize_archetype_loop_stmts_ecs(sysd, &sig, loop_idx, resource_names, tracked);
+            var li = 0;
+            while li < loop_stmts.length() { inner_body.push(loop_stmts.get(li)); li = li + 1; }
             loop_idx = loop_idx + 1;
         }
         ai = ai + 1;
@@ -379,11 +417,11 @@ pub fn system_dispatch_fn_name_ecs(sys_name: String) -> String {
     return "__system_" + sys_name + "_dispatch";
 }
 
-pub fn synthesize_system_dispatch_fn_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>) -> FnDecl {
-    return FnDecl { name: system_dispatch_fn_name_ecs(sysd.name), params: empty_param_vec2(), ret_type: some_string2("String"), body: build_system_dispatch_body_ecs(sysd, archetype_signatures, profiled, group_size, resource_names), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
+pub fn synthesize_system_dispatch_fn_ecs(sysd: &SystemDecl, archetype_signatures: &Vec<Vec<String>>, profiled: Bool, group_size: Int, resource_names: &Vec<String>, tracked: &Vec<String>) -> FnDecl {
+    return FnDecl { name: system_dispatch_fn_name_ecs(sysd.name), params: empty_param_vec2(), ret_type: some_string2("String"), body: build_system_dispatch_body_ecs(sysd, archetype_signatures, profiled, group_size, resource_names, tracked), type_param: none_string2(), type_bounds: empty_str_vec4(), self_is_mut: false, self_consumes: false, type_param2: none_string2(), type_bounds2: empty_str_vec4() };
 }
 
-pub fn build_reset_changed_stmts_ecs(archetype_signatures: &Vec<Vec<String>>) -> Vec<Stmt> {
+pub fn build_reset_changed_stmts_ecs(archetype_signatures: &Vec<Vec<String>>, tracked: &Vec<String>) -> Vec<Stmt> {
     var stmts = empty_stmt_vec2();
     var ai = 0;
     while ai < archetype_signatures.length() {
@@ -391,6 +429,7 @@ pub fn build_reset_changed_stmts_ecs(archetype_signatures: &Vec<Vec<String>>) ->
         let static_name = archetype_static_name_ecs(&sig);
         var ci = 0;
         while ci < sig.length() {
+            if str_vec_index_of_ecs(tracked, sig.get(ci)) == -1 { ci = ci + 1; continue; }
             let field_name = archetype_field_changed_name_ecs(ci);
             let loop_var = "__ecs_clear" + JString::valueOf(ai) + "_" + JString::valueOf(ci);
             let n_expr = MethodCall { recv: FieldAccess { obj: Ident { name: static_name }, field: field_name }, method: "length", args: empty_expr_vec_cg() };

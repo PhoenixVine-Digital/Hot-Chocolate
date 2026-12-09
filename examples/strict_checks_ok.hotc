@@ -1,0 +1,85 @@
+// Close to what strict_checks_error.hotc refuses, and all valid.
+use vec;
+
+enum Step { Go, Stop }
+
+struct Tally { n: Int }
+
+impl Tally {
+    fn peek(&self) -> Int { return self.n; }
+    fn finish(self) -> Int { return self.n; }
+}
+
+fn every_path(step: Step) -> String {
+    match step {
+        Go => { return "go"; }
+        Stop => { return "stop"; }
+    }
+}
+
+fn forever(limit: Int) -> Int {
+    var i = 0;
+    while true {
+        if i == limit { return i; }
+        i = i + 1;
+    }
+}
+
+fn clamp_once(x: Int) -> Int {
+    var x = x;
+    if x > 10 { x = 10; }
+    return x;
+}
+
+fn maybe(flag: Bool) -> String? {
+    if flag { return "yes"; }
+    return null;
+}
+
+fn grow(v: &mut Vec<Int>) { v.push(2); }
+
+fn take(t: Tally) -> Int { return t.n; }
+
+// the arms are alternatives, so each may hand the value on, and one that returns does not take it from what follows
+fn arms(step: Step) -> Int {
+    let t = Tally { n: 5 };
+    match step {
+        Go => { return take(t); }
+        Stop => {}
+    }
+    return take(t);
+}
+
+fn leaves_at_once() -> Int {
+    let t = Tally { n: 4 };
+    var i = 0;
+    while i < 3 {
+        if i == 0 { return take(t); }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn main() {
+    print(every_path(Go));
+    print(forever(3));
+    print(clamp_once(99));
+    print(maybe(false) ?: "none");
+    print(1 == 1.0);
+    print(2L != 2.5);
+    let t = Tally { n: 7 };
+    print(t.peek());
+    print(t.finish());
+    var v = vec_of(1);
+    v.push(2);
+    grow(&mut v);
+    print(v.length());
+    print(arms(Go) + arms(Stop));
+    print(leaves_at_once());
+    var i = 0;
+    while i < 2 {
+        let fresh = Tally { n: i };
+        print(take(fresh));
+        i = i + 1;
+    }
+}

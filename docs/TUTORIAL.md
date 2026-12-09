@@ -65,8 +65,20 @@ CLI you'll use everywhere below. Two commands matter:
 
 ```bash
 hotchocolate run my_program.hc              # compile + run immediately
-hotchocolate build my_program.hc out_dir     # compile to .class files in out_dir
+hotchocolate build my_program.hc out        # compile into the folder "out"
 ```
+
+What `build` writes runs with plain Java, without the compiler: `java -cp out my_program`. The folder is `out` if you name none.
+`build` never empties it, so a class you have since renamed or removed stays there until you delete the folder.
+A program with no `fn main` (a library) builds too; there is just nothing to run. `hotchocolate --help` lists every command.
+
+Anything after `--` goes to the program, and `run` exits with the program's own exit code, so a script can tell that it failed:
+
+```bash
+hotchocolate run my_program.hc -- first "second word"
+```
+
+`main` is either `fn main()` or, to read those arguments, `fn main(args: [String])`.
 
 `run` also accepts a *directory* instead of a single file — every `.hc` file
 found anywhere under it (recursively) gets compiled together as one program,
@@ -139,14 +151,17 @@ There's no `Char` type (a real, documented gap — see ARCHITECTURE.md's Java
 interop section for the workaround: `.substring(i, i+1)` instead of
 `.charAt(i)`).
 
-**One important difference from Java/Kotlin**: `Int op Long`, `Int op
-Float`, etc. never implicitly convert. `1 + 1.0` is a compile error — cast
-explicitly with `as`:
+**Numbers convert in one case only.** In arithmetic and comparisons, if one side
+is a `Float` or a `Double`, the other side is converted to match, with `Double`
+winning: `1 + 2.5` is `3.5`. Everything else needs an explicit cast with `as`:
+`Int` mixed with `Long` is a compile error, and so is passing or assigning an
+`Int` where a `Double` is expected.
 
 ```
-let x = 5;
-let y = 2.5;
-let z = (x as Double) + y;
+let n = 5;
+let big = 10000000000L;
+let sum = (n as Long) + big;
+let half: Double = n as Double;
 ```
 
 ## 4. Functions
@@ -173,6 +188,18 @@ fn main() {
   the way Rust has for whole function bodies — see section 5 for the
   smaller-scoped `if`/`match`-as-expression feature that *does* work that
   way for single branches).
+- A function that returns something has to do so on every path: an `if` without
+  an `else`, or a `match` on numbers without a `_` arm, can fall off the end
+  and is refused.
+- Only a `var` can be assigned again. Parameters, loop variables and names bound
+  by a pattern cannot; write `var x = x;` first if you want to change one.
+- A method that takes `&mut self`, such as `push`, needs something that may change:
+  a `var`, an `&mut` parameter or `&mut self`. A `let` or a name bound by a
+  pattern has to be copied into a `var` first.
+- A value handed over inside a loop is gone the next time round, so that is an
+  error too: pass it by reference with `&`.
+- Names are used once: two parameters, fields or variants of the same name are
+  an error.
 
 ## 5. Control flow
 
@@ -210,6 +237,19 @@ fn main() {
 }
 ```
 
+`for` also walks a `Vec`, reading it as `while i < v.length()` would, so
+elements pushed during the loop are visited as well:
+
+```
+for item in inventory {
+    total += item.count;
+}
+```
+
+`+=`, `-=`, `*=`, `/=` and `%=` change a `var` or one of its fields or elements.
+`a += b` means `a = a + b`, so the target may not contain a call: write
+`let i = next(); counts[i] += 1;`.
+
 ### `if`/`match` as values
 
 `if` and `match` (see section 10) can *also* be used as expressions — not
@@ -224,12 +264,15 @@ fn main() {
 }
 ```
 
-Note the semicolons *inside* the braces — each branch is still an ordinary
-`{ ... }` statement block under the hood, just restricted to holding exactly
-one bare expression statement. This isn't full "last expression in any
-block is its value" the way Rust does it (that would need a bigger grammar
-change) — it's closer to Kotlin's `if` expression. A branch with more than
-one statement, or a missing `else`, is a compile error.
+Each branch holds exactly one expression, and the `;` after it may be left off.
+That rules out `let`, `return` and `throw` inside a branch: use the ordinary
+statement form when a branch has more to do. An `if` used this way needs an
+`else`, a `match` on numbers or text needs a `_` arm, and every branch has to
+give the same type (or that type and `null`). `if let` works too:
+
+```
+let bonus = if let Some { value } = found { value } else { 0 };
+```
 
 ## 6. Structs
 
@@ -254,6 +297,36 @@ fn main() {
 - Fields are read with plain `.field` access, same as any C-family language.
 - A struct compiles to a real, plain JVM class with public fields — nothing
   magic happens at the bytecode level.
+
+### Value structs
+
+For small bundles of numbers (vectors, colours, grid positions), write `value struct`:
+
+```hc
+value struct V3 { x: Float, y: Float, z: Float }
+
+struct Body { pos: V3, vel: V3 }
+
+fn add(a: &V3, b: &V3) -> V3 {
+    return V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+}
+
+// b.pos = add(&b.pos, &b.vel);   fine: stores a new V3
+// b.pos.x = 5.0f;                error: a V3 never changes
+```
+
+* A value struct never changes after it is made. To change one, make another and store it.
+* `==` compares what is inside, not whether it is the same object. Writing your own `eq` method replaces that.
+* A struct or component that holds one stores its numbers directly inside itself, so storing a new `V3` in a field costs no memory allocation to keep.
+* It can hold numbers, `Bool`, `Char`, `String` and other value structs. It cannot be generic or extend a class.
+
+Arrays are flattened too. A `[V3]`, and so a `Vec<V3>`, keeps all the `x`s side by side, then the `y`s and the `z`s, instead of one object per element. It is used like any other array.
+
+Where this does not (yet) apply: enum variant fields, nullable fields (`V3?`), generic structs' fields, a value struct inside another value struct (outside arrays), and any program that uses `hotstate`. There a value struct behaves the same but is stored as an ordinary object.
+
+Java code and reflection see the stored numbers rather than your types: a flattened field is `pos$x`, `pos$y`, `pos$z`, and a `[V3]` is a generated `V3$Array` class, not a `V3[]`, so don't declare an `extern` method that takes or returns one. A Java collection such as `java.util.HashMap` still compares value structs by identity, so don't use one as a key there.
+
+---
 
 ## 7. Ownership: moves and borrows
 
@@ -391,8 +464,8 @@ impl Ui {
 - Not possible (yet): overloading generic or annotated functions and methods,
   methods of a generic type, interface methods, `main`, and the method names
   the language calls itself (`toString`, `eq`, `add`, `close`, ...). Something
-  overloaded cannot take named arguments, be passed as a method reference, be
-  called with `?.`, or be called from inside a method of a generic type.
+  overloaded cannot take named arguments, be passed as a method reference, or
+  be called with `?.`.
 
 ## 9. Arrays
 
@@ -520,8 +593,20 @@ fn main() {
 struct Player { name: String, hp: Int }
 ```
 
-Type arguments are inferred from how you call/construct — you never write
-`identity<Int>(5)` yourself. You can also bound a type parameter to require
+Type arguments are inferred from how you call/construct, so you rarely write
+one. What the arguments cannot tell comes from where the result goes: a
+declared `let`, a `return`, an assignment, a struct field, or a parameter of a
+plain function:
+
+```
+let names: Vec<String> = none();        // fn none<T>() -> Vec<T>
+let w: Wrap<Int> = Wrap::empty();       // static fn empty() -> Wrap<T>
+```
+
+When neither can, write it: `none::<Int>()`, `Wrap<Int>::empty()`. A static
+method that never mentions the type parameter needs none (`Wrap::tag()`).
+
+You can also bound a type parameter to require
 an interface (`fn heal<T: Damageable>(x: &mut T)`) — see ARCHITECTURE.md's
 "Bounded generics" section once you need it.
 
@@ -741,9 +826,27 @@ A first `use` line turns off the default ones (`option`, `result`, `vec`, `regis
 
 The maths names above are one name for several types: the arguments pick the member and nothing is converted, so `sqrt(2.0)` and
 `sqrt(2.0f)` work and `sqrt(2)` is an error. `abs` `min` `max` `clamp` take `Int`, `Long`, `Float` or `Double` (`sign` takes `Int`
-or `Float`); the rest take `Float` or `Double`. The older typed names (`abs_int`, `sqrt_float`, ...) still work. If your program
-declares a function of one of these names, the library's of that name step aside and yours is the only one. A method of a generic
+or `Float`); the rest take `Float` or `Double`. The older typed names (`abs_int`, `sqrt_float`, ...) still work. A method of a generic
 type cannot call them yet; use the typed name there.
+
+### Your names win over the standard library's
+
+If your program declares a function, struct, enum, interface, static or extern name that the standard library also has, yours is
+the one your code gets. The library goes on using its own, so nothing inside it changes, and a name added to the library later
+cannot break your program.
+
+```
+use math;
+fn abs(word: String) -> String { return "|" + word + "|"; }
+```
+
+One function of your own hides every library function of that name, whatever their parameters: here `abs(-5)` is an error, not
+the library's `abs`.
+
+Two things are still "duplicate" errors:
+- the names the language itself is built on: `Vec`, `vec_of`, `Option`, `Result`, `World`, `Entity`, the `Phoenix...` types, the
+  helpers behind comprehensions and tuples, and the `rpc_` and `gpu_` functions;
+- adding a method to a library type that already has one with the same name and parameters.
 
 ## 16. `@serializable`
 

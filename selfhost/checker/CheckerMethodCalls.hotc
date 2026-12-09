@@ -120,6 +120,7 @@ impl TyChecker {
                 if picked == "" { return TyUnknown; }
                 ufcs_record(e, MethodCall { recv: recv, method: picked, args: copy_call_args(&args) });
                 let ov_result = self.check_method_call_by_type(owner, picked, copy_call_args(&args), ov_tys);
+                self.check_mutating_call(recv, owner, picked, method);
                 if let Some { value: _consumes } = self.consuming_methods.get(owner + "#" + picked) { self.move_check_consumed(recv, owner); }
                 return ov_result;
             }
@@ -178,7 +179,15 @@ impl TyChecker {
         if rn == "World" && (method == "count" || method == "ids") {
             return self.check_world_count_or_ids(method, args);
         }
-        var arg_tys = self.check_args_lambda_aware(args);
+        var wants = empty_ty_vec();
+        if rn != "?" && self.has_open_variant(&args) {
+            var owner_name = rn;
+            if is_nullable_type_name(owner_name) { owner_name = strip_nullable(owner_name); }
+            self.ensure_instantiated(owner_name);
+            self.ensure_method_instantiated(owner_name, method);
+            if let Some { value: known } = self.methods.get(owner_name + "#" + method) { wants = known.param_types; }
+        }
+        var arg_tys = self.check_args_wanting(&args, &wants);
         if rn == "?" {
             return TyUnknown;
         }
@@ -188,8 +197,45 @@ impl TyChecker {
             rn = strip_nullable(rn);
         }
         let call_result = self.check_method_call_by_type(rn, method, args, arg_tys);
+        self.check_mutating_call(recv, rn, method, method);
         if let Some { value: _consumes } = self.consuming_methods.get(rn + "#" + method) { self.move_check_consumed(recv, rn); }
         return call_result;
+    }
+
+    // A call through `dyn Interface`: the arguments have to fit what the interface declares.
+    fn check_interface_args(&mut self, shown: String, params: &Vec<Param>, args: &Vec<Expr>, arg_tys: &Vec<Ty>) {
+        if arg_tys.length() != params.length() {
+            self.error("'" + shown + "' expects {params.length()} args, got {arg_tys.length()}");
+            return;
+        }
+        var i = 0;
+        while i < params.length() {
+            let expected = params.get(i).type_name;
+            let got = ty_name(arg_tys.get(i));
+            if i < args.length() { self.refuse_null(expected, &args.get(i), "argument {i + 1} to '" + shown + "'"); }
+            if expected != "?" && got != "?" && self.is_arg_type_mismatch(expected, got) {
+                self.error("argument {i + 1} to '" + shown + "' expects " + expected + ", got " + got);
+            }
+            i = i + 1;
+        }
+    }
+
+    // `x.method()` where the method takes `&mut self` changes `x`, so `x` has to be something that may change.
+    // Call it after check_method_call_by_type: a generic type's method is only registered once first looked up.
+    fn check_mutating_call(&mut self, recv: &Expr, owner: String, member: String, written: String) {
+        if let Some { value: _mutates } = self.consuming_methods.get("&mut " + owner + "#" + member) {
+            match recv {
+                Ident { name } => {
+                    if let Some { value: _static } = self.statics.get(name) {
+                        if let Some { value: _local } = self.lookup_var_raw(name) {} else { return; }
+                    }
+                    if !self.is_mut_capable(name) {
+                        self.error("cannot call '" + written + "' on '" + name + "', which it would change -- it's not a 'var' local, an '&mut'-borrowed param, or '&mut self'");
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn check_world_add_or_remove(&mut self, method: String, args: Vec<Expr>) -> Ty {
@@ -415,6 +461,7 @@ impl TyChecker {
                 while imi < iface_methods.length() {
                     let im = iface_methods.get(imi);
                     if im.name == method {
+                        self.check_interface_args(iface_name + "." + method, &im.params, &args, &arg_tys);
                         return ty_from_name(im.ret_type);
                     }
                     imi = imi + 1;
@@ -488,6 +535,7 @@ impl TyChecker {
                     let got = arg_tys.get(i);
                     let en = ty_name(expected);
                     let gn = ty_name(got);
+                    self.refuse_null(en, &args.get(i), "argument {i + 1} to '" + overload_shown(method) + "'");
                     if en != "?" && gn != "?" && self.is_arg_type_mismatch(en, gn) {
                         self.error_at_arg(&args, i, "argument " + JString::valueOf(i + 1) + " to '" + overload_shown(method) + "' expects " + en + ", got " + gn);
                     }
@@ -600,6 +648,45 @@ impl TyChecker {
         return false;
     }
 
+    // An implementation whose signature differs from the interface's is a different method to the JVM, which would only
+    // find out when it is called.
+    fn check_impl_signature(&mut self, im: &ImplDecl, iface_name: String, required: &InterfaceMethod) {
+        var want = required.ret_type;
+        if want == "" { want = "Unit"; }
+        var problem = "";
+        var k = 0;
+        while k < im.methods.length() {
+            let m = im.methods.get(k);
+            k = k + 1;
+            if m.name != required.name { continue; }
+            let got = opt_string_or2(m.ret_type, "Unit");
+            var why = "";
+            if got != want && !got.contains("Self") && !want.contains("Self") {
+                why = "returns " + got + ", but interface '" + iface_name + "' declares " + want;
+            } else if m.params.length() != required.params.length() {
+                why = "takes {m.params.length()} parameter(s), but interface '" + iface_name + "' declares {required.params.length()}";
+            } else {
+                var p = 0;
+                while p < m.params.length() {
+                    let a = m.params.get(p).type_name;
+                    let b = required.params.get(p).type_name;
+                    if a != b && !a.contains("Self") && !b.contains("Self") {
+                        why = "takes " + a + " where interface '" + iface_name + "' declares " + b;
+                    }
+                    p = p + 1;
+                }
+            }
+            if why == "" { return; }
+            problem = why;
+        }
+        if problem == "" { return; }
+        self.cur_fn = "impl:" + iface_name + ":" + im.struct_name;
+        self.cur_line = 0;
+        self.cur_span_start = -1;
+        self.cur_span_end = -1;
+        self.error("'" + im.struct_name + "." + required.name + "' " + problem);
+    }
+
     fn check_interface_impls(&mut self, impls: &Vec<ImplDecl>, interfaces: &Vec<InterfaceDecl>) {
         var i = 0;
         while i < impls.length() {
@@ -625,6 +712,9 @@ impl TyChecker {
                                 self.cur_span_end = -1;
                                 self.error("missing implementation of '" + required.name + "' required by interface '" + iface_name + "'");
                             }
+                            var generic_iface = false;
+                            if let Some { value: _tp } = idecl.type_param { generic_iface = true; }
+                            if !generic_iface { self.check_impl_signature(&im, iface_name, &required); }
                             m = m + 1;
                         }
                     }
@@ -705,7 +795,10 @@ impl TyChecker {
     }
 
     fn check_assign(&mut self, name: String, value: &Expr) -> Ty {
-        let vt = self.check_expr(value);
+        var want = "";
+        if let Some { value: wt } = self.lookup_var_raw(name) { want = ty_name(wt); }
+        let vt = self.check_wanting(value, want);
+        self.refuse_null(want, value, "'" + name + "'");
         let vn = ty_name(vt);
         
         self.move_ctx = "let";
@@ -714,6 +807,9 @@ impl TyChecker {
         let existing = self.lookup_var_raw(name);
         if let Some { value: et } = existing {
             let en = ty_name(et);
+            if !self.is_reassignable(name) {
+                self.error("cannot assign to '" + name + "' -- only a 'var' can be reassigned, not a 'let', a parameter or a loop or pattern variable");
+            }
             if en != "?" && vn != "?" && en != vn && self.is_arg_type_mismatch(en, vn) {
                 self.error("cannot assign " + vn + " to '" + name + "' of type " + en);
             }
@@ -727,6 +823,7 @@ impl TyChecker {
             let static_existing = self.statics.get(name);
             if let Some { value: set } = static_existing {
                 let sen = ty_name(set);
+                self.refuse_null(sen, value, "static '" + name + "'");
                 if sen != "?" && vn != "?" && sen != vn {
                     self.error("cannot assign " + vn + " to '" + name + "' of type " + sen);
                 }

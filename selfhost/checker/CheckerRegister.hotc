@@ -415,7 +415,7 @@ impl TyChecker {
                 new_param_tys.push(ty_from_name(pty));
                 pi = pi + 1;
             }
-            let ret_ty_str = opt_string_or2(tmpl.ret_type, "Int");
+            let ret_ty_str = opt_string_or2(tmpl.ret_type, "Unit");
             var new_ret = substitute_field_type(ret_ty_str, found_tp, real_argfn);
             if has_tp2fn {
                 new_ret = substitute_field_type(new_ret, tp2fn, arg2fn);
@@ -436,6 +436,11 @@ impl TyChecker {
             let saved_mut_capable_scopes = self.mut_capable_scopes;
             let saved_ret_ty = self.cur_ret_ty;
             let saved_body_ret = self.body_ret_ty;
+            // where we are: errors after this belong to the caller's line, not the generic body's
+            let saved_fn = self.cur_fn;
+            let saved_line = self.cur_line;
+            let saved_span_start = self.cur_span_start;
+            let saved_span_end = self.cur_span_end;
             self.fn_mono_decls.register(name, mono_decl);
             let mono_checked = self.fn_mono_decls.get(name);
             if let Some { value: mono_decl_checked } = mono_checked { self.check_fn(mono_decl_checked); }
@@ -447,6 +452,10 @@ impl TyChecker {
             self.mut_capable_scopes = saved_mut_capable_scopes;
             self.cur_ret_ty = saved_ret_ty;
             self.body_ret_ty = saved_body_ret;
+            self.cur_fn = saved_fn;
+            self.cur_line = saved_line;
+            self.cur_span_start = saved_span_start;
+            self.cur_span_end = saved_span_end;
         }
     }
 
