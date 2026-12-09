@@ -343,15 +343,6 @@
         "second word"
       ]
     },
-    "packaged.hc": {
-      "known_bug": "a 'module' program with its own types fails to launch with IllegalAccessError"
-    },
-    "drop.hc": {
-      "known_bug": "'drop(x)' does not compile (docs/ARCHITECTURE.md, 'Destructors')"
-    },
-    "stress_test.hotc": {
-      "known_bug": "a bare '{ .. }' block inside a function does not parse"
-    },
     "collections_stress_test.hotc": {
       "why": "prints timings",
       "mask": [

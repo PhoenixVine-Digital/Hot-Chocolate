@@ -1,0 +1,13 @@
+compile: failed (1)
+--- compiler
+examples/destructors_error.hotc:18: 'p' is Plain, which has no 'fn drop(&mut self)' to run
+    18 | drop(p);
+              ^
+examples/destructors_error.hotc:22: use of moved value 'g'
+    22 | print(g.n);
+               ^
+examples/destructors_error.hotc:24: 'drop' needs a variable, as in 'drop(file)'
+    24 | drop(5);
+         ^^^^
+examples/destructors_error.hotc:24: the destructor of 'Odd' has to be written as 'fn drop(&mut self)', with no other parameters and no return value
+    24 | drop(5);

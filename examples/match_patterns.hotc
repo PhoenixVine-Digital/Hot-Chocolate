@@ -1,0 +1,52 @@
+// Match arms can name several patterns with `|`, carry a guard with `if`, and a lone name in front of a guard stands
+// for the whole value. An arm whose guard fails hands over to the next arm.
+enum Colour { Red, Green, Blue }
+
+enum Who { Person { age: Int }, Pet }
+
+fn describe(n: Int) -> String {
+    match n {
+        0 => { return "zero"; }
+        1 | 2 | 3 => { return "a few"; }
+        x if x < 0 => { return "negative"; }
+        x if x > 100 => { return "huge"; }
+        _ => { return "some"; }
+    }
+}
+
+fn warm(c: Colour) -> Bool {
+    match c {
+        Red | Green => { return true; }
+        Blue => { return false; }
+    }
+}
+
+fn age_group(w: Who) -> String {
+    match w {
+        Person { age } if age < 13 => { return "child"; }
+        Person { age } if age < 20 => { return "teenager"; }
+        Person { age } => { return "adult"; }
+        Pet => { return "pet"; }
+    }
+}
+
+fn main() {
+    print(describe(0));
+    print(describe(2));
+    print(describe(-4));
+    print(describe(500));
+    print(describe(40));
+    print(warm(Green));
+    print(warm(Blue));
+    print(age_group(Person { age: 9 }));
+    print(age_group(Person { age: 16 }));
+    print(age_group(Person { age: 64 }));
+    print(age_group(Pet));
+
+    let word = "hello";
+    match word {
+        "bye" => { print("leaving"); }
+        w if w.length() > 3 => { print(w + "!"); }
+        _ => { print("short"); }
+    }
+}

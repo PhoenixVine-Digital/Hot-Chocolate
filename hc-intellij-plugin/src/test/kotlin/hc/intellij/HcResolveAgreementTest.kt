@@ -38,6 +38,8 @@ class HcResolveAgreementTest : BasePlatformTestCase() {
         Regex("""\|([^|]*)\|""").findAll(text).forEach { m -> Regex("""[A-Za-z_][A-Za-z_0-9]*""").findAll(m.groupValues[1]).forEach { names.add(it.value) } }
         Regex("""\blet\s*\(([^)]*)\)""").findAll(text).forEach { m -> Regex("""[A-Za-z_][A-Za-z_0-9]*""").findAll(m.groupValues[1]).forEach { names.add(it.value) } }
         Regex("""\{\s*([^{}=]*?)\s*\}\s*=""").findAll(text).forEach { m -> Regex("""[A-Za-z_][A-Za-z_0-9]*""").findAll(m.groupValues[1]).forEach { names.add(it.value) } }
+        // `fn drop(&mut self)` is a destructor method, not a function: a call `drop(x)` is the builtin, which the editor does not resolve
+        names.remove("drop")
         return names
     }
 

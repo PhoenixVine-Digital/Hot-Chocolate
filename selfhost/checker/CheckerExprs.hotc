@@ -31,6 +31,44 @@ impl TyChecker {
         return "";
     }
 
+    // `Vec<Int>::new()`, or `Vec::new()` where the type comes from the declared type it is going to: an empty Vec
+    fn check_vec_new(&mut self, e: &Expr, type_name: String) -> Ty {
+        var elem = "";
+        if is_mono_name(type_name) && mono_base(type_name) == "Vec" { elem = mono_arg(type_name); }
+        else {
+            var want = self.want_ret_ty;
+            if is_nullable_type_name(want) { want = strip_nullable(want); }
+            if is_mono_name(want) && mono_base(want) == "Vec" { elem = mono_arg(want); }
+        }
+        if elem == "" || elem == "?" {
+            self.error("cannot tell what this Vec holds -- write 'Vec<Int>::new()', or give the variable a type, as in 'let v: Vec<Int> = Vec::new();'");
+            return TyUnknown;
+        }
+        var seed = NullLit;
+        var primitive = true;
+        if elem == "Int" { seed = IntLit { value: 0 }; }
+        else if elem == "Bool" { seed = BoolLit { value: false }; }
+        else if elem == "Float" { seed = FloatLit { text: "0.0" }; }
+        else if elem == "Double" { seed = DoubleLit { text: "0.0" }; }
+        else if elem == "Long" { seed = Cast { expr: IntLit { value: 0 }, target_type: "Long" }; }
+        else if elem == "Char" { seed = Cast { expr: IntLit { value: 0 }, target_type: "Char" }; }
+        else if elem == "Byte" { seed = Cast { expr: IntLit { value: 0 }, target_type: "Byte" }; }
+        else { primitive = false; }
+        let slots = ArrayRepeat { value: seed, count: IntLit { value: 4 } };
+        // an array of references starts out as nulls, and code generation is told what kind
+        if !primitive { generic_call_record(&slots, "[" + elem + "?]"); }
+        var names = empty_str_vec2();
+        names.push("data");
+        names.push("len");
+        var values = empty_expr_vec3();
+        values.push(slots);
+        values.push(IntLit { value: 0 });
+        let mono = "Vec$" + elem;
+        self.ensure_instantiated(mono);
+        ufcs_record(e, StructLit { name: mono, field_names: names, field_values: values, generic_base: none_string3() });
+        return ty_from_name(mono);
+    }
+
     fn check_static_call(&mut self, type_name: String, method: String, args: Vec<Expr>) -> Ty {
         var wants = empty_ty_vec();
         if self.has_open_variant(&args) {

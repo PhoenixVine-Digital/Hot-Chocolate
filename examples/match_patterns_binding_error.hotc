@@ -1,0 +1,9 @@
+// Must not compile: the alternatives of a `|` pattern cannot bind fields.
+enum Shape { Circle { size: Int }, Square { size: Int } }
+
+fn main() {
+    let s = Circle { size: 1 };
+    match s {
+        Circle { size } | Square { size } => { print(size); }
+    }
+}

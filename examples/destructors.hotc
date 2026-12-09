@@ -1,0 +1,51 @@
+// A destructor runs where a value goes out of scope: at the end of its block, last declared first, and before any
+// `return`, `break` or `continue` that leaves it. A value that was moved away is not dropped by what it came from.
+struct Guard { name: String }
+
+impl Guard {
+    fn drop(&mut self) {
+        print("drop " + self.name);
+    }
+}
+
+fn open(name: String) -> Guard {
+    return Guard { name: name };
+}
+
+fn pass_on(g: Guard) {
+    print("passed " + g.name);
+}
+
+fn early(leave: Bool) -> Int {
+    let g = open("early");
+    if leave { return 1; }
+    print("not left");
+    return 2;
+}
+
+fn main() {
+    let a = open("a");
+    let b = open("b");
+    {
+        let inner = open("inner");
+        print("in block");
+    }
+
+    var i = 0;
+    while i < 3 {
+        let step = open("step");
+        i += 1;
+        if i == 2 { continue; }
+        if i == 3 { break; }
+    }
+
+    print(early(true));
+    print(early(false));
+
+    let handed = open("handed");
+    pass_on(handed);
+
+    let sooner = open("sooner");
+    drop(sooner);
+    print("end of main");
+}

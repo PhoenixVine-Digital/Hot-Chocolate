@@ -620,6 +620,15 @@ pub fn run_compile_program(prog: Program, name: String, out_path: String, target
     );
 }
 
+fn str_list_has_driver(list: &Vec<String>, wanted: String) -> Bool {
+    var i = 0;
+    while i < list.length() {
+        if list.get(i) == wanted { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
 pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet_schedule: Bool, dev_mode: Bool, classpath: Vec<String>, check_module_dirs_flag: Bool, assets_dir: String, package_name: String, execute: Bool, out_path_override: String, program_args: &Vec<String>) -> Bool {
     let f = JFileCli::new(path);
     if !f.exists() { cli_fail("no such file or folder: " + path); }
@@ -648,6 +657,35 @@ pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet
 
     if package_name != "" {
         name = dot_to_slash_cg(package_name) + "/" + name;
+    } else if program_has_main(&prog) {
+        // The entry class joins the module its types are declared in, but only when one of them is not `pub`:
+        // such a class is package-private, so an entry class in another package could not reach it.
+        var program_module = "";
+        var mi = 0;
+        while mi < prog.structs.length() && program_module == "" {
+            let sd = prog.structs.get(mi);
+            if let Some { value: sm } = sd.module_name {
+                if !str_list_has_driver(&prog.pub_struct_names, sd.name) { program_module = sm; }
+            }
+            mi = mi + 1;
+        }
+        mi = 0;
+        while mi < prog.enums.length() && program_module == "" {
+            let ed = prog.enums.get(mi);
+            if let Some { value: em } = ed.module_name {
+                if !str_list_has_driver(&prog.pub_enum_names, ed.name) { program_module = em; }
+            }
+            mi = mi + 1;
+        }
+        mi = 0;
+        while mi < prog.interfaces.length() && program_module == "" {
+            let id = prog.interfaces.get(mi);
+            if let Some { value: im } = id.module_name {
+                if !str_list_has_driver(&prog.pub_interface_names, id.name) { program_module = im; }
+            }
+            mi = mi + 1;
+        }
+        if program_module != "" { name = dot_to_slash_cg(program_module) + "/" + name; }
     }
     var out_path = name + ".class";
     if out_path_override != "" {
@@ -660,6 +698,8 @@ pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet
     let errors = run_compile_program(prog, name, out_path, target, explain_schedule, classpath, quiet_schedule, package_name);
     var compile_clean = true;
     if f.isDirectory() { compile_clean = report_errors(errors); } else { compile_clean = report_errors_with_source(errors, path); }
+    BUILD_ENTRY.setLength(0);
+    if compile_clean && has_main { BUILD_ENTRY.append(slash_to_dot_driver(name)); }
     if compile_clean {
         print("wrote " + cg_out_path(out_path));
         if CG_OUT_ROOT.length() > 0 { print(build_summary(name, has_main, has_deps)); }

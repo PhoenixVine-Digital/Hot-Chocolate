@@ -180,6 +180,23 @@ impl TyChecker {
     }
 
     // `print` writes text, numbers, Bool and Char; anything else would make a class the JVM refuses to load.
+    // `panic("why")` stops the program with that message; `assert(cond)` or `assert(cond, "why")` does so when `cond` is false
+    fn check_panic_or_assert(&mut self, callee: String, args: &Vec<Expr>, arg_tys: &Vec<Ty>) {
+        if callee == "panic" {
+            if args.length() != 1 { self.error("'panic' takes one message, got {args.length()}"); return; }
+            let got = ty_name(arg_tys.get(0));
+            if got != "String" && got != "?" { self.error_at_arg(args, 0, "'panic' takes a String message, not " + got); }
+            return;
+        }
+        if args.length() != 1 && args.length() != 2 { self.error("'assert' takes a condition and an optional message, got {args.length()} arguments"); return; }
+        let cond = ty_name(arg_tys.get(0));
+        if cond != "Bool" && cond != "?" { self.error_at_arg(args, 0, "'assert' needs a Bool condition, got " + cond); }
+        if args.length() == 2 {
+            let msg = ty_name(arg_tys.get(1));
+            if msg != "String" && msg != "?" { self.error_at_arg(args, 1, "the message of 'assert' has to be a String, not " + msg); }
+        }
+    }
+
     fn check_print(&mut self, args: &Vec<Expr>, arg_tys: &Vec<Ty>) {
         if args.length() != 1 {
             self.error("'print' takes one value, got {args.length()}");
@@ -407,6 +424,7 @@ impl TyChecker {
             StaticCall { type_name, method, args } => {
                 let hoisted = self.static_hoisted_callee(type_name, method);
                 if let Some { value: _t2 } = self.generic_fn_templates.get(hoisted) { applies = true; }
+                if type_name == "Vec" && method == "new" { applies = true; }
             }
             _ => {}
         }
@@ -588,6 +606,11 @@ impl TyChecker {
     }
 
     fn check_call(&mut self, callee: String, args: Vec<Expr>) -> Ty {
+        if callee == "$guard" {
+            let guard_ty = ty_name(self.check_expr(&args.get(0)));
+            if guard_ty != "Bool" && guard_ty != "?" { self.error("a guard has to be a Bool, got " + guard_ty); }
+            return ty_from_name("Unit");
+        }
         // the arguments are checked first and must not see what is wanted of this call
         let want = self.want_ret_ty;
         self.want_ret_ty = "";
@@ -600,6 +623,11 @@ impl TyChecker {
                 self.last_generic_mono = callee;
             }
         }
+        if callee == "drop" && args.length() == 1 {
+            var user_drop = false;
+            if let Some { value: _own } = self.fn_sigs.get("drop") { user_drop = true; }
+            if !user_drop { return self.check_builtin_drop(&args); }
+        }
         let args = self.resolve_named_args_chk(callee, args);
         var wants = empty_ty_vec();
         if let Some { value: known } = self.fn_sigs.get(callee) { wants = known.param_types; }
@@ -608,6 +636,30 @@ impl TyChecker {
         let result = self.check_call_typed(callee, args, arg_tys);
         self.want_ret_ty = "";
         return result;
+    }
+
+    // `drop(x)`: runs the destructor of `x` now, and `x` is gone afterwards, so it is not dropped a second time
+    fn check_builtin_drop(&mut self, args: &Vec<Expr>) -> Ty {
+        var target = "";
+        match args.get(0) {
+            Ident { name } => { target = name; }
+            _ => {}
+        }
+        if target == "" {
+            self.error("'drop' needs a variable, as in 'drop(file)'");
+            return ty_from_name("Unit");
+        }
+        let t = self.check_expr(&args.get(0));
+        let tn = ty_name(t);
+        if tn != "?" && !self.has_destructor(tn) {
+            self.error("'" + target + "' is " + tn + ", which has no 'fn drop(&mut self)' to run");
+            return ty_from_name("Unit");
+        }
+        self.move_ctx = "let";
+        self.move_check_consumed(&args.get(0), tn);
+        self.move_ctx = "";
+        drop_call_mark(&args.get(0));
+        return ty_from_name("Unit");
     }
 
     // `check_call` for arguments whose types are already known (an overloaded call looks at them before choosing)
@@ -701,6 +753,10 @@ impl TyChecker {
                 return self.check_generic_call(callee, gtmpl, arg_tys, &args);
             }
 
+            if callee == "panic" || callee == "assert" {
+                self.check_panic_or_assert(callee, &args, &arg_tys);
+                return ty_from_name("Unit");
+            }
             if callee != "print" && callee != "read_line" && callee != "asset" {
                 self.error("unknown function '" + callee + "'");
             }

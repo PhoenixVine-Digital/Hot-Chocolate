@@ -123,6 +123,10 @@ impl CodeGen {
             Binary { op, left, right } => { return self.gen_binary(op, left, right); }
             Unary { op, expr } => { return self.gen_unary(op, expr); }
             Call { callee, args } => {
+                if callee == "drop" && args.length() == 1 && drop_call_lookup(&args.get(0)) {
+                    let destructor_call = MethodCall { recv: args.get(0), method: "drop", args: empty_expr_vec_cg() };
+                    return self.gen_expr(&destructor_call);
+                }
                 if callee == "__set_of" || callee == "__map_of" {
                     return self.gen_collection_comprehension(callee, args);
                 }
@@ -148,6 +152,33 @@ impl CodeGen {
 
                     if arg_ty == "Byte" { desc = "(I)V"; }
                     self.mv.visitMethodInsn(182, "java/io/PrintStream", "println", desc, false); 
+                    return "Unit";
+                }
+
+                if callee == "panic" && !self.has_user_fn(callee) {
+                    self.mv.visitTypeInsn(187, "java/lang/RuntimeException"); 
+                    self.mv.visitInsn(89); 
+                    self.gen_expr(args.get(0));
+                    self.mv.visitMethodInsn(183, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false); 
+                    self.mv.visitInsn(191); 
+                    return "Unit";
+                }
+
+                if callee == "assert" && !self.has_user_fn(callee) {
+                    self.gen_expr(args.get(0));
+                    var assert_ok = Label::new();
+                    self.mv.visitJumpInsn(154, &assert_ok); 
+                    self.mv.visitTypeInsn(187, "java/lang/RuntimeException"); 
+                    self.mv.visitInsn(89); 
+                    if args.length() > 1 {
+                        let assert_text = Binary { op: "+", left: StringLit { value: "assertion failed: " }, right: args.get(1) };
+                        self.gen_expr(&assert_text);
+                    } else {
+                        self.gen_expr(&StringLit { value: "assertion failed" });
+                    }
+                    self.mv.visitMethodInsn(183, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false); 
+                    self.mv.visitInsn(191); 
+                    self.mv.visitLabel(&assert_ok);
                     return "Unit";
                 }
 

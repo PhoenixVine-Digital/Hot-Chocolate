@@ -34,6 +34,22 @@ class HCLexerTest {
     }
 
     @Test
+    fun `block comments nest and an unclosed one runs to the end`() {
+        val nested = tokenize("a /* x /* y */ z */ b").filter { it.first != TokenType.WHITE_SPACE }
+        assertEquals(listOf("a", "/* x /* y */ z */", "b"), nested.map { it.second })
+        assertEquals(HCTokenTypes.LINE_COMMENT, nested[1].first)
+        val open = tokenize("a /* never closed\nlet x = 1;").filter { it.first != TokenType.WHITE_SPACE }
+        assertEquals(2, open.size)
+        assertEquals(HCTokenTypes.LINE_COMMENT, open[1].first)
+    }
+
+    @Test
+    fun `numbers with underscores and binary digits are one token`() {
+        val tokens = tokenize("1_000_000 0b1010_0101 0xFF_FF 1_234.5").filter { it.first != TokenType.WHITE_SPACE }
+        assertEquals(listOf("1_000_000", "0b1010_0101", "0xFF_FF", "1_234.5"), tokens.map { it.second })
+    }
+
+    @Test
     fun `operators and symbols are distinguished`() {
         val tokens = tokenize("a -> b => c :: d .. e ..= f")
             .filter { it.first != TokenType.WHITE_SPACE }

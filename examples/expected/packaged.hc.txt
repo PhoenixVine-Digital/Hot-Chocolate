@@ -1,4 +1,6 @@
 compile: ok
-exit: 1
---- stderr
-Exception in thread "main" java.lang.IllegalAccessError: failed to access class net.example.hcdemo.Player from class packaged (net.example.hcdemo.Player and packaged are in unnamed module of loader 'app')
+exit: 0
+--- stdout
+hi, Rin
+circle
+point

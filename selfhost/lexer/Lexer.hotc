@@ -240,9 +240,44 @@ impl Lexer {
                 while !self.is_at_end() && self.peek() != CP_NEWLINE {
                     self.pos = self.pos + 1;
                 }
+            } else if c == CP_SLASH && self.peek_next() == 42 {
+                self.block_comment();
             } else {
                 return;
             }
+        }
+    }
+
+    // `/* .. */`, which may nest, so a stretch of code that holds one can be commented out
+    fn block_comment(&mut self) {
+        let opened_at = self.line;
+        self.pos = self.pos + 2;
+        var depth = 1;
+        while !self.is_at_end() && depth > 0 {
+            let c = self.peek();
+            if c == CP_NEWLINE {
+                self.line = self.line + 1;
+                self.pos = self.pos + 1;
+            } else if c == CP_SLASH && self.peek_next() == 42 {
+                depth = depth + 1;
+                self.pos = self.pos + 2;
+            } else if c == 42 && self.peek_next() == CP_SLASH {
+                depth = depth - 1;
+                self.pos = self.pos + 2;
+            } else {
+                self.pos = self.pos + 1;
+            }
+        }
+        if depth > 0 { throw ParseError::new("Parse error at line " + JString::valueOf(opened_at) + ": this '/*' comment is never closed"); }
+    }
+
+    // digits of a number, where a `_` between two digits is only there to be read: `1_000_000`
+    fn digit_run(&mut self) {
+        while !self.is_at_end() {
+            let d = self.peek();
+            if JCharacter::isDigit(d) { self.pos = self.pos + 1; }
+            else if d == 95 && JCharacter::isDigit(self.peek_next()) { self.pos = self.pos + 1; }
+            else { return; }
         }
     }
 
@@ -354,27 +389,33 @@ impl Lexer {
         if c == CP_ZERO && (self.peek() == CP_LOWER_X || self.peek() == CP_UPPER_X) {
             self.pos = self.pos + 1; 
             let hex_start = self.pos;
-            while !self.is_at_end() && self.is_hex_digit(self.peek()) {
+            while !self.is_at_end() && (self.is_hex_digit(self.peek()) || self.peek() == 95) {
                 self.pos = self.pos + 1;
             }
-            let hex_text = self.src.substring(hex_start, self.pos);
+            let hex_text = self.src.substring(hex_start, self.pos).replace("_", "");
             let value = JLong::parseLong(hex_text, 16) as Int;
             return Token { kind: INT, text: JString::valueOf(value), line: start_line };
         }
-        while !self.is_at_end() && JCharacter::isDigit(self.peek()) {
+        if c == CP_ZERO && (self.peek() == 98 || self.peek() == 66) && (self.peek_next() == 48 || self.peek_next() == 49) {
             self.pos = self.pos + 1;
+            let bin_start = self.pos;
+            while !self.is_at_end() && (self.peek() == 48 || self.peek() == 49 || self.peek() == 95) {
+                self.pos = self.pos + 1;
+            }
+            let bin_text = self.src.substring(bin_start, self.pos).replace("_", "");
+            let bin_value = JLong::parseLong(bin_text, 2) as Int;
+            return Token { kind: INT, text: JString::valueOf(bin_value), line: start_line };
         }
+        self.digit_run();
         if !self.is_at_end() && (self.peek() == CP_LOWER_L || self.peek() == CP_UPPER_L) {
-            let text = self.src.substring(start, self.pos);
+            let text = self.src.substring(start, self.pos).replace("_", "");
             self.pos = self.pos + 1; 
             return Token { kind: LONG, text: text, line: start_line };
         }
         var real = false;
         if !self.is_at_end() && self.peek() == CP_DOT && JCharacter::isDigit(self.peek_next()) {
             self.pos = self.pos + 1; 
-            while !self.is_at_end() && JCharacter::isDigit(self.peek()) {
-                self.pos = self.pos + 1;
-            }
+            self.digit_run();
             real = true;
         }
         if self.exponent_follows() {
@@ -383,13 +424,13 @@ impl Lexer {
         }
         if real {
             if !self.is_at_end() && (self.peek() == CP_LOWER_F || self.peek() == CP_UPPER_F) {
-                let text = self.src.substring(start, self.pos);
+                let text = self.src.substring(start, self.pos).replace("_", "");
                 self.pos = self.pos + 1; 
                 return Token { kind: FLOAT, text: text, line: start_line };
             }
-            return Token { kind: DOUBLE, text: self.src.substring(start, self.pos), line: start_line };
+            return Token { kind: DOUBLE, text: self.src.substring(start, self.pos).replace("_", ""), line: start_line };
         }
-        return Token { kind: INT, text: self.src.substring(start, self.pos), line: start_line };
+        return Token { kind: INT, text: self.src.substring(start, self.pos).replace("_", ""), line: start_line };
     }
 
     fn is_hex_digit(&self, cp: Int) -> Bool {

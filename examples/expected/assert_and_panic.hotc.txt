@@ -1,0 +1,8 @@
+compile: ok
+exit: 0
+--- stdout
+5
+two
+caught: assertion failed: division by zero
+caught: no name for 9
+caught: assertion failed

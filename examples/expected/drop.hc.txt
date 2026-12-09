@@ -1,5 +1,15 @@
-compile: failed (1)
---- compiler
-examples/drop.hc:38: unknown function 'drop'
-    38 | drop(moved); // manual drop -- fires immediately, not again at scope end
-         ^^^^
+compile: ok
+exit: 0
+--- stdout
+1000
+2000
+100
+101
+50
+3000
+7
+42
+42
+99
+2
+1

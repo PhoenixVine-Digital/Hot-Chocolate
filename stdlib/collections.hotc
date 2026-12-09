@@ -86,6 +86,11 @@ impl HashMap<V> {
         return h & (self.bucket_count - 1);
     }
 
+    // the same as `register`, under the name most people look for
+    fn insert(&mut self, key: String, value: V) {
+        self.register(key, value);
+    }
+
     fn register(&mut self, key: String, value: V) {
         let idx = self.bucket_index_for(key);
         match self.buckets.get(idx) {
@@ -362,6 +367,10 @@ impl IntHashMap<V> {
     fn bucket_index_for(&self, key: Int) -> Int {
         let h = int_hash_hc(key);
         return h & (self.bucket_count - 1);
+    }
+
+    fn insert(&mut self, key: Int, value: V) {
+        self.register(key, value);
     }
 
     fn register(&mut self, key: Int, value: V) {

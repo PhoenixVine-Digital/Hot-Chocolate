@@ -318,7 +318,11 @@ fn rf_find_local_binding(scope: &TiElem, name: String) -> Vec<TiElem> {
             if ti_is(&kids.get(j), Tt::LBRACE) || ti_is(&kids.get(j), Tt::LPAREN) { open = j; }
             j = j + 1;
         }
-        if open < 0 { continue; }
+        if open < 0 {
+            // `x if cond => ..`: a lone lowercase name binds the whole value
+            if kids.length() == 1 && ti_is(&kids.get(0), Tt::IDENT) && kids.get(0).getText() == name && name == name.toLowerCase() { return vec_of(kids.get(0)); }
+            continue;
+        }
         var k = open + 1;
         while k < kids.length() {
             if ti_is(&kids.get(k), Tt::IDENT) && kids.get(k).getText() == name { return vec_of(kids.get(k)); }

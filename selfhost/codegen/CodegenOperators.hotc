@@ -63,11 +63,41 @@ impl CodeGen {
         return "Bool";
     }
 
+    // `option?`: the value inside a `Some`, or the enclosing fn returns `None` right away
+    fn gen_try_option(&mut self, sty: String, subj_slot: Int) -> String {
+        var some_tag = 0;
+        if let Some { value: t } = self.variant_tags.get(sty + "#Some") { some_tag = t; }
+        var some_label = Label::new();
+        self.mv.visitVarInsn(25, subj_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(sty), "tag", "I"); 
+        self.mv.visitIntInsn(17, some_tag); 
+        self.mv.visitJumpInsn(159, &some_label); 
+        self.gen_variant_construct(self.ret_ty, "None", empty_str_vec4(), empty_expr_vec_cg());
+        self.emit_drops_from(0);
+        self.mv.visitInsn(176); 
+        self.mv.visitLabel(&some_label);
+        var some_ftype = self.field_type_of(sty, "value");
+        if let Some { value: vfn_some } = self.variant_field_names.get(sty + "#Some") {
+            if let Some { value: vft_some } = self.variant_field_types.get(sty + "#Some") {
+                var vi = 0;
+                while vi < vfn_some.length() {
+                    if vfn_some.get(vi) == "value" { some_ftype = vft_some.get(vi); }
+                    vi = vi + 1;
+                }
+            }
+        }
+        self.mv.visitVarInsn(25, subj_slot); 
+        self.mv.visitFieldInsn(180, self.qualify(sty), "Some$value", self.resolve_descriptor(some_ftype)); 
+        return some_ftype;
+    }
+
     fn gen_try_op(&mut self, expr: &Expr) -> String {
         let sty = self.gen_expr(expr);
         let subj_slot = self.next_slot;
         self.next_slot = self.next_slot + 1;
         self.mv.visitVarInsn(58, subj_slot); 
+
+        if is_mono_name_cg(sty) && mono_base_cg(sty) == "Option" { return self.gen_try_option(sty, subj_slot); }
 
         var ok_tag = 0;
         let ok_tag_found = self.variant_tags.get(sty + "#Ok");
@@ -99,6 +129,7 @@ impl CodeGen {
         var err_field_names = vec_of("error");
         var err_field_values = vec_of(Ident { name: "$try_err" });
         self.gen_variant_construct(self.ret_ty, "Err", err_field_names, err_field_values);
+        self.emit_drops_from(0);
         self.mv.visitInsn(176); 
 
         self.mv.visitLabel(&ok_label);

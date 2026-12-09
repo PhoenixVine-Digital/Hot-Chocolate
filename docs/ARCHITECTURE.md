@@ -1823,12 +1823,7 @@ things you can write `for x in ...` over):
 
 ### Destructors: `impl StructName { fn drop(&mut self) { } }`
 
-**Broken in `selfhost/` today**: calling `drop` fails with `codegen for
-'Call' to 'drop' not implemented this phase` — verified via
-`examples/drop.hc`. Also, `selfhost/checker/Checker.hotc` explicitly
-disclaims doing move/borrow checking at all in this phase, which this
-feature depends on. This section describes the design as built for the
-retired Kotlin compiler.
+**Works in `selfhost/`** (`examples/drop.hc`, `examples/destructors.hotc`). A `let`/`var` of a type with a destructor is dropped where its block ends and before any `return`, `break` or `continue` that leaves it, in reverse order. A value that is moved anywhere in the function (passed on, returned, stored) is not dropped by the variable it came from, and nothing is dropped when an exception unwinds. A `let` inside a generic function is not dropped automatically either. These are real gaps against Rust.
 
 Rust-style automatic cleanup: a `let`/`var` binding's `drop` method fires
 when it goes out of scope still owned (unmoved) — at the end of its block,

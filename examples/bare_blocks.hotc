@@ -1,0 +1,24 @@
+// A bare `{ .. }` block is a scope of its own: what it declares ends with it.
+fn first_positive(a: Int, b: Int) -> Int {
+    {
+        if a > 0 { return a; }
+    }
+    { return b; }
+}
+
+fn main() {
+    let x = 1;
+    {
+        let x = 5;
+        let y = 2;
+        print(x + y);
+    }
+    print(x);
+
+    var i = 0;
+    while i < 2 {
+        { print(i * 10); }
+        i += 1;
+    }
+    print(first_positive(0, 9));
+}

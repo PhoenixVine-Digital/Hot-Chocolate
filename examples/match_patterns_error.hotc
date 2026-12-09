@@ -1,0 +1,17 @@
+// Must not compile: arms with a guard do not make a match complete, a guard is a Bool, `|` alternatives cannot bind
+// fields, and a match used as a value takes no guards yet.
+enum Who { Person { age: Int }, Pet }
+
+fn main() {
+    let w = Pet;
+    match w {
+        Person { age } if age < 18 => { print("minor"); }
+        Pet => { print("pet"); }
+    }
+
+    let n = 1;
+    match n {
+        x if x + 1 => { print("a"); }
+        _ => { print("b"); }
+    }
+}

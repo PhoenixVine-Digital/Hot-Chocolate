@@ -1,0 +1,38 @@
+// `assert(cond)` and `assert(cond, "why")` stop the program when `cond` is false, `panic("why")` always does. They throw
+// a RuntimeException, so a `try` can catch it. After a `panic` a function needs no `return`.
+extern class JRuntimeError = "java.lang.RuntimeException" {
+    fn getMessage(&self) -> String;
+}
+
+fn checked_div(a: Int, b: Int) -> Int {
+    assert(b != 0, "division by zero");
+    return a / b;
+}
+
+fn pick(n: Int) -> String {
+    if n == 1 { return "one"; }
+    if n == 2 { return "two"; }
+    panic("no name for {n}");
+}
+
+fn main() {
+    assert(1 + 1 == 2);
+    print(checked_div(10, 2));
+    print(pick(2));
+    try {
+        checked_div(1, 0);
+        print("not reached");
+    } catch (e: JRuntimeError) {
+        print("caught: " + e.getMessage());
+    }
+    try {
+        pick(9);
+    } catch (e: JRuntimeError) {
+        print("caught: " + e.getMessage());
+    }
+    try {
+        assert(false);
+    } catch (e: JRuntimeError) {
+        print("caught: " + e.getMessage());
+    }
+}

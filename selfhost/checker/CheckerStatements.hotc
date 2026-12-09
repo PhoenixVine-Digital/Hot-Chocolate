@@ -147,6 +147,10 @@ impl TyChecker {
                         self.mark_mut_capable(name, mutable);
                     }
                 }
+                if self.has_destructor(gn) {
+                    self.drop_cand_names.push(name);
+                    self.drop_cand_inits.push(init);
+                }
 
             }
             ExprStmt { expr, line } => {
@@ -416,9 +420,10 @@ impl TyChecker {
                         self.error("match arm literal is " + ln + ", subject is " + sn);
                     }
                 } else if arm.variant_name == "_" {
-                    has_wildcard = true;
+                    // an arm with a guard may not match, so it does not make the match complete
+                    if !arm_has_guard(&arm) { has_wildcard = true; }
                 } else {
-                    covered.push(arm.variant_name);
+                    if !arm_has_guard(&arm) { covered.push(arm.variant_name); }
 
                     if is_generic_template_match {
                         var gv_ok = false;
@@ -442,6 +447,11 @@ impl TyChecker {
 
                 self.push_scope();
                 var fj = 0;
+                if arm.variant_name == "_" && arm.field_names.length() == 1 && arm.field_names.get(0) == "$whole" {
+                    // `x if ..`: the name stands for the whole value
+                    self.vars.register(arm.bind_names.get(0), ty_from_name(sn));
+                    fj = arm.bind_names.length();
+                }
 
                 while fj < arm.bind_names.length() {
                     let bname = arm.bind_names.get(fj);
@@ -567,6 +577,7 @@ impl TyChecker {
             while i < arms.length() {
                 let arm = arms.get(i);
                 self.restore_moved_state(copy_moved_state(&moves_start));
+                if arm_has_guard(&arm) { self.error("a guard ('if') is not available in a match over a 'dyn' interface yet"); }
 
                 self.push_scope();
                 if arm.variant_name == "_" {

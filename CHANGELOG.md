@@ -5,7 +5,7 @@ and the Gradle plugin. Releases are tagged `v<version>`. One exception: the inst
 Gradle plugin `0.1.0`, because projects made from an installed HotChocolate ask for that name. While the number starts with 0, a minor release
 (0.2 to 0.3) may refuse code that used to compile.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (12-9-26)
 
 The first release recorded here. Earlier `v0.1.x` tags have only their commit history.
 
@@ -47,4 +47,13 @@ The first release recorded here. Earlier `v0.1.x` tags have only their commit hi
 - `==` and `!=` between different number types no longer produce a class the JVM rejects.
 - A program with no `fn main` builds as a library.
 - A bare `None` can be passed straight to a function or method.
+- `build <path> app.jar` writes a runnable jar (the classes stay in `app.classes`).
+- A program that declares a `module` with its own types now launches; its entry class joins the module.
+- A bare `{ ... }` block inside a function is a scope of its own.
+- Match arms can list several patterns with `|`, carry a guard (`Person { age } if age < 13 => ..`), and bind the whole value (`x if x > 100 => ..`).
+- `Vec<T>::new()` (or `Vec::new()` where the type is declared) makes an empty Vec; `Vec.sort()` and `HashMap.insert` are new.
+- `?` works on an `Option<T>` as well as a `Result`.
+- `assert(cond)`, `assert(cond, "why")` and `panic("why")`.
+- Number literals can use underscores (`1_000_000`) and binary (`0b1010`); `/* .. */` block comments nest.
+- Destructors work: a `let` of a type with `fn drop(&mut self)` is dropped at the end of its block and before `return`, `break` and `continue`, unless it was moved away. `drop(x)` runs it early.
 - An array can hold nullable elements: `[String?]`, `[null; 3]`, `["a", null]`.

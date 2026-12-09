@@ -1,0 +1,25 @@
+// Must not compile: `drop(x)` needs a type with a destructor, a moved value is gone, and a destructor has a fixed shape.
+struct Plain { n: Int }
+
+struct Odd { n: Int }
+
+impl Odd {
+    fn drop(&self, extra: Int) -> Int { return extra; }
+}
+
+struct Guard { n: Int }
+
+impl Guard {
+    fn drop(&mut self) { print(self.n); }
+}
+
+fn main() {
+    let p = Plain { n: 1 };
+    drop(p);
+
+    let g = Guard { n: 2 };
+    drop(g);
+    print(g.n);
+
+    drop(5);
+}

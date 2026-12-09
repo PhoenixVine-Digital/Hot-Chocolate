@@ -1,0 +1,26 @@
+// `?` on an Option gives the value inside, or makes the function return `None` straight away.
+use option;
+
+fn half(n: Int) -> Option<Int> {
+    if n % 2 == 0 { return Some { value: n / 2 }; }
+    return None;
+}
+
+fn quarter(n: Int) -> Option<Int> {
+    let h = half(n)?;
+    let q = half(h)?;
+    return Some { value: q };
+}
+
+fn show(o: Option<Int>) {
+    match o {
+        Some { value } => { print(value); }
+        None => { print("nothing"); }
+    }
+}
+
+fn main() {
+    show(quarter(8));
+    show(quarter(6));
+    show(quarter(5));
+}

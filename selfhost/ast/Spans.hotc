@@ -74,6 +74,28 @@ pub fn yield_lookup(e: &Expr) -> JObjectSp {
     return yield_table.get(e as JObjectSp);
 }
 
+// Destructors. A `let` whose type has a `fn drop(&mut self)` and whose value is never moved away is noted here (keyed
+// by its initializer), and code generation runs the drop where its block ends. The argument of a written `drop(x)` is
+// noted in the second table, so that code generation turns that call into `x.drop()`.
+pub static drop_table: JIdentityMapSp = JIdentityMapSp::new();
+pub static drop_call_table: JIdentityMapSp = JIdentityMapSp::new();
+
+pub fn drop_mark(e: &Expr) {
+    drop_table.put(e as JObjectSp, "1" as JObjectSp);
+}
+
+pub fn drop_lookup(e: &Expr) -> Bool {
+    return drop_table.get(e as JObjectSp) != null;
+}
+
+pub fn drop_call_mark(e: &Expr) {
+    drop_call_table.put(e as JObjectSp, "1" as JObjectSp);
+}
+
+pub fn drop_call_lookup(e: &Expr) -> Bool {
+    return drop_call_table.get(e as JObjectSp) != null;
+}
+
 fn value_yields_in(ss: &Vec<Stmt>, out: &mut Vec<Expr>) {
     var i = 0;
     while i < ss.length() {

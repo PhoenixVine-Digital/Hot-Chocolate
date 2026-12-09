@@ -124,7 +124,18 @@ fn ide_emit(out: &mut Vec<String>, cat: String, base: Int, start: Int, end: Int)
 fn ide_gap(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
     var i = a;
     while i < b {
-        if src.codePointAt(i) == 47 && i + 1 < b && src.codePointAt(i + 1) == 47 {
+        if src.codePointAt(i) == 47 && i + 1 < b && src.codePointAt(i + 1) == 42 {
+            // `/* .. */` may nest and has no end while it is still being typed
+            var depth = 1;
+            var j = i + 2;
+            while j < b && depth > 0 {
+                if src.codePointAt(j) == 47 && j + 1 < b && src.codePointAt(j + 1) == 42 { depth = depth + 1; j = j + 2; }
+                else if src.codePointAt(j) == 42 && j + 1 < b && src.codePointAt(j + 1) == 47 { depth = depth - 1; j = j + 2; }
+                else { j = j + 1; }
+            }
+            ide_emit(out, "LINE_COMMENT", base, i, j);
+            i = j;
+        } else if src.codePointAt(i) == 47 && i + 1 < b && src.codePointAt(i + 1) == 47 {
             var j = i;
             while j < b && src.codePointAt(j) != 10 {
                 j = j + 1;
@@ -133,7 +144,7 @@ fn ide_gap(src: String, a: Int, b: Int, base: Int, out: &mut Vec<String>) {
             i = j;
         } else {
             var k = i;
-            while k < b && !(src.codePointAt(k) == 47 && k + 1 < b && src.codePointAt(k + 1) == 47) {
+            while k < b && !(src.codePointAt(k) == 47 && k + 1 < b && (src.codePointAt(k + 1) == 47 || src.codePointAt(k + 1) == 42)) {
                 k = k + 1;
             }
             ide_emit(out, "WHITE_SPACE", base, i, k);
@@ -210,7 +221,11 @@ fn ide_collect(src: String, base: Int, out: &mut Vec<String>) {
     var done = false;
     while !done {
         let gap_start = lex.pos;
-        lex.skip_trivia();
+        try {
+            lex.skip_trivia();
+        } catch (e: JRuntimeExceptionWatchCli) {
+            // an unclosed `/*`: the lexer has read to the end of the text, and all of it is the comment
+        }
         if lex.pos > gap_start { ide_gap(src, gap_start, lex.pos, base, out); }
         if lex.is_at_end() {
             done = true;

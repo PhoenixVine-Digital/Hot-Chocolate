@@ -1,0 +1,6 @@
+compile: failed (1)
+--- compiler
+examples/match_patterns_error.hotc:9: match on 'Who' is not exhaustive, missing variant 'Person'
+    9 | Pet => { print("pet"); }
+examples/match_patterns_error.hotc:14: a guard has to be a Bool, got Int
+    14 | x if x + 1 => { print("a"); }

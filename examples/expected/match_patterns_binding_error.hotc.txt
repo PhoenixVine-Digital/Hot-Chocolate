@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: examples/match_patterns_binding_error.hotc:7: the alternatives of a '|' pattern cannot bind fields, since the arm could not tell which one it got

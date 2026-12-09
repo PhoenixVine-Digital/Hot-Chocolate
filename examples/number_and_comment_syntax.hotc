@@ -1,0 +1,16 @@
+// Numbers can be written with underscores between digits, in binary, or in hex.
+/* A block comment can sit anywhere, spans lines,
+   and /* nests */ without ending early. */
+fn main() {
+    print(1_000_000);
+    print(0b1010_0101);
+    print(0xFF_FF);
+    print(5_000_000_000L);
+    print(1_234.5);
+    let total = /* inline */ 40 + 2;
+    print(total);
+    /*
+    print("this line is commented out");
+    */
+    print("done");
+}

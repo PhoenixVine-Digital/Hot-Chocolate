@@ -221,6 +221,8 @@ impl CodeGen {
             enum_names: self.enum_names,
             cur_loop_start: Label::new(),
             cur_loop_end: Label::new(),
+            drop_names: empty_str_vec4(),
+            loop_drop_mark: 0,
             variant_field_names: self.variant_field_names,
             variant_field_types: self.variant_field_types,
             enum_variant_names: self.enum_variant_names,

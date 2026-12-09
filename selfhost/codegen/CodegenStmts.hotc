@@ -80,7 +80,10 @@ impl CodeGen {
         let outer_end = self.cur_loop_end;
         self.cur_loop_start = loop_continue;
         self.cur_loop_end = loop_end;
+        let outer_drop_mark = self.loop_drop_mark;
+        self.loop_drop_mark = self.drop_names.length();
         self.gen_block(body);
+        self.loop_drop_mark = outer_drop_mark;
         let my_continue = self.cur_loop_start;
         let my_end = self.cur_loop_end;
         self.cur_loop_start = outer_start;
@@ -381,12 +384,23 @@ impl CodeGen {
                     if is_ranged_int_type_name_cg(self.ret_ty) {
                         self.emit_ranged_int_check(self.ret_ty, "return value");
                     }
+                    if self.drop_names.length() > 0 {
+                        // the value is worked out first; what is going out of scope is dropped before it is handed back
+                        var held_ty = self.ret_ty;
+                        if is_ranged_int_type_name_cg(held_ty) { held_ty = "Int"; }
+                        let held_slot = self.next_slot;
+                        if held_ty == "Long" || held_ty == "Double" { self.next_slot = self.next_slot + 2; } else { self.next_slot = self.next_slot + 1; }
+                        self.mv.visitVarInsn(store_opcode(held_ty), held_slot);
+                        self.emit_drops_from(0);
+                        self.mv.visitVarInsn(load_opcode(held_ty), held_slot);
+                    }
                     if self.ret_ty == "Long" { self.mv.visitInsn(173); } 
                     else if self.ret_ty == "Float" { self.mv.visitInsn(174); } 
                     else if self.ret_ty == "Double" { self.mv.visitInsn(175); } 
                     else if is_ref_type(self.ret_ty) { self.mv.visitInsn(176); } 
                     else { self.mv.visitInsn(172); } 
                 } else {
+                    self.emit_drops_from(0);
                     self.mv.visitInsn(177); 
                 }
             }
@@ -453,7 +467,10 @@ impl CodeGen {
                 let outer_end = self.cur_loop_end;
                 self.cur_loop_start = start_label;
                 self.cur_loop_end = end_label;
+                let outer_drop_mark = self.loop_drop_mark;
+                self.loop_drop_mark = self.drop_names.length();
                 self.gen_block(body);
+                self.loop_drop_mark = outer_drop_mark;
 
                 let my_start = self.cur_loop_start;
                 let my_end = self.cur_loop_end;
@@ -492,7 +509,10 @@ impl CodeGen {
                     let outer_end = self.cur_loop_end;
                     self.cur_loop_start = loop_continue;
                     self.cur_loop_end = loop_end;
+                    let outer_drop_mark = self.loop_drop_mark;
+                    self.loop_drop_mark = self.drop_names.length();
                     self.gen_block(body);
+                    self.loop_drop_mark = outer_drop_mark;
                     let my_continue = self.cur_loop_start;
                     let my_end = self.cur_loop_end;
                     self.cur_loop_start = outer_start;
@@ -544,7 +564,10 @@ impl CodeGen {
                     let outer_end = self.cur_loop_end;
                     self.cur_loop_start = loop_continue;
                     self.cur_loop_end = loop_end;
+                    let outer_drop_mark = self.loop_drop_mark;
+                    self.loop_drop_mark = self.drop_names.length();
                     self.gen_block(body);
+                    self.loop_drop_mark = outer_drop_mark;
                     let my_continue = self.cur_loop_start;
                     let my_end = self.cur_loop_end;
                     self.cur_loop_start = outer_start;
@@ -619,12 +642,23 @@ impl CodeGen {
                         self.var_types.register(synth_name, sty);
                         self.gen_binary("==", Ident { name: synth_name }, arm.literal);
                         self.mv.visitJumpInsn(153, &next_label3); 
-                        self.gen_block(arm.body);
+                        self.gen_arm_body(arm.body, &next_label3);
                         self.mv.visitJumpInsn(167, &end_label); 
                         self.mv.visitLabel(&next_label3);
                     } else if arm.variant_name == "_" {
-                        self.gen_block(arm.body);
+                        var next_label_w = Label::new();
+                        self.push_var_scope();
+                        if arm.field_names.length() == 1 && arm.field_names.get(0) == "$whole" {
+                            let whole_name = arm.bind_names.get(0);
+                            let whole_slot = self.alloc_slot(whole_name, sty);
+                            self.var_types.register(whole_name, sty);
+                            if is_ref_type(sty) { self.mv.visitVarInsn(25, subj_slot); } else { self.mv.visitVarInsn(load_opcode(sty), subj_slot); }
+                            self.mv.visitVarInsn(store_opcode(sty), whole_slot);
+                        }
+                        self.gen_arm_body(arm.body, &next_label_w);
+                        self.pop_var_scope();
                         self.mv.visitJumpInsn(167, &end_label); 
+                        self.mv.visitLabel(&next_label_w);
                     } else {
                         var next_label = Label::new();
                         let tag_key = sty + "#" + arm.variant_name;
@@ -685,7 +719,7 @@ impl CodeGen {
                             self.mv.visitVarInsn(store_opcode(fty), fslot);
                             fj = fj + 1;
                         }
-                        self.gen_block(arm.body);
+                        self.gen_arm_body(arm.body, &next_label);
                         self.pop_var_scope();
                         self.mv.visitJumpInsn(167, &end_label); 
                         self.mv.visitLabel(&next_label);
@@ -716,11 +750,13 @@ impl CodeGen {
 
             Break { line } => {
                 self.mark_line(line);
+                self.emit_drops_from(self.loop_drop_mark);
                 let target = self.cur_loop_end;
                 self.mv.visitJumpInsn(167, &target); 
             }
             Continue { line } => {
                 self.mark_line(line);
+                self.emit_drops_from(self.loop_drop_mark);
                 let target = self.cur_loop_start;
                 self.mv.visitJumpInsn(167, &target); 
             }
@@ -798,23 +834,102 @@ impl CodeGen {
         }
     }
 
+    // the body of a match arm; a guard in front of it sends control to the next arm when it does not hold
+    fn gen_arm_body(&mut self, body: Vec<Stmt>, next_arm: &Label) {
+        if !body_has_guard(&body) {
+            self.gen_block(body);
+            return;
+        }
+        match body.get(0) {
+            ExprStmt { expr, line } => {
+                match expr {
+                    Call { callee, args } => {
+                        self.mark_line(line);
+                        self.gen_expr(args.get(0));
+                        self.mv.visitJumpInsn(153, next_arm); 
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        var rest = empty_stmt_vec2();
+        var ri = 1;
+        while ri < body.length() {
+            rest.push(body.get(ri));
+            ri = ri + 1;
+        }
+        self.gen_block(rest);
+    }
+
     fn gen_block(&mut self, stmts: Vec<Stmt>) {
         self.push_var_scope();
+        let drop_mark = self.drop_names.length();
         var i = 0;
         while i < stmts.length() {
             self.gen_stmt(stmts.get(i));
+            self.note_droppable(&stmts.get(i));
             i = i + 1;
         }
+        self.finish_block_drops(drop_mark, &stmts);
         self.pop_var_scope();
     }
 
     fn gen_block_ref(&mut self, stmts: &Vec<Stmt>) {
         self.push_var_scope();
+        let drop_mark = self.drop_names.length();
         var i = 0;
         while i < stmts.length() {
             self.gen_stmt(stmts.get(i));
+            self.note_droppable(&stmts.get(i));
             i = i + 1;
         }
+        self.finish_block_drops(drop_mark, stmts);
         self.pop_var_scope();
+    }
+
+    // a `let` the checker found to have a destructor and no move: it is dropped where its block ends
+    fn note_droppable(&mut self, s: &Stmt) {
+        match s {
+            Let { name, mutable, init, declared_type, line } => {
+                if drop_lookup(&init) {
+                    var known = false;
+                    var i = 0;
+                    while i < self.drop_names.length() {
+                        if self.drop_names.get(i) == name { known = true; }
+                        i = i + 1;
+                    }
+                    // a second variable of the same name could not be told from the first, so it is left alone
+                    if !known { self.drop_names.push(name); }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // run the destructors of the variables kept from `mark` on, last declared first (the variables stay noted)
+    fn emit_drops_from(&mut self, mark: Int) {
+        var i = self.drop_names.length();
+        while i > mark {
+            i = i - 1;
+            let call = MethodCall { recv: Ident { name: self.drop_names.get(i) }, method: "drop", args: empty_expr_vec_cg() };
+            self.gen_expr(&call);
+        }
+    }
+
+    fn finish_block_drops(&mut self, mark: Int, stmts: &Vec<Stmt>) {
+        if self.drop_names.length() <= mark { return; }
+        var leaves = false;
+        if stmts.length() > 0 {
+            match stmts.get(stmts.length() - 1) {
+                Return { value, line } => { leaves = true; }
+                Throw { value, line } => { leaves = true; }
+                Break { line } => { leaves = true; }
+                Continue { line } => { leaves = true; }
+                _ => {}
+            }
+        }
+        if !leaves { self.emit_drops_from(mark); }
+        while self.drop_names.length() > mark { self.drop_names.pop(); }
     }
 }

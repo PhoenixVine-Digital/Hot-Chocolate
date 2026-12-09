@@ -66,10 +66,12 @@ CLI you'll use everywhere below. Two commands matter:
 ```bash
 hotchocolate run my_program.hc              # compile + run immediately
 hotchocolate build my_program.hc out        # compile into the folder "out"
+hotchocolate build my_program.hc app.jar    # the same, packed into one runnable jar
 ```
 
 What `build` writes runs with plain Java, without the compiler: `java -cp out my_program`. The folder is `out` if you name none.
 `build` never empties it, so a class you have since renamed or removed stays there until you delete the folder.
+Naming a `.jar` instead of a folder packs the classes into a jar you run with `java -jar app.jar`; the loose classes stay beside it in `app.classes`. Any `--classpath` jars your program uses are not copied in, so run those with `java -cp app.jar;lib.jar <MainClass>` (`:` instead of `;` outside Windows).
 A program with no `fn main` (a library) builds too; there is just nothing to run. `hotchocolate --help` lists every command.
 
 Anything after `--` goes to the program, and `run` exits with the program's own exit code, so a script can tell that it failed:
@@ -146,6 +148,7 @@ The built-in scalar types are:
 
 An exponent makes a number a `Double` (`1e9` is `1000000000.0`), or a `Float` with the suffix (`1e3f`); the `e` has to be followed by digits (with an optional
 `+` or `-`), so `1else` and `2e` are not exponents. Hex numbers keep their own `e`: `0x1e` is 30.
+Digits can be separated with underscores to be easier to read (`1_000_000`, `0xFF_FF`, `1_234.5`), and binary is written `0b1010_0101`. A block comment `/* ... */` can sit anywhere, spans lines, and nests.
 
 There's no `Char` type (a real, documented gap — see ARCHITECTURE.md's Java
 interop section for the workaround: `.substring(i, i+1)` instead of
@@ -410,6 +413,7 @@ fn drop(&mut self) { ... } }`, which the compiler calls automatically when
 an owned value falls out of scope (in reverse declaration order, same as
 Rust). See `examples/drop.hc` if you need this — most day-to-day HC code
 doesn't.
+A value you move away (pass on, return, store) is not dropped by the variable it came from, `drop(x)` runs the destructor early and consumes `x`, and nothing is dropped while an exception unwinds.
 
 ## 8. Methods (`impl` blocks)
 
@@ -497,6 +501,8 @@ fn main() {
   every array exposes.
 - `[value; count]` builds a fixed-size array of `count` copies of `value`.
 
+A growable list is a `Vec<T>` (from `use vec;`): `Vec<Int>::new()` makes an empty one (or `Vec::new()` where the variable has a declared type, as in `let v: Vec<Int> = Vec::new();`), `push` adds to it, `v.sort()` orders it by `<`, and `for x in v` goes over it. A string-keyed map is a `HashMap<V>` (from `use collections;`) with `insert`, `get_or`, and `length`.
+
 ## 10. Enums and `match`
 
 An `enum` is a closed set of variants, each optionally carrying its own
@@ -535,6 +541,10 @@ fn main() {
 - **Exhaustiveness is enforced**: every variant needs its own arm, or a `_`
   wildcard arm (which must come last) — a `match` missing a variant with no
   wildcard is a compile-time error naming exactly what's missing.
+- An arm can list several patterns with `|`, as in `Red | Green => ...` (none of them may bind fields), and can carry a guard,
+  as in `Person { age } if age < 13 => ...`: when the guard is false the match goes on to the next arm. A lone name in front of
+  a guard stands for the whole value, as in `x if x > 100 => ...`. An arm with a guard does not count towards exhaustiveness, so
+  the match still needs a last arm without one. A `match` used as a value takes no guards yet.
 - Like `if`, `match` also works as a value, following the same "each arm is
   exactly one expression" rule from section 5:
 
@@ -702,6 +712,11 @@ section 10/11 already covered.
 interpolation**: any `{...}` inside a string literal embeds an expression's
 value, stringified inline. It's sugar over plain `String + String`
 concatenation, nothing more.)
+
+`panic("why")` stops the program with that message, and `assert(cond)` or `assert(cond, "why")` does so when `cond` is false. Both throw a
+`RuntimeException`, so a `try` can catch them, and after a `panic` a function needs no `return`. The `?` operator also works on an
+`Option<T>`: `let h = half(n)?;` gives the value inside, or makes the function return `None` right away (the function has to return an
+`Option` itself).
 
 ## 14. Nullability
 

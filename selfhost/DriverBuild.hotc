@@ -13,6 +13,7 @@ pub fn cli_usage() -> String {
     return "usage: hotchocolate [options] <command>" + nl
         + "  run <path> [-- args...]     compile and run" + nl
         + "  build <path> [folder]       compile into a folder (default: out)" + nl
+        + "  build <path> <name>.jar     the same, packed into a runnable jar (classes stay in <name>.classes)" + nl
         + "  check <path>                report errors without writing anything" + nl
         + "  doc <path> [folder]         write documentation" + nl
         + "  doc --check <path>          report missing or wrong doc comments" + nl
@@ -47,12 +48,92 @@ pub fn build_summary(name: String, has_main: Bool, has_deps: Bool) -> String {
     return "built into " + folder + " -- run it with: java -cp \"" + classpath + "\" " + slash_to_dot_driver(name);
 }
 
+extern class JFileJar = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn listFiles(&self) -> [JFileJar];
+    fn isDirectory(&self) -> Bool;
+    fn getPath(&self) -> String;
+    fn toPath(&self) -> JPathJar;
+}
+
+extern class JPathJar = "java.nio.file.Path" {}
+
+extern class JFilesJar = "java.nio.file.Files" {
+    static fn copy(source: JPathJar, out: JOutputStreamJar) -> Long;
+}
+
+extern class JOutputStreamJar = "java.io.OutputStream" {}
+
+extern class JFileOutJar = "java.io.FileOutputStream" {
+    fn new(path: String) -> Self;
+}
+
+extern class JAttributesJar = "java.util.jar.Attributes" {
+    fn putValue(&self, name: String, value: String) -> String;
+}
+
+extern class JManifestJar = "java.util.jar.Manifest" {
+    fn new() -> Self;
+    fn getMainAttributes(&self) -> JAttributesJar;
+}
+
+extern class JEntryJar = "java.util.zip.ZipEntry" {
+    fn new(name: String) -> Self;
+}
+
+extern class JJarOutJar = "java.util.jar.JarOutputStream" {
+    fn new(out: JOutputStreamJar, manifest: JManifestJar) -> Self;
+    fn putNextEntry(&self, entry: JEntryJar) -> Unit;
+    fn closeEntry(&self) -> Unit;
+    fn close(&self) -> Unit;
+}
+
+// every file under `dir` goes in under its path relative to the folder the build wrote into
+fn add_folder_to_jar(jar: &JJarOutJar, root_len: Int, dir: &JFileJar) {
+    let files = dir.listFiles();
+    var i = 0;
+    while i < files.length {
+        let file = files[i];
+        if file.isDirectory() {
+            add_folder_to_jar(jar, root_len, &file);
+        } else {
+            let entry_name = file.getPath().substring(root_len).replace("\\", "/");
+            jar.putNextEntry(JEntryJar::new(entry_name));
+            JFilesJar::copy(file.toPath(), (jar as JOutputStreamJar));
+            jar.closeEntry();
+        }
+        i = i + 1;
+    }
+}
+
+pub fn write_jar(jar_path: String, folder: String, main_class: String) {
+    let manifest = JManifestJar::new();
+    let attrs = manifest.getMainAttributes();
+    attrs.putValue("Manifest-Version", "1.0");
+    if main_class != "" { attrs.putValue("Main-Class", main_class); }
+    let jar = JJarOutJar::new((JFileOutJar::new(jar_path) as JOutputStreamJar), manifest);
+    let root = JFileJar::new(folder);
+    var root_len = root.getPath().length();
+    root_len = root_len + 1;
+    add_folder_to_jar(&jar, root_len, &root);
+    jar.close();
+}
+
+pub static BUILD_ENTRY: CgText = CgText::new();
+
 pub fn run_build_cli(args: [String], off: Int, target: Int, explain_schedule: Bool, quiet_schedule: Bool, dev_mode: Bool, classpath: Vec<String>, check_module_dirs_flag: Bool, assets_dir: String, package_name: String, watch_mode: Bool) {
     if args.length <= off + 1 { cli_fail("'build' needs a file or folder"); }
     if args.length > off + 3 { cli_fail("'build' takes a path and one output folder, got '" + args[off + 3] + "' as well"); }
     let path = args[off + 1];
     var folder = "out";
     if args.length > off + 2 { folder = args[off + 2]; }
+    let has_cp = classpath.length() > 0;
+    var jar_path = "";
+    if folder.endsWith(".jar") {
+        jar_path = folder;
+        folder = folder.substring(0, folder.length() - 4) + ".classes";
+        if watch_mode { cli_fail("--watch does not build a jar"); }
+    }
     if JFileCli::new(folder).isFile() { cli_fail("the output folder '" + folder + "' is a file"); }
     cg_set_out_root(folder);
 
@@ -69,4 +150,11 @@ pub fn run_build_cli(args: [String], off: Int, target: Int, explain_schedule: Bo
         JSystemCli::exit(1);
     }
     if !compiled_ok { JSystemCli::exit(1); }
+    if jar_path != "" {
+        let entry = BUILD_ENTRY.toString();
+        write_jar(jar_path, folder, entry);
+        if entry == "" { print("wrote " + jar_path + " (no 'fn main', so it is a library)"); }
+        else if has_cp { print("wrote " + jar_path + " -- run it with: java -cp \"" + jar_path + JFilePathSepCli::pathSeparator + "<your --classpath jars>\" " + entry); }
+        else { print("wrote " + jar_path + " -- run it with: java -jar " + jar_path); }
+    }
 }

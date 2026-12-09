@@ -209,6 +209,15 @@ impl TyChecker {
     }
 
     fn check_method(&mut self, struct_name: String, f: FnDecl) {
+        let saved_fn_moved = self.fn_moved;
+        let saved_cand_names = self.drop_cand_names;
+        let saved_cand_inits = self.drop_cand_inits;
+        self.fn_moved = empty_str_vec2();
+        self.drop_cand_names = empty_str_vec2();
+        self.drop_cand_inits = empty_expr_vec3();
+        if f.name == "drop" && (f.params.length() != 0 || !f.self_is_mut || opt_string_or2(f.ret_type, "Unit") != "Unit") {
+            self.error("the destructor of '" + struct_name + "' has to be written as 'fn drop(&mut self)', with no other parameters and no return value");
+        }
 
         self.vars = registry_new("__init__", TyUnknown);
         self.reset_var_scopes();
@@ -230,6 +239,10 @@ impl TyChecker {
             i = i + 1;
         }
         self.check_block(f.body);
+        self.finish_drops();
+        self.fn_moved = saved_fn_moved;
+        self.drop_cand_names = saved_cand_names;
+        self.drop_cand_inits = saved_cand_inits;
     }
 
     // Which JVM-incompatible family a type belongs to, "" when that is not certain. Code generation returns a value as it is, so
@@ -341,6 +354,13 @@ impl TyChecker {
     }
 
     fn check_fn(&mut self, f: FnDecl) {
+        // checking this body can start in the middle of another one (a generic being instantiated), so the other's notes wait
+        let saved_fn_moved = self.fn_moved;
+        let saved_cand_names = self.drop_cand_names;
+        let saved_cand_inits = self.drop_cand_inits;
+        self.fn_moved = empty_str_vec2();
+        self.drop_cand_names = empty_str_vec2();
+        self.drop_cand_inits = empty_expr_vec3();
         self.cur_fn = f.name;
         self.cur_line = 0;
         self.cur_span_start = -1;
@@ -361,6 +381,33 @@ impl TyChecker {
             i = i + 1;
         }
         self.check_block(f.body);
+        self.finish_drops();
+        self.fn_moved = saved_fn_moved;
+        self.drop_cand_names = saved_cand_names;
+        self.drop_cand_inits = saved_cand_inits;
+    }
+
+    // the `let`s of the body just checked that were never moved away are the ones dropped at the end of their block
+    fn finish_drops(&mut self) {
+        var di = 0;
+        while di < self.drop_cand_names.length() {
+            var gone = false;
+            var mi = 0;
+            while mi < self.fn_moved.length() {
+                if self.fn_moved.get(mi) == self.drop_cand_names.get(di) { gone = true; }
+                mi = mi + 1;
+            }
+            if !gone { drop_mark(&self.drop_cand_inits.get(di)); }
+            di = di + 1;
+        }
+    }
+
+    // whether `type_name` has the destructor `fn drop(&mut self)`, which is what gets run when a value goes out of scope
+    fn has_destructor(&mut self, type_name: String) -> Bool {
+        if let Some { value: sig } = self.methods.get(type_name + "#drop") {
+            return sig.param_types.length() == 0 && ty_name(sig.ret_type) == "Unit";
+        }
+        return false;
     }
 
     fn check_let_declared_kind(&mut self, name: String, dt_str: String, has_dt: Bool, gn: String) {

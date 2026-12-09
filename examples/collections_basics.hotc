@@ -1,0 +1,32 @@
+// An empty Vec (`Vec<T>::new()`, or `Vec::new()` where a type is declared), `insert` on a map, and `sort` on a Vec.
+use vec;
+use collections;
+
+struct Tally {
+    names: Vec<String>,
+}
+
+fn main() {
+    var numbers = Vec<Int>::new();
+    var i = 0;
+    while i < 8 {
+        numbers.push((i * 5) % 7);
+        i += 1;
+    }
+    numbers.sort();
+    for n in numbers { print(n); }
+
+    var words: Vec<String> = Vec::new();
+    words.push("pear");
+    print(words.length());
+
+    var tally = Tally { names: Vec<String>::new() };
+    tally.names.push("x");
+    print(tally.names.length());
+
+    var ages = hash_map_new("ann", 31);
+    ages.insert("bo", 27);
+    ages.insert("ann", 32);
+    print(ages.length());
+    print(ages.get_or("ann", 0));
+}

@@ -191,6 +191,10 @@ pub struct TyChecker {
     queried_component_types: Vec<String>,
     
     world_ops: Vec<String>,
+
+    fn_moved: Vec<String>,
+    drop_cand_names: Vec<String>,
+    drop_cand_inits: Vec<Expr>,
 }
 
 pub fn checker_new() -> TyChecker {
@@ -252,7 +256,7 @@ pub fn checker_new() -> TyChecker {
     var add_component_types = empty_str_vec2();
     var remove_component_types = empty_str_vec2();
     var queried_component_types = empty_str_vec2();
-    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", body_ret_ty: "?", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, value_structs: registry_new("__init__", true), sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), overloads: registry_new("__init__", empty_str_vec2()), method_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), move_ctx: "", last_generic_mono: "", want_ret_ty: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2() };
+    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", body_ret_ty: "?", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, value_structs: registry_new("__init__", true), sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), overloads: registry_new("__init__", empty_str_vec2()), method_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), move_ctx: "", last_generic_mono: "", want_ret_ty: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2(), fn_moved: empty_str_vec2(), drop_cand_names: empty_str_vec2(), drop_cand_inits: empty_expr_vec3() };
 }
 
 pub fn empty_bool_vec_chk() -> Vec<Bool> {
@@ -361,6 +365,25 @@ pub fn capitalize_first_chk(s: String) -> String {
     var cap0 = c0;
     if c0 >= 97 && c0 <= 122 { cap0 = c0 - 32; }
     return codepoint_to_string(cap0) + s.substring(1, s.length());
+}
+
+// an arm written `pattern if cond => ..` starts its body with the statement `$guard(cond)`
+pub fn body_has_guard(body: &Vec<Stmt>) -> Bool {
+    if body.length() == 0 { return false; }
+    match body.get(0) {
+        ExprStmt { expr, line } => {
+            match expr {
+                Call { callee, args } => { return callee == "$guard"; }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return false;
+}
+
+pub fn arm_has_guard(arm: &MatchArm) -> Bool {
+    return body_has_guard(&arm.body);
 }
 
 pub fn is_mono_name(name: String) -> Bool {
@@ -1057,7 +1080,9 @@ impl TyChecker {
             IndexFieldGet { arr_name, index, field } => { return self.check_index_field_get(arr_name, index, field); }
             IndexFieldSet { arr_name, index, field, value } => { return self.check_index_field_set(arr_name, index, field, value); }
             StaticCall { type_name, method, args } => {
-                
+                if method == "new" && args.length() == 0 && (type_name == "Vec" || (is_mono_name(type_name) && mono_base(type_name) == "Vec")) {
+                    return self.check_vec_new(e, type_name);
+                }
                 let hoisted_callee = self.static_hoisted_callee(type_name, method);
                 if hoisted_callee != "" {
                     var static_args = empty_expr_vec3();
@@ -1420,9 +1445,20 @@ pub fn stmts_always_exit_chk(ss: &Vec<Stmt>) -> Bool {
     var i = 0;
     while i < ss.length() {
         match ss.get(i) {
+            ExprStmt { expr, line } => {
+                match expr {
+                    Call { callee, args } => { if callee == "panic" { return true; } }
+                    _ => {}
+                }
+            }
             Return { value, line } => { return true; }
             Throw { value, line } => { return true; }
             If { cond, then_body, else_body, line, narrow_name, narrow_is_eq } => {
+                match cond {
+                    // a bare `{ .. }` block is `if true`
+                    BoolLit { value } => { if value && stmts_always_exit_chk(&then_body) { return true; } }
+                    _ => {}
+                }
                 match else_body {
                     Some { value: eb } => { if stmts_always_exit_chk(&then_body) && stmts_always_exit_chk(&eb) { return true; } }
                     None => {}

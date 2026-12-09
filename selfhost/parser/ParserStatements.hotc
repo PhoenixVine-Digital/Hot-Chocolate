@@ -217,6 +217,11 @@ impl Parser {
             self.expect(SEMI);
             return Return { value: some_expr(e), line: start_line };
         }
+        // a bare `{ .. }` is a scope of its own, which is all `if true { .. }` is
+        if self.check(LBRACE) {
+            let scope_body = self.block();
+            return If { cond: BoolLit { value: true }, then_body: scope_body, else_body: none_stmt_vec(), line: start_line, narrow_name: "", narrow_is_eq: false };
+        }
         if self.check(IF) {
             return self.if_stmt(start_line, false);
         }
@@ -389,7 +394,7 @@ impl Parser {
         self.expect(LBRACE);
         var arms = empty_matcharm_vec();
         while !self.check(RBRACE) {
-            arms.push(self.match_arm(value));
+            self.match_arms_into(value, &mut arms);
         }
         self.expect(RBRACE);
         return Match { subject: subject, arms: arms, line: start_line };
@@ -456,18 +461,60 @@ impl Parser {
         return none_expr();
     }
 
-    fn match_arm(&mut self, value: Bool) -> MatchArm {
+    // One arm of a match: `A | B if cond => body`. Alternatives become an arm each, sharing the body, and a guard is
+    // kept as a first statement of the body, `$guard(cond)`, which is what the checker and code generation look for.
+    fn match_arms_into(&mut self, value: Bool, arms: &mut Vec<MatchArm>) {
+        let arm_line = self.peek().line;
+        var pats = vec_of(self.match_pattern());
+        while self.match_kind(PIPE) {
+            pats.push(self.match_pattern());
+        }
+        var guard = none_expr();
+        if self.check(IF) {
+            if value { throw ParseError::new("Parse error at line " + JString3::valueOf(arm_line) + ": a guard ('if') is not available in a match used as a value yet"); }
+            self.advance();
+            guard = some_expr(self.expression());
+        }
+        self.expect(FATARROW);
+        var body = self.branch(value);
+        if let Some { value: g } = guard {
+            var guarded = vec_of(ExprStmt { expr: Call { callee: "$guard", args: vec_of(g) }, line: arm_line });
+            var bi = 0;
+            while bi < body.length() {
+                guarded.push(body.get(bi));
+                bi = bi + 1;
+            }
+            body = guarded;
+        }
+        if pats.length() > 1 {
+            var pi0 = 0;
+            while pi0 < pats.length() {
+                if pats.get(pi0).bind_names.length() > 0 {
+                    throw ParseError::new("Parse error at line " + JString3::valueOf(arm_line) + ": the alternatives of a '|' pattern cannot bind fields, since the arm could not tell which one it got");
+                }
+                pi0 = pi0 + 1;
+            }
+        }
+        var pi = 0;
+        while pi < pats.length() {
+            let pt = pats.get(pi);
+            arms.push(MatchArm { variant_name: pt.variant_name, field_names: pt.field_names, bind_names: pt.bind_names, body: body, is_literal: pt.is_literal, literal: pt.literal, is_positional: pt.is_positional });
+            pi = pi + 1;
+        }
+    }
+
+    // `x` standing alone in front of an `if` guard binds the whole value: `match n { x if x > 10 => .. }`
+    fn match_pattern(&mut self) -> MatchArm {
         let lit_found = self.try_literal_pattern();
         if let Some { value: lit } = lit_found {
-            self.expect(FATARROW);
-            let body = self.branch(value);
-            return MatchArm { variant_name: "$literal", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: body, is_literal: true, literal: lit, is_positional: false };
+            return MatchArm { variant_name: "$literal", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: empty_stmt_vec(), is_literal: true, literal: lit, is_positional: false };
         }
         let head0 = self.expect(IDENT).text;
         if head0 == "_" {
-            self.expect(FATARROW);
-            let body = self.branch(value);
-            return MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: body, is_literal: false, literal: IntLit { value: 0 }, is_positional: false };
+            return MatchArm { variant_name: "_", field_names: empty_str_vec(), bind_names: empty_str_vec(), body: empty_stmt_vec(), is_literal: false, literal: IntLit { value: 0 }, is_positional: false };
+        }
+        if self.check(IF) {
+            return MatchArm { variant_name: "_", field_names: vec_of("$whole"), bind_names: vec_of(head0), body: empty_stmt_vec(), is_literal: false, literal: IntLit { value: 0 }, is_positional: false };
         }
         var head = head0;
         if self.check(COLONCOLON) {
@@ -505,9 +552,7 @@ impl Parser {
             }
             self.expect(RPAREN);
         }
-        self.expect(FATARROW);
-        let body = self.branch(value);
-        return MatchArm { variant_name: head, field_names: field_names, bind_names: bind_names, body: body, is_literal: false, literal: IntLit { value: 0 }, is_positional: is_positional };
+        return MatchArm { variant_name: head, field_names: field_names, bind_names: bind_names, body: empty_stmt_vec(), is_literal: false, literal: IntLit { value: 0 }, is_positional: is_positional };
     }
 
 }

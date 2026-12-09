@@ -1,0 +1,18 @@
+compile: ok
+exit: 0
+--- stdout
+in block
+drop inner
+drop step
+drop step
+drop step
+drop early
+1
+not left
+drop early
+2
+passed handed
+drop sooner
+end of main
+drop b
+drop a

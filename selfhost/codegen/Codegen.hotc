@@ -263,6 +263,9 @@ pub struct CodeGen {
 
     cur_loop_start: Label,
     cur_loop_end: Label,
+
+    drop_names: Vec<String>,
+    loop_drop_mark: Int,
     
     variant_field_names: Registry<Vec<String>>,
     variant_field_types: Registry<Vec<String>>,

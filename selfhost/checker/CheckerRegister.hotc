@@ -308,8 +308,16 @@ impl TyChecker {
         let result_ty = self.check_expr(expr);
         let rn = ty_name(result_ty);
         if rn == "?" { return TyUnknown; }
+        if is_mono_name(rn) && mono_base(rn) == "Option" && !is_two_part_mono_chk(rn) {
+            // `option?` gives the value inside, or makes the enclosing fn return `None`
+            let fn_on = self.cur_ret_ty;
+            if !is_mono_name(fn_on) || mono_base(fn_on) != "Option" || is_two_part_mono_chk(fn_on) {
+                self.error("'?' on an Option can only be used inside a fn whose own return type is an Option -- this fn returns '" + fn_on + "'");
+            }
+            return ty_from_name(mono_arg(rn));
+        }
         if !is_mono_name(rn) || mono_base(rn) != "Result" || !is_two_part_mono_chk(rn) {
-            self.error("'?' operator requires a Result<T, E> value, got '" + rn + "'");
+            self.error("'?' operator requires a Result<T, E> or an Option<T> value, got '" + rn + "'");
             return TyUnknown;
         }
         let t = mono_arg1_of2(rn);

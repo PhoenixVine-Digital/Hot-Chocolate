@@ -1,0 +1,15 @@
+compile: ok
+exit: 0
+--- stdout
+zero
+a few
+negative
+huge
+some
+true
+false
+child
+teenager
+adult
+pet
+hello!

@@ -121,6 +121,35 @@ impl Vec<T> {
         }
     }
 
+    // smallest first, by `<` (so the element type has to be one that `<` works on); not stable
+    fn sort(&mut self) {
+        let n = self.len;
+        if n < 2 { return; }
+        var start = n / 2 - 1;
+        while start >= 0 {
+            self.sort_sift_down(start, n);
+            start = start - 1;
+        }
+        var last = n - 1;
+        while last > 0 {
+            self.swap(0, last);
+            self.sort_sift_down(0, last);
+            last = last - 1;
+        }
+    }
+
+    fn sort_sift_down(&mut self, root: Int, end: Int) {
+        var r = root;
+        while true {
+            var child = 2 * r + 1;
+            if child >= end { return; }
+            if child + 1 < end && self.data[child] < self.data[child + 1] { child = child + 1; }
+            if !(self.data[r] < self.data[child]) { return; }
+            self.swap(r, child);
+            r = child;
+        }
+    }
+
     fn truncate(&mut self, n: Int) {
         if n < self.len {
             self.len = n;

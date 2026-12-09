@@ -624,6 +624,12 @@ impl CodeGen {
         return self.qualify(ty);
     }
 
+    // a function the program (or the library) declares itself, as opposed to the builtins the compiler knows by name
+    fn has_user_fn(&mut self, name: String) -> Bool {
+        if let Some { value: _d } = self.fn_descs.get(name) { return true; }
+        return false;
+    }
+
     fn qualify(&mut self, name: String) -> String {
         var base = name;
         if is_mono_name_cg(name) { base = mono_base_cg(name); }

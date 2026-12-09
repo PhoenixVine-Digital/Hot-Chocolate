@@ -31,6 +31,7 @@ impl TyChecker {
     }
 
     fn mark_moved(&mut self, name: String) {
+        self.fn_moved.push(name);
         let found = self.vars.get(name);
         if let Some { value: _v } = found {
             self.moved.register(name, true);

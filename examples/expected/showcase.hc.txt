@@ -9,3 +9,4 @@ true
 185
 Mo
 4
+buff expired: shield

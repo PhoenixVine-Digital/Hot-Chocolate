@@ -46,6 +46,8 @@ fn pp_statement(b: &PbBuilder) {
     if pp_at(b, Tk::AT) { pp_leading_annotations(b); }
     if pp_at_kw(b, "let") || pp_at_kw(b, "var") { pp_let_stmt(b); return; }
     if pp_at_kw(b, "if") { pp_if_or_if_let_or_dev_stmt(b); return; }
+    // a bare `\{ .. \}` block is a scope of its own
+    if pp_at(b, Tk::LBRACE) { pp_block(b); return; }
     if pp_at_kw(b, "while") { pp_while_stmt(b); return; }
     if pp_at_kw(b, "for") { pp_for_stmt(b); return; }
     if pp_at_kw(b, "match") { pp_match_stmt(b); return; }
@@ -322,6 +324,15 @@ fn pp_match_pattern(b: &PbBuilder) {
 fn pp_match_arm(b: &PbBuilder) {
     let m = b.mark();
     pp_match_pattern(b);
+    // `A | B`, and a guard: `x if x > 10`
+    while pp_at_op(b, "|") {
+        b.advanceLexer();
+        pp_match_pattern(b);
+    }
+    if pp_at_kw(b, "if") {
+        b.advanceLexer();
+        pp_header_expression(b);
+    }
     pp_expect(b, Tk::FATARROW, "'=>'");
     pp_block(b);
     if pp_at(b, Tk::COMMA) { b.advanceLexer(); }
