@@ -1,0 +1,14 @@
+// What is written after the ':' is checked, type arguments included.
+use vec;
+
+struct Holder { names: Vec<String> }
+
+fn make() -> Vec<String> { return vec_of(1); }
+
+fn main() {
+    var a: Vec<String> = vec_of(1);
+    var b: Vec<Vec<Int>> = 5;
+    let h = Holder { names: vec_of(2) };
+    var c: Vec<String> = vec_of("a");
+    c = vec_of(3);
+}

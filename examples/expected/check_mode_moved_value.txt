@@ -1,4 +1,4 @@
 compile: failed (1)
 --- compiler
-examples/check_mode/moved_value.hotc:6:18: error: use of moved value 'n'
-examples/check_mode/moved_value.hotc:9:13: error: use of moved value 'm'
+examples/check_mode/moved_value.hotc:6:18: error: use of moved value 'n' (it was moved on line 5; if 'take' only needs to look at it, make that parameter a '&' and pass '&n')
+examples/check_mode/moved_value.hotc:9:13: error: use of moved value 'm' (it was moved on line 8)

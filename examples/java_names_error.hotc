@@ -1,0 +1,15 @@
+// These would build and then stop the program as it starts, so the compiler refuses them.
+struct Door { opened: Int }
+
+impl Door {
+    fn wait(&self) { print("waiting"); }
+    fn notify(&self) { print("knock"); }
+}
+
+interface Bell {
+    fn notifyAll(&self);
+}
+
+fn main() {
+    Door { opened: 0 }.wait();
+}

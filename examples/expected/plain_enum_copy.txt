@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+red
+red
+red red red 2

@@ -1,0 +1,357 @@
+// "Playing ..." on the player's Discord profile, and invites to join their game. It talks to the Discord program on the same computer
+// (Windows), so no library is needed. You need an application ID from https://discord.com/developers/applications.
+//
+//     var discord = Discord::start("123456789012345678");
+//     discord.set_activity("Building a factory", "Level 3");
+//     // once a frame:
+//     discord.update();
+//
+// Without Discord every call does nothing.
+
+use vec;
+use result;
+use json;
+
+extern class DiscordThrowableHc = "java.lang.Throwable" {
+    fn toString(&self) -> String;
+}
+
+extern class DiscordFdHc = "java.io.FileDescriptor" {}
+
+extern class DiscordPipeHc = "java.io.RandomAccessFile" {
+    fn new(path: String, mode: String) -> Self;
+    fn getFD(&self) -> DiscordFdHc;
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn close(&self);
+}
+
+// reading through this can ask how much has arrived, so nothing ever waits
+extern class DiscordInHc = "java.io.FileInputStream" {
+    fn new(descriptor: DiscordFdHc) -> Self;
+    fn available(&self) -> Int;
+    fn read(&self, into: [Byte], offset: Int, length: Int) -> Int;
+}
+
+extern class DiscordSystemHc = "java.lang.System" {
+    static fn currentTimeMillis() -> Long;
+}
+
+extern class DiscordProcessHc = "java.lang.ProcessHandle" interface {
+    static fn current() -> DiscordProcessHc;
+    fn pid(&self) -> Long;
+}
+
+extern class DiscordStringHc = "java.lang.String" {
+    fn getBytes(&self, charset: String) -> [Byte];
+}
+extern class DiscordCharsHc = "java.nio.CharBuffer" {
+    fn toString(&self) -> String;
+}
+extern class DiscordBufferHc = "java.nio.ByteBuffer" {
+    static fn wrap(data: [Byte], offset: Int, length: Int) -> Self;
+}
+extern class DiscordCharsetHc = "java.nio.charset.Charset" {
+    static fn forName(name: String) -> Self;
+    fn decode(&self, bytes: DiscordBufferHc) -> DiscordCharsHc;
+}
+
+struct DiscordLink {
+    pipe: DiscordPipeHc,
+    input: DiscordInHc,
+}
+
+pub struct Discord {
+    links: Vec<DiscordLink>,        // one while connected
+    welcomed: Bool,
+    op: Int,                        // the kind of the message being waited for
+    waiting: Int,                   // its length, -1 until its header has arrived
+    nonce: Int,
+    details: String,
+    state: String,
+    image: String,
+    image_text: String,
+    started: Int,                   // seconds since 1970, 0 for no timer
+    party: String,
+    party_size: Int,
+    party_max: Int,
+    secret: String,
+    changed: Bool,
+    sent_at: Long,
+    invitation: String,
+    problem: String,
+}
+
+impl Discord {
+    static fn start(app_id: String) -> Discord {
+        let links: Vec<DiscordLink> = Vec::new();
+        var discord = Discord { links: links, welcomed: false, op: 0, waiting: -1, nonce: 0, details: "", state: "", image: "", image_text: "", started: 0, party: "", party_size: 0, party_max: 0, secret: "", changed: false, sent_at: 0L, invitation: "", problem: "" };
+        discord.connect(app_id);
+        return discord;
+    }
+
+    fn connect(&mut self, app_id: String) {
+        var i = 0;
+        while i < 10 && self.links.length() == 0 {
+            try {
+                let pipe = DiscordPipeHc::new("\\\\?\\pipe\\discord-ipc-{i}", "rw");
+                self.links.push(DiscordLink { pipe: pipe, input: DiscordInHc::new(pipe.getFD()) });
+            } catch (e: DiscordThrowableHc) {
+            }
+            i = i + 1;
+        }
+        if self.links.length() == 0 {
+            self.problem = "Discord is not running";
+            return;
+        }
+        let hello = json_object();
+        json_set(&hello, "v", json_int(1));
+        json_set(&hello, "client_id", json_str(app_id));
+        self.send(0, json_to_string(&hello));
+    }
+
+    // connected to the Discord program
+    fn running(&self) -> Bool {
+        return self.links.length() > 0;
+    }
+
+    // Discord has accepted the application ID
+    fn ready(&self) -> Bool {
+        return self.welcomed;
+    }
+
+    // what Discord or the connection last complained about, "" when nothing
+    fn error(&self) -> String {
+        return self.problem;
+    }
+
+    // the two lines under the game's name; "" leaves one out
+    fn set_activity(&mut self, details: String, state: String) {
+        if self.details == details && self.state == state { return; }
+        self.details = details;
+        self.state = state;
+        self.changed = true;
+    }
+
+    // a picture, by the name it was uploaded under in the application's "Rich Presence" art, and its tooltip
+    fn set_image(&mut self, image: String, text: String) {
+        self.image = image;
+        self.image_text = text;
+        self.changed = true;
+    }
+
+    // shows how long it has been since this call
+    fn start_timer(&mut self) {
+        self.started = (DiscordSystemHc::currentTimeMillis() / 1000L) as Int;
+        self.changed = true;
+    }
+
+    fn stop_timer(&mut self) {
+        self.started = 0;
+        self.changed = true;
+    }
+
+    // Lets friends ask to join. `party` names the group (any text, the same for everyone in it); `secret` is what `joined` hands to the
+    // game that accepts, such as a server address or a lobby code, and must differ from `party`.
+    fn set_party(&mut self, party: String, size: Int, max: Int, secret: String) {
+        if self.party == party && self.party_size == size && self.party_max == max && self.secret == secret { return; }
+        self.party = party;
+        self.party_size = size;
+        self.party_max = max;
+        self.secret = secret;
+        self.changed = true;
+    }
+
+    fn clear_party(&mut self) {
+        self.set_party("", 0, 0, "");
+    }
+
+    // the secret of a game the player has just chosen to join, once; "" otherwise
+    fn joined(&mut self) -> String {
+        let secret = self.invitation;
+        self.invitation = "";
+        return secret;
+    }
+
+    // takes the whole activity off the profile
+    fn clear(&mut self) {
+        self.details = "";
+        self.state = "";
+        self.image = "";
+        self.image_text = "";
+        self.started = 0;
+        self.party = "";
+        self.secret = "";
+        self.changed = false;
+        if self.welcomed { self.send_activity(true); }
+    }
+
+    // call once a frame
+    fn update(&mut self) {
+        var more = true;
+        while more && self.running() { more = self.receive(); }
+        // Discord takes only a few changes in twenty seconds
+        if self.welcomed && self.changed && DiscordSystemHc::currentTimeMillis() - self.sent_at >= 4000L {
+            self.send_activity(false);
+            self.changed = false;
+        }
+    }
+
+    fn stop(&mut self) {
+        if !self.running() { return; }
+        try {
+            self.links.get(0).pipe.close();
+        } catch (e: DiscordThrowableHc) {
+        }
+        self.links.clear();
+        self.welcomed = false;
+    }
+
+    fn lost(&mut self, why: String) {
+        self.problem = why;
+        self.stop();
+    }
+
+    fn send_activity(&mut self, nothing: Bool) {
+        self.nonce = self.nonce + 1;
+        let message = json_object();
+        let args = json_object();
+        json_set(&args, "pid", json_int(DiscordProcessHc::current().pid() as Int));
+        if !nothing {
+            let activity = json_object();
+            if self.details != "" { json_set(&activity, "details", json_str(self.details)); }
+            if self.state != "" { json_set(&activity, "state", json_str(self.state)); }
+            if self.started > 0 {
+                let times = json_object();
+                json_set(&times, "start", json_int(self.started));
+                json_set(&activity, "timestamps", times);
+            }
+            if self.image != "" {
+                let art = json_object();
+                json_set(&art, "large_image", json_str(self.image));
+                if self.image_text != "" { json_set(&art, "large_text", json_str(self.image_text)); }
+                json_set(&activity, "assets", art);
+            }
+            if self.party != "" {
+                let group = json_object();
+                json_set(&group, "id", json_str(self.party));
+                let size = json_array();
+                json_push(&size, json_int(self.party_size));
+                json_push(&size, json_int(self.party_max));
+                json_set(&group, "size", size);
+                json_set(&activity, "party", group);
+                if self.secret != "" {
+                    let secrets = json_object();
+                    json_set(&secrets, "join", json_str(self.secret));
+                    json_set(&activity, "secrets", secrets);
+                }
+            }
+            json_set(&args, "activity", activity);
+        }
+        json_set(&message, "cmd", json_str("SET_ACTIVITY"));
+        json_set(&message, "args", args);
+        json_set(&message, "nonce", json_str("{self.nonce}"));
+        self.sent_at = DiscordSystemHc::currentTimeMillis();
+        self.send(1, json_to_string(&message));
+    }
+
+    // a message is its kind and length (four bytes each, low byte first) and then JSON
+    fn send(&mut self, op: Int, text: String) {
+        if !self.running() { return; }
+        let body = (text as DiscordStringHc).getBytes("UTF-8");
+        var frame = [0 as Byte; body.length + 8];
+        var i = 0;
+        while i < 4 {
+            frame[i] = ((op >> (i * 8)) & 255) as Byte;
+            frame[i + 4] = ((body.length >> (i * 8)) & 255) as Byte;
+            i = i + 1;
+        }
+        i = 0;
+        while i < body.length {
+            frame[i + 8] = body[i];
+            i = i + 1;
+        }
+        try {
+            self.links.get(0).pipe.write(frame, 0, frame.length);
+        } catch (e: DiscordThrowableHc) {
+            self.lost(e.toString());
+        }
+    }
+
+    // takes one message if a whole one has arrived
+    fn receive(&mut self) -> Bool {
+        let input = self.links.get(0).input;
+        try {
+            if self.waiting < 0 {
+                if input.available() < 8 { return false; }
+                var head = [0 as Byte; 8];
+                input.read(head, 0, 8);
+                var op = 0;
+                var length = 0;
+                var i = 0;
+                while i < 4 {
+                    op = op | (((head[i] as Int) & 255) << (i * 8));
+                    length = length | (((head[i + 4] as Int) & 255) << (i * 8));
+                    i = i + 1;
+                }
+                if length < 0 || length > 65536 {
+                    self.lost("Discord sent something unreadable");
+                    return false;
+                }
+                self.op = op;
+                self.waiting = length;
+            }
+            if input.available() < self.waiting { return false; }
+            var body = [0 as Byte; self.waiting];
+            var got = 0;
+            while got < self.waiting {
+                let n = input.read(body, got, self.waiting - got);
+                if n < 0 {
+                    self.lost("Discord closed the connection");
+                    return false;
+                }
+                got = got + n;
+            }
+            let text = DiscordCharsetHc::forName("UTF-8").decode(DiscordBufferHc::wrap(body, 0, body.length)).toString();
+            self.waiting = -1;
+            self.handle(self.op, text);
+        } catch (e: DiscordThrowableHc) {
+            self.lost(e.toString());
+            return false;
+        }
+        return true;
+    }
+
+    fn handle(&mut self, op: Int, text: String) {
+        if op == 3 {
+            self.send(4, text);
+            return;
+        }
+        match json_parse(text) {
+            Ok { value: message } => {
+                let data = json_get_or_null(&message, "data");
+                if op == 2 {
+                    self.lost("Discord closed the connection: " + json_as_string(&json_get_or_null(&message, "message"), "no reason given"));
+                    return;
+                }
+                let event = json_as_string(&json_get_or_null(&message, "evt"), "");
+                if event == "READY" {
+                    self.welcomed = true;
+                    self.changed = self.changed || self.details != "" || self.state != "";
+                    self.nonce = self.nonce + 1;
+                    let listen = json_object();
+                    json_set(&listen, "cmd", json_str("SUBSCRIBE"));
+                    json_set(&listen, "evt", json_str("ACTIVITY_JOIN"));
+                    json_set(&listen, "nonce", json_str("{self.nonce}"));
+                    self.send(1, json_to_string(&listen));
+                } else if event == "ACTIVITY_JOIN" {
+                    self.invitation = json_as_string(&json_get_or_null(&data, "secret"), "");
+                } else if event == "ERROR" {
+                    self.problem = "Discord: " + json_as_string(&json_get_or_null(&data, "message"), "error");
+                }
+            }
+            Err { error } => {
+                self.problem = "Discord sent something unreadable";
+            }
+        }
+    }
+}

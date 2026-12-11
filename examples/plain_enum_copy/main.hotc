@@ -1,0 +1,23 @@
+// An enum whose variants hold nothing is copied, like a number: passing it on leaves it usable.
+enum Colour { Red, Green }
+
+struct Light { colour: Colour }
+
+fn name(c: Colour) -> String {
+    match c {
+        Red => { return "red"; }
+        Green => { return "green"; }
+    }
+}
+
+fn main() {
+    let c = Red;
+    print(name(c));
+    print(name(c));
+    let d = c;
+    let a = Light { colour: c };
+    let b = Light { colour: c };
+    var all = vec_of(c);
+    all.push(c);
+    print("{name(d)} {name(a.colour)} {name(b.colour)} {all.length()}");
+}

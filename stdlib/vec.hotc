@@ -121,32 +121,53 @@ impl Vec<T> {
         }
     }
 
-    // smallest first, by `<` (so the element type has to be one that `<` works on); not stable
+    // smallest first, by `<` (so the element type has to be one that `<` works on: Int, Long, Float, Double or String;
+    // for your own structs use `vec_sort` or `vec_sort_by` from `use vecops;`). Stable: equal elements keep their order.
     fn sort(&mut self) {
         let n = self.len;
         if n < 2 { return; }
-        var start = n / 2 - 1;
-        while start >= 0 {
-            self.sort_sift_down(start, n);
-            start = start - 1;
+        var buf = [self.data[0]; n];
+        var from_data = true;
+        var width = 1;
+        while width < n {
+            var lo = 0;
+            while lo < n {
+                var mid = lo + width;
+                if mid > n { mid = n; }
+                var hi = lo + 2 * width;
+                if hi > n { hi = n; }
+                var a = lo;
+                var b = mid;
+                var k = lo;
+                while k < hi {
+                    var left = false;
+                    if a < mid {
+                        if b >= hi {
+                            left = true;
+                        } else if from_data {
+                            left = !(self.data[b] < self.data[a]);
+                        } else {
+                            left = !(buf[b] < buf[a]);
+                        }
+                    }
+                    if from_data {
+                        if left { buf[k] = self.data[a]; a = a + 1; } else { buf[k] = self.data[b]; b = b + 1; }
+                    } else {
+                        if left { self.data[k] = buf[a]; a = a + 1; } else { self.data[k] = buf[b]; b = b + 1; }
+                    }
+                    k = k + 1;
+                }
+                lo = lo + 2 * width;
+            }
+            from_data = !from_data;
+            width = width * 2;
         }
-        var last = n - 1;
-        while last > 0 {
-            self.swap(0, last);
-            self.sort_sift_down(0, last);
-            last = last - 1;
-        }
-    }
-
-    fn sort_sift_down(&mut self, root: Int, end: Int) {
-        var r = root;
-        while true {
-            var child = 2 * r + 1;
-            if child >= end { return; }
-            if child + 1 < end && self.data[child] < self.data[child + 1] { child = child + 1; }
-            if !(self.data[r] < self.data[child]) { return; }
-            self.swap(r, child);
-            r = child;
+        if !from_data {
+            var i = 0;
+            while i < n {
+                self.data[i] = buf[i];
+                i = i + 1;
+            }
         }
     }
 

@@ -1,0 +1,17 @@
+compile: failed (1)
+--- compiler
+examples/missing_pieces_error.hotc:8: 'Book' is missing the field 'pages'
+    8 | let book = Book { title: "Dune" };
+                   ^^^^
+examples/missing_pieces_error.hotc:10: no method 'toUppercase' on 'String' (did you mean 'toUpperCase'?)
+    10 | print(text.toUppercase());
+                    ^^^^^^^^^^^
+examples/missing_pieces_error.hotc:11: 'vec_of' expects 1 args, got 0
+    11 | let shelf = Shelf { sizes: vec_of() };
+                                    ^^^^^^
+examples/missing_pieces_error.hotc:12: 'pair' expects 2 args, got 1
+    12 | print(pair(1));
+               ^^^^
+examples/missing_pieces_error.hotc:13: 'pair' expects 2 args, got 3
+    13 | print(pair(1, 2, 3));
+               ^^^^

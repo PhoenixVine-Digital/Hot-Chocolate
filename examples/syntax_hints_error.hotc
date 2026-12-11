@@ -1,0 +1,5 @@
+// A syntax error says what was expected, on the line the mistake is on.
+fn main() {
+    let x = 1
+    print(x);
+}

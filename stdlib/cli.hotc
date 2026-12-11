@@ -89,8 +89,8 @@ pub fn run_process(command: &Vec<String>) -> Result<ProcessResult, String> {
 }
 
 pub struct Parsed {
-    values: HashMap<String>,
-    flags: HashMap<Int>,
+    values: HashMap<String, String>,
+    flags: HashMap<String, Int>,
     plain: Vec<String>,
     wants_help: Bool,
 }

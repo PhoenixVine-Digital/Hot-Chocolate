@@ -1,0 +1,7 @@
+// Two modules may each have a `size`; a message about either one calls it `size`.
+module app;
+fn size() -> Int { return 3; }
+fn main() {
+    let y: String = size();
+    print(a());
+}

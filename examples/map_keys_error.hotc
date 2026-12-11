@@ -1,0 +1,10 @@
+// A map's key and value types are checked.
+use collections;
+fn main() {
+    var pages: HashMap<Int, String> = hash_map2_empty(0, "");
+    pages.insert("one", "x");
+    var wrong: HashMap<String, Int> = hash_map2_empty(0, 0);
+    var also: HashMap<Int, Int> = hash_map_empty(0);
+    var f = hash_map2_new(1.5, 1);
+    print("a".equals(3));
+}

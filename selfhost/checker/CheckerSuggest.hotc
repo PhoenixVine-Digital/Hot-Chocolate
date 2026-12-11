@@ -1,0 +1,334 @@
+module hc.selfhost.checker;
+
+// "did you mean": the closest known name to a misspelled one, for the unknown-name errors.
+
+// How many single-letter changes (add, drop, swap for another, or two neighbours the wrong way round) turn `a` into `b`.
+pub fn edit_distance_chk(a: &String, b: &String) -> Int {
+    let n = a.length();
+    let m = b.length();
+    var two_back = zero_row_chk(m);
+    var prev = zero_row_chk(m);
+    var j = 0;
+    while j <= m { prev.set(j, j); j = j + 1; }
+    var i = 1;
+    while i <= n {
+        var row = zero_row_chk(m);
+        row.set(0, i);
+        j = 1;
+        while j <= m {
+            var cost = 1;
+            if a.codePointAt(i - 1) == b.codePointAt(j - 1) { cost = 0; }
+            var best = prev.get(j - 1) + cost;
+            if prev.get(j) + 1 < best { best = prev.get(j) + 1; }
+            if row.get(j - 1) + 1 < best { best = row.get(j - 1) + 1; }
+            if i > 1 && j > 1 && a.codePointAt(i - 1) == b.codePointAt(j - 2) && a.codePointAt(i - 2) == b.codePointAt(j - 1) && two_back.get(j - 2) + 1 < best {
+                best = two_back.get(j - 2) + 1;
+            }
+            row.set(j, best);
+            j = j + 1;
+        }
+        two_back = prev;
+        prev = row;
+        i = i + 1;
+    }
+    return prev.get(m);
+}
+
+fn zero_row_chk(m: Int) -> Vec<Int> {
+    var row = vec_of(0);
+    var j = 1;
+    while j <= m { row.push(0); j = j + 1; }
+    return row;
+}
+
+// " (did you mean 'x'?)" for the candidate nearest to `name`, or "" when none is near enough to be worth saying.
+pub fn did_you_mean_chk(name: &String, candidates: &Vec<String>) -> String {
+    if name.length() < 3 { return ""; }
+    var allowed = 1;
+    if name.length() >= 5 { allowed = 2; }
+    var best = "";
+    var best_distance = allowed + 1;
+    var i = 0;
+    while i < candidates.length() {
+        let c = candidates.get(i);
+        // names the compiler made up for itself have a '$' or start with '_', and are not for suggesting
+        if c != name && c.length() > 0 && c.indexOf("$") < 0 && !c.startsWith("_") {
+            let d = edit_distance_chk(name, &c);
+            if d < best_distance { best = c; best_distance = d; }
+        }
+        i = i + 1;
+    }
+    if best == "" { return ""; }
+    return " (did you mean '" + best + "'?)";
+}
+
+impl TyChecker {
+
+    fn suggest_variable(&self, name: String) -> String {
+        var names = empty_str_vec2();
+        var i = 0;
+        while i < self.vars.entries.length() { names.push(self.vars.entries.get(i).key); i = i + 1; }
+        var s = 0;
+        while s < self.var_scopes.length() {
+            let scope = self.var_scopes.get(s);
+            var k = 0;
+            while k < scope.entries.length() { names.push(scope.entries.get(k).key); k = k + 1; }
+            s = s + 1;
+        }
+        var t = 0;
+        while t < self.statics.entries.length() { names.push(self.statics.entries.get(t).key); t = t + 1; }
+        // an enum's variants are written bare, like variables
+        var v = 0;
+        while v < self.variant_owner.entries.length() { names.push(self.variant_owner.entries.get(v).key); v = v + 1; }
+        return did_you_mean_chk(&name, &names);
+    }
+
+    fn suggest_function(&self, name: String) -> String {
+        var names = vec_of("print");
+        names.push("read_line");
+        names.push("panic");
+        names.push("assert");
+        var i = 0;
+        while i < self.fn_sigs.entries.length() { names.push(self.fn_sigs.entries.get(i).key); i = i + 1; }
+        var g = 0;
+        while g < self.generic_fn_templates.entries.length() { names.push(self.generic_fn_templates.entries.get(g).key); g = g + 1; }
+        return did_you_mean_chk(&name, &names);
+    }
+
+    fn suggest_field(&self, type_name: String, field: String) -> String {
+        if let Some { value: _m } = self.methods.get(type_name + "#" + field) {
+            return " ('" + field + "' is a method: call it as '" + field + "()')";
+        }
+        if let Some { value: info } = self.structs.get(type_name) {
+            return did_you_mean_chk(&field, &info.field_names);
+        }
+        return "";
+    }
+
+    fn suggest_string_method(&self, method: String) -> String {
+        let names = "length toUpperCase toLowerCase trim contains indexOf codePointAt substring split compareTo compareToIgnoreCase equalsIgnoreCase startsWith endsWith lastIndexOf repeat replace replaceAll replaceFirst isEmpty isBlank matches strip stripLeading stripTrailing concat hashCode".split(" ");
+        var all = vec_of("length");
+        var i = 1;
+        while i < names.length { all.push(names[i]); i = i + 1; }
+        return did_you_mean_chk(&method, &all);
+    }
+
+    fn suggest_method(&self, type_name: String, method: String) -> String {
+        let prefix = type_name + "#";
+        var names = empty_str_vec2();
+        var i = 0;
+        while i < self.methods.entries.length() {
+            let key = self.methods.entries.get(i).key;
+            if key.startsWith(prefix) { names.push(key.substring(prefix.length(), key.length())); }
+            i = i + 1;
+        }
+        return did_you_mean_chk(&method, &names);
+    }
+}
+
+// Messages name generic types the way they are written: the checker's `HashMap$String$Int` is `HashMap<String, Int>`.
+
+// a piece of a message that is part of a type's internal name
+fn type_name_char_chk(c: Int) -> Bool {
+    if c >= 65 && c <= 90 { return true; }
+    if c >= 97 && c <= 122 { return true; }
+    if c >= 48 && c <= 57 { return true; }
+    return c == 95 || c == 36 || c == 63;
+}
+
+// splits `a$b$[c$d]` at the `$` that are not inside brackets
+fn type_parts_chk(run: &String) -> Vec<String> {
+    var parts = vec_of("");
+    var depth = 0;
+    var from = 0;
+    var i = 0;
+    while i < run.length() {
+        let c = run.codePointAt(i);
+        if c == 91 { depth = depth + 1; }
+        if c == 93 { depth = depth - 1; }
+        if c == 36 && depth == 0 {
+            parts.push(run.substring(from, i));
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+    parts.push(run.substring(from, run.length()));
+    return parts;
+}
+
+// where the run of a type's internal name that starts at `at` ends, brackets after a `$` included
+fn type_run_end_chk(msg: &String, at: Int) -> Int {
+    var i = at;
+    var depth = 0;
+    while i < msg.length() {
+        let c = msg.codePointAt(i);
+        if c == 91 && i > at && (msg.codePointAt(i - 1) == 36 || msg.codePointAt(i - 1) == 91) {
+            depth = depth + 1;
+        } else if c == 93 && depth > 0 {
+            depth = depth - 1;
+        } else if !type_name_char_chk(c) && depth == 0 {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+struct PrettyType {
+    text: String,
+    next: Int,
+}
+
+impl TyChecker {
+
+    // how many type arguments the generic type `name` takes; 0 when it is not a generic type
+    fn type_arity(&self, name: String) -> Int {
+        if let Some { value: s } = self.generic_templates.get(name) {
+            if let Some { value: more } = s.type_param2 { return 1 + type_parts_chk(&more).length() - 1; }
+            return 1;
+        }
+        if let Some { value: e } = self.generic_enum_templates.get(name) {
+            if let Some { value: more2 } = e.type_param2 { return 1 + type_parts_chk(&more2).length() - 1; }
+            return 1;
+        }
+        return 0;
+    }
+
+    // reads one type from `parts` (their first entry is a placeholder); `next` is -1 when they do not make one
+    fn read_type(&self, parts: &Vec<String>, at: Int) -> PrettyType {
+        if at >= parts.length() { return PrettyType { text: "", next: -1 }; }
+        var name = parts.get(at);
+        if name.startsWith("[") && name.indexOf("$") >= 0 {
+            return PrettyType { text: "[" + self.pretty_types(name.substring(1, name.length() - 1)) + "]", next: at + 1 };
+        }
+        let nullable = name.endsWith("?");
+        if nullable { name = name.substring(0, name.length() - 1); }
+        let arity = self.type_arity(name);
+        if arity == 0 {
+            if nullable { name = name + "?"; }
+            return PrettyType { text: name, next: at + 1 };
+        }
+        var text = name + "<";
+        var next = at + 1;
+        var k = 0;
+        while k < arity {
+            let arg = self.read_type(parts, next);
+            if arg.next < 0 { return PrettyType { text: "", next: -1 }; }
+            if k > 0 { text = text + ", "; }
+            text = text + arg.text;
+            next = arg.next;
+            k = k + 1;
+        }
+        text = text + ">";
+        if nullable { text = text + "?"; }
+        return PrettyType { text: text, next: next };
+    }
+
+    fn pretty_types(&self, msg: String) -> String {
+        if msg.indexOf("$") < 0 { return msg; }
+        var out = "";
+        var i = 0;
+        while i < msg.length() {
+            if type_name_char_chk(msg.codePointAt(i)) {
+                let end = type_run_end_chk(&msg, i);
+                let run = msg.substring(i, end);
+                var shown = run;
+                if run.indexOf("$") > 0 {
+                    let parts = type_parts_chk(&run);
+                    let read = self.read_type(&parts, 1);
+                    if read.next == parts.length() {
+                        shown = read.text;
+                    }
+                }
+                out = out + shown;
+                i = end;
+            } else {
+                out = out + msg.substring(i, i + 1);
+                i = i + 1;
+            }
+        }
+        return out;
+    }
+}
+
+// Whether a value of one type certainly cannot be what a declared generic type says. Only types known through and through are
+// compared (numbers, strings, the program's structs and enums): a Java type or an interface may stand for many things, and a
+// type parameter has no type of its own here.
+impl TyChecker {
+
+    // reads one type of a `a$b$c` name from `parts`; where the next starts, or -1 when it is not fully known
+    fn known_type_end(&self, parts: &Vec<String>, at: Int) -> Int {
+        if at >= parts.length() { return -1; }
+        var name = parts.get(at);
+        if name.endsWith("?") { name = name.substring(0, name.length() - 1); }
+        if is_copy_ty_name_chk(name) {
+            if name == "?" { return -1; }
+            return at + 1;
+        }
+        let arity = self.type_arity(name);
+        if arity == 0 {
+            if let Some { value: _s } = self.structs.get(name) { return at + 1; }
+            if let Some { value: _e } = self.enum_variants.get(name) { return at + 1; }
+            return -1;
+        }
+        var next = at + 1;
+        var k = 0;
+        while k < arity {
+            next = self.known_type_end(parts, next);
+            if next < 0 { return -1; }
+            k = k + 1;
+        }
+        return next;
+    }
+
+    fn is_known_type(&self, name: String) -> Bool {
+        let parts = type_parts_chk(&name);
+        return self.known_type_end(&parts, 1) == parts.length();
+    }
+
+    fn generic_mismatch(&self, declared: String, got: String) -> Bool {
+        let want = declared;
+        let have = got;
+        if want == have { return false; }
+        let at = want.indexOf("$");
+        if at <= 0 || self.type_arity(want.substring(0, at)) == 0 { return false; }
+        if have == "Int" || have == "Bool" || have == "Long" || have == "Float" || have == "Double" || have == "Char" || have == "Byte" || have == "String" { return true; }
+        let other = have.indexOf("$");
+        if other <= 0 || self.type_arity(have.substring(0, other)) == 0 { return false; }
+        return self.is_known_type(want) && self.is_known_type(have);
+    }
+}
+
+// `priv fn` in an `impl`: the method is for that type's own methods. The list is the program's being checked.
+static PRIVATE_METHODS: Vec<String> = vec_of("");
+
+pub fn set_private_methods(names: &Vec<String>) {
+    PRIVATE_METHODS.clear();
+    var i = 0;
+    while i < names.length() {
+        PRIVATE_METHODS.push(names.get(i));
+        i = i + 1;
+    }
+}
+
+impl TyChecker {
+
+    // whether `type_name::member` names a variant with no fields of an enum that is not generic
+    fn is_bare_variant_of(&self, type_name: String, member: String) -> Bool {
+        if let Some { value: _extern } = self.externs.get(type_name) { return false; }
+        if let Some { value: info } = self.variant_field_info.get(type_name + "#" + member) { return info.field_names.length() == 0; }
+        return false;
+    }
+
+    // refuses a call of a `priv` method from anywhere but its own type's methods
+    fn check_private_method(&mut self, owner: String, method: String) {
+        var type_name = owner;
+        if type_name.endsWith("?") { type_name = strip_nullable(type_name); }
+        if is_mono_name(type_name) { type_name = mono_base(type_name); }
+        let written = overload_shown(method);
+        if !str_vec_contains_ecs(&PRIVATE_METHODS, type_name + "#" + written) { return; }
+        // (a generic method is made into a function named `Type__method`)
+        if self.cur_impl_type == type_name || self.cur_fn.startsWith(type_name + "__") { return; }
+        self.error("'" + written + "' is private to '" + type_name + "': only its own methods can call it");
+    }
+}

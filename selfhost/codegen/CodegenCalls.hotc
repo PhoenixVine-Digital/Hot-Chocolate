@@ -1,5 +1,10 @@
 module hc.selfhost.codegen;
 
+// the methods a String has of its own; any other name on a String is a function that takes it first
+pub fn is_string_method_cg(method: String) -> Bool {
+    return " length toUpperCase toLowerCase trim contains indexOf codePointAt substring split compareTo compareToIgnoreCase equalsIgnoreCase startsWith endsWith lastIndexOf repeat replace replaceAll replaceFirst isEmpty isBlank matches strip stripLeading stripTrailing concat hashCode ".contains(" " + method + " ");
+}
+
 impl CodeGen {
     fn finish_method_call(&mut self, rt0: String, method: String, args: Vec<Expr>) -> String {
         
@@ -343,7 +348,7 @@ impl CodeGen {
             }
             return "Int";
         }
-        if rt != "String" {
+        if rt != "String" || !is_string_method_cg(method) {
 
             let ext_desc_found = self.fn_descs.get(method);
             var ext_known = false;

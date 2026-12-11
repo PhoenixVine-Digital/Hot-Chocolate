@@ -1,0 +1,7 @@
+compile: failed (1)
+--- compiler
+error: examples\module_use_error\main.hotc:4: 'Hidden' belongs to module 'toy' alone: mark it 'pub' there to use it from module 'app'
+examples\module_use_error\main.hotc:5: 'Red' belongs to module 'toy' alone: mark it 'pub' there to use it from module 'app'
+examples\module_use_error\main.hotc:6: 'secret' belongs to module 'toy' alone: mark it 'pub' there to use it from module 'app'
+examples\module_use_error\main.hotc:6: 'KEPT' belongs to module 'toy' alone: mark it 'pub' there to use it from module 'app'
+examples\module_use_error\main.hotc:7: 'secret' belongs to module 'toy' alone: mark it 'pub' there to use it from module 'app'

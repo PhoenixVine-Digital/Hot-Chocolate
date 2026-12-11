@@ -1,0 +1,10 @@
+// A function and a global without `pub`, used from a method of a struct from another file (this once crashed when run).
+module toy;
+
+static STEP: Int = 3;
+
+fn doubled(n: Int) -> Int { return n * 2; }
+
+impl Counter {
+    fn next(&self) -> Int { return doubled(self.start) + STEP; }
+}

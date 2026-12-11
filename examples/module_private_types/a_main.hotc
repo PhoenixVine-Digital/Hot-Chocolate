@@ -1,0 +1,7 @@
+// A module uses its own types and functions without `pub`; the main class is in another package.
+module app;
+struct Mine { v: Int }
+fn main() {
+    let m = Mine { v: 1 };
+    print(m.v + make());
+}

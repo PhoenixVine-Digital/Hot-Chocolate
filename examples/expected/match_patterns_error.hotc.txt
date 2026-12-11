@@ -1,6 +1,11 @@
 compile: failed (1)
 --- compiler
-examples/match_patterns_error.hotc:9: match on 'Who' is not exhaustive, missing variant 'Person'
-    9 | Pet => { print("pet"); }
-examples/match_patterns_error.hotc:14: a guard has to be a Bool, got Int
-    14 | x if x + 1 => { print("a"); }
+examples/match_patterns_error.hotc:6: match on 'Who' is not exhaustive, missing variant 'Person'
+    6 | match w {
+examples/match_patterns_error.hotc:13: a guard has to be a Bool, got Int
+    13 | x if x + 1 => { print("a"); }
+examples/match_patterns_error.hotc:17: a 'match' used as a value needs a '_' arm, so that it always has one
+    17 | let word = match n {
+                    ^^^^^
+examples/match_patterns_error.hotc:30: 'whole if ..' (a name for the whole value) is not available in a match over a 'dyn' interface -- name the struct instead
+    30 | match t {

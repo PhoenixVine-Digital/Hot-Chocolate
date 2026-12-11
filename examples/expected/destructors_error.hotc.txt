@@ -3,7 +3,7 @@ compile: failed (1)
 examples/destructors_error.hotc:18: 'p' is Plain, which has no 'fn drop(&mut self)' to run
     18 | drop(p);
               ^
-examples/destructors_error.hotc:22: use of moved value 'g'
+examples/destructors_error.hotc:22: use of moved value 'g' (it was moved on line 21)
     22 | print(g.n);
                ^
 examples/destructors_error.hotc:24: 'drop' needs a variable, as in 'drop(file)'

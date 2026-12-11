@@ -104,6 +104,9 @@ pub struct TyChecker {
 
     enum_variants: Registry<Vec<String>>,
 
+    // the type whose `impl` is being checked, or ""
+    cur_impl_type: String,
+
     static_methods: Registry<FnSig>,
 
     generic_fn_templates: Registry<FnDecl>,
@@ -160,6 +163,8 @@ pub struct TyChecker {
     warnings: Vec<String>,
 
     move_sites: Registry<String>,
+    // where each name was last moved, as the end of the "use of moved value" message
+    move_notes: Registry<String>,
     
     consuming_methods: Registry<Bool>,
     // "Type#name" (static: "Type::name") -> the internal names of an overload set's members; see `resolve_overload_names`
@@ -256,7 +261,7 @@ pub fn checker_new() -> TyChecker {
     var add_component_types = empty_str_vec2();
     var remove_component_types = empty_str_vec2();
     var queried_component_types = empty_str_vec2();
-    return TyChecker { cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", body_ret_ty: "?", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, value_structs: registry_new("__init__", true), sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), overloads: registry_new("__init__", empty_str_vec2()), method_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), move_ctx: "", last_generic_mono: "", want_ret_ty: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2(), fn_moved: empty_str_vec2(), drop_cand_names: empty_str_vec2(), drop_cand_inits: empty_expr_vec3() };
+    return TyChecker { cur_impl_type: "", cur_line: 0, cur_fn: "", cur_span_start: -1, cur_span_end: -1, fn_sigs: sigs, vars: vars, var_scopes: var_scopes, structs: structs, methods: methods, variant_owner: variant_owner, variant_owner_q: variant_owner_q, generic_templates: generic_templates, generic_enum_templates: generic_enum_templates, mono_needed: mono_needed, externs: externs, extern_methods: extern_methods, extern_fields: extern_fields, iface_bins: registry_new("__init__", "__init__"), nn_names: empty_str_vec2(), nn_types: empty_str_vec2(), struct_extends: struct_extends, must_use_fns: must_use_fns, fn_param_names: fn_param_names, enum_variants: enum_variants, static_methods: static_methods, generic_fn_templates: generic_fn_templates, fn_mono_needed: fn_mono_needed, generic_method_templates: generic_method_templates, method_mono_needed: method_mono_needed, statics: statics, errors: errs, loop_depth: 0, cur_ret_ty: "Unit", body_ret_ty: "?", variant_field_info: variant_field_info, generic_variant_owner: generic_variant_owner, interfaces: interfaces, struct_interfaces: struct_interfaces, arena_structs: arena_structs, value_structs: registry_new("__init__", true), sealed_interfaces: sealed_interfaces, interface_supertraits: interface_supertraits, fn_param_is_ref: fn_param_is_ref, method_param_is_ref: method_param_is_ref, static_method_param_is_ref: static_method_param_is_ref, moved: moved, moved_scopes: moved_scopes, fn_param_is_mut_ref: fn_param_is_mut_ref, method_param_is_mut_ref: method_param_is_mut_ref, static_method_param_is_mut_ref: static_method_param_is_mut_ref, mut_capable: mut_capable, mut_capable_scopes: mut_capable_scopes, components: components, resources: resources, warnings: warns, move_sites: registry_new("__init__", ""), move_notes: registry_new("__init__", ""), consuming_methods: registry_new("__init__", false), overloads: registry_new("__init__", empty_str_vec2()), method_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), move_ctx: "", last_generic_mono: "", want_ret_ty: "", fn_mono_decls: registry_new("__init__", FnDecl { name: "__init__", params: empty_param_vec3(), ret_type: none_string3(), body: empty_stmt_vec3(), type_param: none_string3(), type_bounds: empty_str_vec2(), self_is_mut: false, self_consumes: false, type_param2: none_string3(), type_bounds2: empty_str_vec2() }), generic_interface_templates: registry_new("__init__", InterfaceDecl { name: "__init__", methods: empty_interface_method_vec(), is_sealed: false, parents: empty_str_vec2(), extern_binary_name: none_string3(), module_name: none_string3(), is_open: false, type_param: none_string3(), type_param2: none_string3() }), iface_mono_decls: empty_interface_decl_vec(), system_order: system_order, system_groups: system_groups, archetype_signatures: archetype_signatures, add_component_types: add_component_types, remove_component_types: remove_component_types, queried_component_types: queried_component_types, world_ops: empty_str_vec2(), fn_moved: empty_str_vec2(), drop_cand_names: empty_str_vec2(), drop_cand_inits: empty_expr_vec3() };
 }
 
 pub fn empty_bool_vec_chk() -> Vec<Bool> {
@@ -988,7 +993,15 @@ impl TyChecker {
         self.cur_span_end = saved_end;
     }
 
-    fn error(&mut self, msg: String) {
+    fn error(&mut self, raw: String) {
+        // generic types as they are written (what follows `~~` is for the editor, and stays as it is)
+        var msg = raw;
+        let trailer = raw.indexOf("~~");
+        if trailer < 0 {
+            msg = self.pretty_types(raw);
+        } else {
+            msg = self.pretty_types(raw.substring(0, trailer)) + raw.substring(trailer, raw.length());
+        }
         // inside an overloaded method the function is known by its internal name; report the written one
         let shown_fn = overload_shown(self.cur_fn);
         if check_only_mode {
@@ -1106,13 +1119,22 @@ impl TyChecker {
                 }
                 return self.check_static_call(type_name, method, args);
             }
-            ExternStaticFieldGet { type_name, field } => { return self.check_extern_static_field_get(type_name, field); }
+            ExternStaticFieldGet { type_name, field } => {
+                // `Colour::Red`: a variant that holds nothing, named with its enum, is built as `Option<Int>::None` is
+                if self.is_bare_variant_of(type_name, field) {
+                    let qualified = StructLit { name: field, field_names: empty_str_vec2(), field_values: empty_expr_vec3(), generic_base: some_string3(type_name) };
+                    let built = self.check_expr(&qualified);
+                    ufcs_record(e, qualified);
+                    return built;
+                }
+                return self.check_extern_static_field_get(type_name, field);
+            }
             ExternStaticFieldSet { type_name, field, value } => { return self.check_extern_static_field_set(type_name, field, value); }
             Cast { expr, target_type } => { return self.check_cast(expr, target_type); }
             IsCheck { expr, target_type } => { return self.check_is(expr, target_type); }
 
             Lambda { params, body } => {
-                self.error("lambda literal is only allowed directly as a call argument whose target is a single-method 'extern interface'");
+                self.error("a closure can only be written where it is passed to a function, as in 'each(|x| ..)': it cannot be kept in a variable or returned");
                 return TyUnknown;
             }
             TryOp { expr } => { return self.check_try_op(expr); }
@@ -1494,23 +1516,26 @@ pub fn stmts_always_exit_chk(ss: &Vec<Stmt>) -> Bool {
 // (or both `true` and `false`).
 pub fn match_covers_all_chk(arms: &Vec<MatchArm>) -> Bool {
     var literals = false;
+    var guarded_wild = false;
     var wildcard = false;
     var saw_true = false;
     var saw_false = false;
     var k = 0;
     while k < arms.length() {
         let arm = arms.get(k);
-        if arm.variant_name == "_" { wildcard = true; }
+        let guarded = arm_has_guard(&arm);
+        if arm.variant_name == "_" && !guarded { wildcard = true; }
+        if arm.variant_name == "_" && guarded { guarded_wild = true; }
         if arm.is_literal {
             literals = true;
             match arm.literal {
-                BoolLit { value } => { if value { saw_true = true; } else { saw_false = true; } }
+                BoolLit { value } => { if !guarded { if value { saw_true = true; } else { saw_false = true; } } }
                 _ => {}
             }
         }
         k = k + 1;
     }
-    return !literals || wildcard || (saw_true && saw_false);
+    return !(literals || guarded_wild) || wildcard || (saw_true && saw_false);
 }
 
 pub fn is_vec_type_name_chk(name: String) -> Bool {
@@ -1519,6 +1544,7 @@ pub fn is_vec_type_name_chk(name: String) -> Bool {
 
 pub fn match_always_exits_chk(arms: &Vec<MatchArm>) -> Bool {
     var literals = false;
+    var guarded_wild = false;
     var wildcard = false;
     var saw_true = false;
     var saw_false = false;
@@ -1526,18 +1552,20 @@ pub fn match_always_exits_chk(arms: &Vec<MatchArm>) -> Bool {
     while k < arms.length() {
         let arm = arms.get(k);
         if !stmts_always_exit_chk(&arm.body) { return false; }
-        if arm.variant_name == "_" { wildcard = true; }
+        let guarded = arm_has_guard(&arm);
+        if arm.variant_name == "_" && !guarded { wildcard = true; }
+        if arm.variant_name == "_" && guarded { guarded_wild = true; }
         if arm.is_literal {
             literals = true;
             match arm.literal {
-                BoolLit { value } => { if value { saw_true = true; } else { saw_false = true; } }
+                BoolLit { value } => { if !guarded { if value { saw_true = true; } else { saw_false = true; } } }
                 _ => {}
             }
         }
         k = k + 1;
     }
     if arms.length() == 0 { return false; }
-    return !literals || wildcard || (saw_true && saw_false);
+    return !(literals || guarded_wild) || wildcard || (saw_true && saw_false);
 }
 
 // Whether `ss` holds a `break` that leaves the loop they are the body of.

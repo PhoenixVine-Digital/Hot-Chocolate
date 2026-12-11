@@ -1,0 +1,45 @@
+// One map type: `HashMap<K, V>`. `HashMap<V>`, `IntHashMap<V>` and `HashMap2<K, V>` are older spellings of it.
+use collections;
+use vec;
+use option;
+
+@derive(Eq, Hash)
+struct Cell { x: Int, y: Int }
+
+fn total(m: &HashMap<String, Int>) -> Int {
+    var t = 0;
+    for v in m.values() { t = t + v; }
+    return t;
+}
+fn count<V>(m: &IntHashMap<V>) -> Int { return m.length(); }
+fn first_key<V>(m: &HashMap<V>) -> String { return m.keys().get(0); }
+
+struct Shop { old: HashMap<Int>, ints: IntHashMap<String>, two: HashMap2<Cell, Int>, new: HashMap<Cell, Int> }
+
+fn main() {
+    var a: HashMap<Int> = hash_map_new("pear", 2);
+    a.insert("apple", 1);
+    a.insert("fig", 3);
+    var b: IntHashMap<String> = int_hash_map_empty("");
+    b.insert(30, "c");
+    b.insert(-5, "a");
+    b.insert(7, "b");
+    var i = 0;
+    while i < 100 { b.insert(i * 1024, "x"); i = i + 1; }
+    var c: HashMap2<Cell, Int> = hash_map2_new(Cell { x: 1, y: 2 }, 10);
+    c.insert(Cell { x: 1, y: 2 }, 11);
+    c.insert(Cell { x: 3, y: 4 }, 12);
+    let s = Shop { old: a, ints: b, two: c, new: hash_map2_empty(Cell { x: 0, y: 0 }, 0) };
+    print("total {total(&s.old)}, first {first_key(&s.old)}");
+    for k in s.old.keys() { print(k); }
+    print("{count(&s.ints)} {s.ints.keys().get(0)} {s.ints.keys().get(1)} {s.ints.keys().get(2)} {s.ints.values().get(0)}");
+    print("{s.two.length()} {s.two.get_or(Cell { x: 1, y: 2 }, 0)} {s.new.length()} {s.two.keys().length()}");
+    for e in s.old.entries() { print("{e.key}={e.value}"); }
+    var names = vec_of("z");
+    names.push("y");
+    let made = {n: 1 for n in names};
+    var nums = vec_of(5);
+    nums.push(2);
+    let squares = {n: n * n for n in nums};
+    print("{made.keys().get(0)} {squares.keys().get(0)}");
+}

@@ -17,6 +17,38 @@
       "path": "modules"
     },
     {
+      "name": "module_private_types",
+      "path": "module_private_types"
+    },
+    {
+      "name": "module_same_names_error",
+      "path": "module_same_names_error"
+    },
+    {
+      "name": "module_use_error",
+      "path": "module_use_error"
+    },
+    {
+      "name": "plain_enum_copy",
+      "path": "plain_enum_copy"
+    },
+    {
+      "name": "private_methods",
+      "path": "private_methods"
+    },
+    {
+      "name": "private_method_error",
+      "path": "private_method_error"
+    },
+    {
+      "name": "qualified_variants",
+      "path": "qualified_variants"
+    },
+    {
+      "name": "private_from_method",
+      "path": "private_from_method"
+    },
+    {
       "name": "registries",
       "path": "registries"
     },
@@ -386,7 +418,7 @@
       ]
     }
   },
-  "data": [
+  "data": ["steam", "online", 
     "assets",
     "assets_test_dir",
     "hotstate",

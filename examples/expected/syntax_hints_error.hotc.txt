@@ -1,0 +1,3 @@
+compile: failed (1)
+--- compiler
+error: examples/syntax_hints_error.hotc:3: missing ';' after '1'

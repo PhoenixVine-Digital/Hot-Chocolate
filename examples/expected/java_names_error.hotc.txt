@@ -1,0 +1,6 @@
+compile: failed (1)
+--- compiler
+error: a method has the name of one that every Java object already has:
+  'Door.wait' cannot be called that (the program would not start): give it another name, such as 'pause'
+  'Door.notify' cannot be called that (the program would not start): give it another name, such as 'send_notify'
+  'Bell.notifyAll' cannot be called that (the program would not start): give it another name, such as 'send_notifyAll'

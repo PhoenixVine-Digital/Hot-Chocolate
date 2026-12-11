@@ -1,0 +1,19 @@
+// A `priv fn` cannot be called from outside its type.
+struct Counter { n: Int }
+
+impl Counter {
+    priv static fn first() -> Int { return 10; }
+    priv fn step(&self) -> Int { return 2; }
+}
+
+struct Other { }
+
+impl Other {
+    fn poke(&self, c: &Counter) -> Int { return c.step(); }
+}
+
+fn main() {
+    let c = Counter { n: Counter::first() };
+    print(c.step());
+    print("n {c.step()}");
+}

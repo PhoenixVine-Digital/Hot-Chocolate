@@ -1,0 +1,6 @@
+compile: failed (1)
+--- compiler
+examples\private_method_error\main.hotc:16:26: error: 'first' is private to 'Counter': only its own methods can call it
+examples\private_method_error\main.hotc:17:11: error: 'step' is private to 'Counter': only its own methods can call it
+examples\private_method_error\main.hotc:18:11: error: 'step' is private to 'Counter': only its own methods can call it
+examples\private_method_error\main.hotc:12:49: error: 'step' is private to 'Counter': only its own methods can call it

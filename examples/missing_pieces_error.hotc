@@ -1,0 +1,14 @@
+// Mistakes `check` has to catch itself: the code generator cannot build any of these.
+struct Book { title: String, pages: Int }
+struct Shelf { sizes: Vec<Int> }
+
+fn pair<T>(a: T, b: T) -> T { return b; }
+
+fn main() {
+    let book = Book { title: "Dune" };
+    let text = "hi";
+    print(text.toUppercase());
+    let shelf = Shelf { sizes: vec_of() };
+    print(pair(1));
+    print(pair(1, 2, 3));
+}

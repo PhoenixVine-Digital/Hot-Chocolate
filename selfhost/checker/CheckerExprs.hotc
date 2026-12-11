@@ -81,6 +81,7 @@ impl TyChecker {
     // `check_static_call` for arguments whose types are already known (an overloaded call looks at them before choosing)
     fn check_static_call_typed(&mut self, type_name: String, method: String, args: Vec<Expr>, arg_tys0: Vec<Ty>) -> Ty {
         var arg_tys = arg_tys0;
+        self.check_private_method(type_name, method);
         let key = type_name + "#" + method;
         let cls_found = self.externs.get(type_name);
         var cls_known = false;
@@ -231,8 +232,38 @@ impl TyChecker {
             }
             return sig.ret_type;
         }
-        self.error("unknown extern class or struct '" + type_name + "' (no static method '" + method + "')");
+        if let Some { value: _ev } = self.enum_variants.get(type_name) { self.error(self.unknown_class_message(type_name, method)); }
+        else { self.error("unknown extern class or struct '" + type_name + "' (no static method '" + method + "')"); }
         return TyUnknown;
+    }
+
+    // `Name::member` where `Name` is not a Java class: for an enum, say what is wrong with the member
+    fn unknown_class_message(&self, type_name: String, member: String) -> String {
+        if let Some { value: names } = self.enum_variants.get(type_name) {
+            var found = false;
+            var i = 0;
+            while i < names.length() {
+                if names.get(i) == member { found = true; }
+                i = i + 1;
+            }
+            if !found { return "'" + type_name + "' has no variant '" + member + "'" + did_you_mean_chk(&member, &names); }
+            if let Some { value: info } = self.variant_field_info.get(type_name + "#" + member) {
+                if info.field_names.length() > 0 {
+                    var wanted = info.field_names.get(0) + ": ..";
+                    var f = 1;
+                    while f < info.field_names.length() {
+                        wanted = wanted + ", " + info.field_names.get(f) + ": ..";
+                        f = f + 1;
+                    }
+                    return "'" + type_name + "::" + member + "' holds values, so name them: " + type_name + "::" + member + " \{ " + wanted + " }";
+                }
+            }
+            return "'" + type_name + "::" + member + "' is a variant of '" + type_name + "', not something to call or assign to";
+        }
+        if let Some { value: _g } = self.generic_enum_templates.get(type_name) {
+            return "'" + type_name + "' is generic: write the variant on its own, '" + member + "', or give the type, like '" + type_name + "<Int>::" + member + " \{}'";
+        }
+        return "unknown extern class '" + type_name + "'";
     }
 
     fn check_extern_static_field_get(&mut self, type_name: String, field: String) -> Ty {
@@ -240,7 +271,7 @@ impl TyChecker {
         var cls_known = false;
         if let Some { value: b } = cls_found { cls_known = true; }
         if !cls_known {
-            self.error("unknown extern class '" + type_name + "'");
+            self.error(self.unknown_class_message(type_name, field));
             return TyUnknown;
         }
         let f_found = self.extern_fields.get(type_name + "#" + field);
@@ -261,7 +292,7 @@ impl TyChecker {
         var cls_known = false;
         if let Some { value: b } = cls_found { cls_known = true; }
         if !cls_known {
-            self.error("unknown extern class '" + type_name + "'");
+            self.error(self.unknown_class_message(type_name, field));
             return ty_from_name(vn);
         }
         let f_found = self.extern_fields.get(type_name + "#" + field);
@@ -608,7 +639,7 @@ impl TyChecker {
         if let Some { value: info } = found {
             let ft = find_field_type(info, field);
             if ft == "?" {
-                self.error("struct '" + on + "' has no field '" + field + "'");
+                self.error("struct '" + on + "' has no field '" + field + "'" + self.suggest_field(on, field));
                 return TyUnknown;
             }
             return ty_from_name(ft);
@@ -634,7 +665,7 @@ impl TyChecker {
                 self.error("unknown field '" + field + "' on extern class '" + on + "' (also tried 'get" + cap + "()'/'is" + cap + "()')");
                 return TyUnknown;
             }
-            self.error("type '" + on + "' has no field '" + field + "'");
+            self.error("type '" + on + "' has no field '" + field + "'" + self.suggest_field(on, field));
             return TyUnknown;
         }
     }
@@ -764,7 +795,7 @@ impl TyChecker {
             }
             let vn = ty_name(vt);
             if ft == "?" {
-                self.error("struct '" + on + "' has no field '" + field + "'");
+                self.error("struct '" + on + "' has no field '" + field + "'" + self.suggest_field(on, field));
             } else if is_ranged_int_type_chk(ft_raw) && vn == "Int" {
 
                 match value {
@@ -816,7 +847,7 @@ impl TyChecker {
                     }
                 }
             } else {
-                self.error("type '" + on + "' has no field '" + field + "'");
+                self.error("type '" + on + "' has no field '" + field + "'" + self.suggest_field(on, field));
             }
             return ty_from_name(vn);
         }

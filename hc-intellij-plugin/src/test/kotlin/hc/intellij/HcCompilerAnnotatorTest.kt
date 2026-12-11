@@ -44,9 +44,19 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
 
     fun `test parse error is positioned on the offending token`() {
         val src = "fn broken( {\n}\n"
-        val hit = errors(src).firstOrNull { it.description?.contains("unexpected token") == true }
+        val hit = errors(src).firstOrNull { it.description?.contains("expected a name") == true }
         assertNotNull("expected a parse error, got ${errors(src).map { it.description }}", hit)
         assertEquals(src.indexOf("{"), hit!!.startOffset)
+    }
+
+    // A method called like one of Java's final ones would build and then stop the program as it starts: the editor marks the name.
+    fun `test a method named like a final Java method is underlined on its name`() {
+        val src = "struct Door { opened: Int }\nimpl Door {\n    fn wait(&self) { print(\"w\"); }\n    fn notify(&self) -> Bool { return true; }\n}\nfn main() {}\n"
+        val hits = errors(src).filter { it.description?.contains("cannot be called that") == true }
+        assertEquals("expected one error, got ${errors(src).map { it.description }}", 1, hits.size)
+        assertTrue(hits[0].description!!.contains("'Door.wait'"))
+        assertEquals("wait", src.substring(hits[0].startOffset, hits[0].endOffset))
+        assertEquals(src.indexOf("fn wait") + 3, hits[0].startOffset)
     }
 
     fun `test valid program with stdlib use has no compiler errors`() {
@@ -487,7 +497,7 @@ class HcCompilerAnnotatorTest : BasePlatformTestCase() {
             "impl Tex<Loading> {\n    fn poll(&self) -> Tex<Ready> { return Tex<Ready> { path: self.path }; }\n}\n" +
             "impl Tex<Ready> {\n    fn draw(&self) -> String { return self.path; }\n}\n" +
             "fn main() {\n    let t = Tex<Loading> { path: \"a\" };\n    let s = t.draw();\n}\n"
-        val hit = errors(src).firstOrNull { it.description?.contains("no method 'draw' on 'Tex\$Loading'") == true }
+        val hit = errors(src).firstOrNull { it.description?.contains("no method 'draw' on 'Tex<Loading>'") == true }
         assertNotNull("expected the per-instantiation error, got ${errors(src).map { it.description }}", hit)
     }
 

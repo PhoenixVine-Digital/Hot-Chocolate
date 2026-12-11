@@ -21,6 +21,8 @@ class HCParserTest : BasePlatformTestCase() {
         val examplesDir = findExamplesDir()
         val files = examplesDir.walkTopDown()
             .filter { it.isFile && (it.extension == "hc" || it.extension == "hotc") }
+            // has a syntax error on purpose, to show the compiler's message for it
+            .filter { it.name != "syntax_hints_error.hotc" }
             .toList()
         assertTrue("expected to find example .hc/.hotc files under $examplesDir", files.isNotEmpty())
 

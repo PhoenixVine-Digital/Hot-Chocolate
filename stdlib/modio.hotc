@@ -1,0 +1,307 @@
+// Player-made mods through mod.io, which works outside Steam too. Your game's API address, ID and key are on its mod.io dashboard.
+//
+//     var modio = Modio::new("https://g-123.modapi.io/v1", 123, "your api key");
+//     modio.search("castle");
+//     // once a frame:
+//     modio.update();
+//     if !modio.busy() { for found in modio.mods() { print(found.name); } }
+//
+// One request goes at a time: while `busy`, a new one is refused (the call gives false). Players sign in with a code mailed to them
+// (`email_code`, then `email_exchange`); only that is needed to subscribe or upload. Where players can upload, link https://mod.io/terms.
+// A mod is somebody else's file: unpacking is kept inside its own folder, but what your game then reads from it is yours to check.
+
+use vec;
+use option;
+use result;
+use json;
+use http;
+use zip;
+
+extern class ModioSystemHc = "java.lang.System" {
+    static fn getProperty(name: String) -> String;
+}
+
+extern class ModioFileHc = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn mkdirs(&self) -> Bool;
+    fn delete(&self) -> Bool;
+}
+
+pub struct ModioMod {
+    id: Int,
+    name: String,
+    summary: String,
+    version: String,
+    download_url: String,
+}
+
+pub struct Modio {
+    api: String,
+    game_id: Int,
+    key: String,
+    token: String,
+    replies: Vec<HttpReply>,        // the request under way
+    job: Int,                       // what it was for
+    found: Vec<ModioMod>,
+    problem: String,
+    folder: String,                 // where the last download was unpacked
+    target: String,                 // where the one under way is going
+    mod_id: Int,                    // the mod being uploaded to
+    zip_path: String,
+    done_id: Int,                   // the mod the last upload finished
+}
+
+// the numbers `job` takes
+const MODIO_LIST: Int = 1;
+const MODIO_DOWNLOAD: Int = 2;
+const MODIO_CODE: Int = 3;
+const MODIO_SIGN_IN: Int = 4;
+const MODIO_SIMPLE: Int = 5;
+const MODIO_NEW_MOD: Int = 6;
+const MODIO_NEW_FILE: Int = 7;
+
+impl Modio {
+    static fn new(api_url: String, game_id: Int, api_key: String) -> Modio {
+        let replies: Vec<HttpReply> = Vec::new();
+        let found: Vec<ModioMod> = Vec::new();
+        return Modio { api: api_url, game_id: game_id, key: api_key, token: "", replies: replies, job: 0, found: found, problem: "", folder: "", target: "", mod_id: 0, zip_path: "", done_id: 0 };
+    }
+
+    fn busy(&self) -> Bool {
+        return self.replies.length() > 0;
+    }
+
+    // "" when the last request to finish went well
+    fn error(&self) -> String {
+        return self.problem;
+    }
+
+    // what the last `search` or `subscribed` found
+    fn mods(&self) -> Vec<ModioMod> {
+        return self.found;
+    }
+
+    fn signed_in(&self) -> Bool {
+        return self.token != "";
+    }
+
+    // keep this in the player's settings so they sign in once; it is a password, so keep it to their own computer
+    fn token(&self) -> String {
+        return self.token;
+    }
+
+    fn set_token(&mut self, token: String) {
+        self.token = token;
+    }
+
+    fn search(&mut self, text: String) -> Bool {
+        if !self.may_start() { return false; }
+        var url = "{self.api}/games/{self.game_id}/mods?api_key={http_encode(self.key)}&_limit=50&_sort=-downloads_total";
+        if text != "" { url = url + "&_q=" + http_encode(text); }
+        let request = self.request("GET", url);
+        return self.go(request, MODIO_LIST);
+    }
+
+    // the mods of this game the signed-in player is subscribed to
+    fn subscribed(&mut self) -> Bool {
+        if !self.may_start_signed() { return false; }
+        let request = self.request("GET", "{self.api}/me/subscribed?game_id={self.game_id}");
+        return self.go(request, MODIO_LIST);
+    }
+
+    // fetches a mod and unpacks it into `folder/<its id>`; `downloaded_folder` says where when it is done
+    fn download(&mut self, wanted: ModioMod, folder: String) -> Bool {
+        if !self.may_start() { return false; }
+        if wanted.download_url == "" {
+            self.problem = "'{wanted.name}' has no file to download";
+            return false;
+        }
+        ModioFileHc::new(folder).mkdirs();
+        self.folder = "";
+        self.target = "{folder}/{wanted.id}";
+        self.zip_path = "{folder}/{wanted.id}.zip";
+        var request = http_request("GET", wanted.download_url);
+        request.save_to(self.zip_path);
+        request.timeout(120);
+        return self.go(request, MODIO_DOWNLOAD);
+    }
+
+    fn downloaded_folder(&self) -> String {
+        return self.folder;
+    }
+
+    // mails the player a code
+    fn email_code(&mut self, email: String) -> Bool {
+        if !self.may_start() { return false; }
+        var request = self.request("POST", "{self.api}/oauth/emailrequest?api_key={http_encode(self.key)}");
+        request.body("email=" + http_encode(email), "application/x-www-form-urlencoded");
+        return self.go(request, MODIO_CODE);
+    }
+
+    // the code they were mailed; `signed_in` is true once it is taken
+    fn email_exchange(&mut self, code: String) -> Bool {
+        if !self.may_start() { return false; }
+        var request = self.request("POST", "{self.api}/oauth/emailexchange?api_key={http_encode(self.key)}");
+        request.body("security_code=" + http_encode(code), "application/x-www-form-urlencoded");
+        return self.go(request, MODIO_SIGN_IN);
+    }
+
+    fn subscribe(&mut self, id: Int) -> Bool {
+        if !self.may_start_signed() { return false; }
+        var request = self.request("POST", "{self.api}/games/{self.game_id}/mods/{id}/subscribe");
+        request.body("", "application/x-www-form-urlencoded");
+        return self.go(request, MODIO_SIMPLE);
+    }
+
+    fn unsubscribe(&mut self, id: Int) -> Bool {
+        if !self.may_start_signed() { return false; }
+        var request = self.request("DELETE", "{self.api}/games/{self.game_id}/mods/{id}/subscribe");
+        request.header("Content-Type", "application/x-www-form-urlencoded");
+        return self.go(request, MODIO_SIMPLE);
+    }
+
+    // Makes a new mod from everything in `folder`. `summary` is at most 250 characters; `logo` is a .png or .jpg of at least 512x288.
+    fn publish(&mut self, name: String, summary: String, logo: String, folder: String) -> Bool {
+        if !self.may_start_signed() || !self.pack(folder) { return false; }
+        self.done_id = 0;
+        var request = self.request("POST", "{self.api}/games/{self.game_id}/mods");
+        request.form_field("name", name);
+        request.form_field("summary", summary);
+        request.form_file("logo", logo);
+        return self.go(request, MODIO_NEW_MOD);
+    }
+
+    // sends new files for a mod the player made
+    fn publish_update(&mut self, id: Int, folder: String, version: String) -> Bool {
+        if !self.may_start_signed() || !self.pack(folder) { return false; }
+        self.done_id = 0;
+        self.mod_id = id;
+        return self.send_file(version);
+    }
+
+    // the id of the mod the last upload finished, 0 until then
+    fn published(&self) -> Int {
+        return self.done_id;
+    }
+
+    fn pack(&mut self, folder: String) -> Bool {
+        self.zip_path = "{ModioSystemHc::getProperty("java.io.tmpdir")}/modio-upload-{self.game_id}.zip";
+        let problem = zip_folder(folder, self.zip_path);
+        self.problem = problem;
+        return problem == "";
+    }
+
+    fn send_file(&mut self, version: String) -> Bool {
+        var request = self.request("POST", "{self.api}/games/{self.game_id}/mods/{self.mod_id}/files");
+        request.form_file("filedata", self.zip_path);
+        if version != "" { request.form_field("version", version); }
+        request.timeout(300);
+        return self.go(request, MODIO_NEW_FILE);
+    }
+
+    fn may_start(&mut self) -> Bool {
+        if self.busy() { return false; }
+        // the key and the player's token must not cross the network unencrypted
+        if !self.api.startsWith("https://") && !self.api.startsWith("http://127.0.0.1") && !self.api.startsWith("http://localhost") {
+            self.problem = "the mod.io address must start with https://";
+            return false;
+        }
+        self.problem = "";
+        return true;
+    }
+
+    fn may_start_signed(&mut self) -> Bool {
+        if !self.may_start() { return false; }
+        if self.token == "" {
+            self.problem = "the player has not signed in to mod.io";
+            return false;
+        }
+        return true;
+    }
+
+    fn request(&self, method: String, url: String) -> HttpRequest {
+        var request = http_request(method, url);
+        request.header("Accept", "application/json");
+        let os = ModioSystemHc::getProperty("os.name");
+        var platform = "linux";
+        if os.startsWith("Windows") { platform = "windows"; }
+        else if os.startsWith("Mac") { platform = "mac"; }
+        request.header("X-Modio-Platform", platform);
+        if self.token != "" { request.header("Authorization", "Bearer " + self.token); }
+        return request;
+    }
+
+    fn go(&mut self, request: HttpRequest, job: Int) -> Bool {
+        self.job = job;
+        self.replies.push(request.send());
+        return true;
+    }
+
+    // call once a frame while `busy`
+    fn update(&mut self) {
+        if !self.busy() { return; }
+        let reply = self.replies.get(0);
+        if !reply.done() { return; }
+        self.replies.clear();
+        if self.job == MODIO_DOWNLOAD {
+            self.unpack(reply);
+            return;
+        }
+        var body = json_null();
+        match json_parse(reply.text()) {
+            Ok { value: parsed } => { body = parsed; }
+            Err { error } => {}
+        }
+        if !reply.ok() {
+            let said = json_as_string(&json_get_or_null(&json_get_or_null(&body, "error"), "message"), "");
+            if said != "" { self.problem = "mod.io: " + said; } else { self.problem = reply.error(); }
+            return;
+        }
+        if self.job == MODIO_LIST { self.read_mods(body); }
+        else if self.job == MODIO_SIGN_IN {
+            self.token = json_as_string(&json_get_or_null(&body, "access_token"), "");
+            if self.token == "" { self.problem = "mod.io did not give a token"; }
+        } else if self.job == MODIO_NEW_MOD {
+            self.mod_id = json_as_int(&json_get_or_null(&body, "id"), 0);
+            if self.mod_id == 0 { self.problem = "mod.io did not say which mod it made"; }
+            else { self.send_file("1.0.0"); }
+        } else if self.job == MODIO_NEW_FILE {
+            ModioFileHc::new(self.zip_path).delete();
+            self.done_id = self.mod_id;
+        }
+    }
+
+    fn unpack(&mut self, reply: HttpReply) {
+        if !reply.ok() {
+            self.problem = "the download failed: " + reply.error();
+            return;
+        }
+        let problem = unzip(self.zip_path, self.target);
+        ModioFileHc::new(self.zip_path).delete();
+        if problem == "" { self.folder = self.target; }
+        else { self.problem = problem; }
+    }
+
+    fn read_mods(&mut self, body: Json) {
+        var found: Vec<ModioMod> = Vec::new();
+        let list = json_get_or_null(&body, "data");
+        var i = 0;
+        while i < json_len(&list) {
+            match json_at(&list, i) {
+                Some { value: item } => {
+                    let file = json_get_or_null(&item, "modfile");
+                    found.push(ModioMod {
+                        id: json_as_int(&json_get_or_null(&item, "id"), 0),
+                        name: json_as_string(&json_get_or_null(&item, "name"), ""),
+                        summary: json_as_string(&json_get_or_null(&item, "summary"), ""),
+                        version: json_as_string(&json_get_or_null(&file, "version"), ""),
+                        download_url: json_as_string(&json_get_or_null(&json_get_or_null(&file, "download"), "binary_url"), ""),
+                    });
+                }
+                None => {}
+            }
+            i = i + 1;
+        }
+        self.found = found;
+    }
+}

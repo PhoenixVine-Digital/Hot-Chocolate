@@ -265,6 +265,82 @@ pub fn analyze_sources(sources: &Vec<String>, target: Int) -> Vec<Diag> {
     return result;
 }
 
+// where the first name quoted in `why` is used in a file; its start when there is none
+fn analyze_quoted_range(toks: &Vec<Token>, starts: &Vec<Int>, ends: &Vec<Int>, why: String) -> LineRange {
+    let a = why.indexOf("'");
+    let b = why.indexOf("'", a + 1);
+    if a >= 0 && b > a {
+        let name = why.substring(a + 1, b);
+        var i = 0;
+        while i < toks.length() && i < starts.length() {
+            if toks.get(i).text == name && toks.get(i).kind == IDENT { return LineRange { start: starts.get(i), end: ends.get(i) }; }
+            i = i + 1;
+        }
+    }
+    return LineRange { start: 0, end: 1 };
+}
+
+// Where a method is declared: the name after `fn`, inside the `impl` or `interface` of `owner`. Start -1 when it is not found.
+fn analyze_method_range(src: String, owner: String, method: String) -> LineRange {
+    var lex = lexer_new(src);
+    var toks = lexer_new("").tokenize();
+    try {
+        toks = lex.tokenize();
+    } catch (le: JRuntimeExceptionWatchCli) {
+        return LineRange { start: -1, end: -1 };
+    }
+    var depth = 0;
+    var current = "";
+    var pending = "";
+    var i = 0;
+    while i < toks.length() && i < lex.starts.length() {
+        let t = toks.get(i);
+        if t.kind == LBRACE {
+            depth = depth + 1;
+            if depth == 1 { current = pending; }
+            pending = "";
+        } else if t.kind == RBRACE {
+            depth = depth - 1;
+            if depth == 0 { current = ""; }
+        } else if depth == 0 && t.kind == IMPL && i + 1 < toks.length() {
+            pending = toks.get(i + 1).text;
+            if i + 3 < toks.length() && toks.get(i + 2).kind == FOR { pending = toks.get(i + 3).text; }
+        } else if depth == 0 && t.kind == INTERFACE && i + 1 < toks.length() {
+            pending = toks.get(i + 1).text;
+        } else if depth == 1 && t.kind == FN && current != "" && i + 1 < toks.length() && toks.get(i + 1).text == method {
+            // (inside a module the program's own name may carry the module in front)
+            if current == owner || owner.endsWith("_" + current) { return LineRange { start: lex.starts.get(i + 1), end: lex.ends.get(i + 1) }; }
+        }
+        i = i + 1;
+    }
+    return LineRange { start: -1, end: -1 };
+}
+
+// Puts a mark on each method that has the name of one of Java's own. True when there are any (the rest of the checking would only repeat them).
+fn analyze_java_clashes(sources: &Vec<String>, merged: &Program, diags: &mut Vec<Diag>) -> Bool {
+    let clashes = java_final_clash_list(merged);
+    var i = 0;
+    while i < clashes.length() {
+        let entry = clashes.get(i);
+        let dot = entry.indexOf(".");
+        let owner = entry.substring(0, dot);
+        let method = entry.substring(dot + 1, entry.length());
+        var placed = false;
+        var f = 0;
+        while f < sources.length() && !placed {
+            let r = analyze_method_range(sources.get(f), owner, method);
+            if r.start >= 0 {
+                diags.push(Diag { file: f, line: 0, start: r.start, end: r.end, message: java_final_message(entry), severity: 0, hint: "" });
+                placed = true;
+            }
+            f = f + 1;
+        }
+        if !placed { diags.push(Diag { file: -1, line: 0, start: -1, end: -1, message: java_final_message(entry), severity: 0, hint: "" }); }
+        i = i + 1;
+    }
+    return clashes.length() > 0;
+}
+
 fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
     reset_fn_lines();
     var diags = diag_vec_new();
@@ -273,6 +349,8 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
     var impl_sites = registry_new("__init__", ImplSite { file: -1, start: -1, end: -1 });
     var all_parsed = true;
     var warnings = diag_vec_new();
+    let scope = scope_of_sources(sources);
+    let scoping = scope_any_module(&scope);
 
     var i = 0;
     while i < sources.length() {
@@ -288,18 +366,40 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
             all_parsed = false;
         }
         if lexed {
+            var starts = analyze_copy_ints(&lex.starts);
+            var ends = analyze_copy_ints(&lex.ends);
+            if scoping {
+                try {
+                    let scoped = scope_source(&toks, &starts, &ends, &scope);
+                    toks = scoped.toks;
+                    starts = scoped.starts;
+                    ends = scoped.ends;
+                } catch (se: JRuntimeExceptionWatchCli) {
+                    // a name two modules declare, or an import of nothing: it starts with the (here empty) path
+                    var why = se.getMessage();
+                    if why.startsWith(": ") { why = why.substring(2, why.length()); }
+                    let where_at = analyze_quoted_range(&toks, &starts, &ends, why);
+                    diags.push(Diag { file: i, line: 0, start: where_at.start, end: where_at.end, message: why, severity: 0, hint: "" });
+                    all_parsed = false;
+                    // what could not be resolved is not parsed as well: it would only add errors about the import itself
+                    toks = lexer_new("").tokenize();
+                }
+            }
             var parser = parser_new(toks);
-            parser.tok_starts = analyze_copy_ints(&lex.starts);
-            parser.tok_ends = analyze_copy_ints(&lex.ends);
+            parser.tok_starts = analyze_copy_ints(&starts);
+            parser.tok_ends = analyze_copy_ints(&ends);
             var file_prog = parse_source_string("");
             var parsed = false;
             try {
                 file_prog = parser.parse_program();
                 parsed = true;
             } catch (pe: JRuntimeExceptionWatchCli) {
-                let at = analyze_clamp(parser.pos, lex.starts.length() - 1);
-                let s0 = lex.starts.get(at);
-                var e0 = lex.ends.get(at);
+                var at = analyze_clamp(parser.pos, starts.length() - 1);
+                // something missing at the end of a line, or of the file: point at the last thing there, not the next token
+                let why = pe.getMessage();
+                if at > 0 && (why.contains("missing ';'") || why.contains("the file ends")) { at = at - 1; }
+                let s0 = starts.get(at);
+                var e0 = ends.get(at);
                 if e0 <= s0 { e0 = s0 + 1; }
                 diags.push(Diag { file: i, line: 0, start: s0, end: e0, message: pe.getMessage(), severity: 0, hint: "" });
                 all_parsed = false;
@@ -317,6 +417,13 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
     }
 
     if all_parsed {
+        let breaches = module_breaches(sources);
+        var br = 1;
+        while br < breaches.length() {
+            let b = breaches.get(br);
+            diags.push(Diag { file: b.file, line: b.line, start: b.start, end: b.end, message: b.message, severity: 0, hint: "" });
+            br = br + 1;
+        }
         let dead_uses = find_unused_uses(sources);
         var du = 0;
         while du < dead_uses.length() {
@@ -335,7 +442,8 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
         }
     }
 
-    if all_parsed {
+    let clashed = all_parsed && analyze_java_clashes(sources, &merged, &mut diags);
+    if all_parsed && !clashed {
         var errs = empty_str_vec2();
         var checked = false;
         try {
@@ -401,6 +509,16 @@ fn analyze_sources_locked(sources: &Vec<String>, target: Int) -> Vec<Diag> {
             w = w + 1;
         }
     }
+    if scoping {
+        var plain = diag_vec_new();
+        var d = 0;
+        while d < diags.length() {
+            let x = diags.get(d);
+            plain.push(Diag { file: x.file, line: x.line, start: x.start, end: x.end, message: scope_plain_names(x.message, &scope), severity: x.severity, hint: x.hint });
+            d = d + 1;
+        }
+        return plain;
+    }
     return diags;
 }
 
@@ -426,6 +544,14 @@ pub fn run_check_cli(args: [String], off: Int, target: Int) {
         a = a + 1;
     }
     let diags = analyze_sources(&sources, target);
+    if print_diags(&names, &sources, &diags) > 0 {
+        JSystemCli::exit(1);
+    }
+    print("check: no errors");
+}
+
+// prints each as `file:line:col: error: message`, and returns how many are errors
+fn print_diags(names: &Vec<String>, sources: &Vec<String>, diags: &Vec<Diag>) -> Int {
     var errors = 0;
     var n = 0;
     while n < diags.length() {
@@ -448,8 +574,28 @@ pub fn run_check_cli(args: [String], off: Int, target: Int) {
         if d.severity == 0 { errors = errors + 1; }
         n = n + 1;
     }
-    if errors > 0 {
-        JSystemCli::exit(1);
+    return errors;
+}
+
+// The errors of a folder that did not compile, with their files, as `check` words them. False (and nothing printed) when
+// `check` finds none, so that the caller still has the compiler's own to show.
+pub fn print_folder_errors(path: String, target: Int) -> Bool {
+    var names = empty_str_vec2();
+    var sources = empty_str_vec2();
+    let files = sort_str_vec(collect_hotc_files(path));
+    var i = 0;
+    while i < files.length() {
+        names.push(files.get(i));
+        sources.push(read_source_file(files.get(i)));
+        i = i + 1;
     }
-    print("check: no errors");
+    let diags = analyze_sources(&sources, target);
+    var d = 0;
+    var any = false;
+    while d < diags.length() {
+        if diags.get(d).severity == 0 { any = true; }
+        d = d + 1;
+    }
+    if any { print_diags(&names, &sources, &diags); }
+    return any;
 }

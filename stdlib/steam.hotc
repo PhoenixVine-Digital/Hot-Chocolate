@@ -1,0 +1,976 @@
+// Steam for games: achievements, stats, the overlay and cloud saves, through the steamworks4j library.
+//
+// A program that says `use steam;` needs steamworks4j on its class path (Gradle: `implementation("com.code-disaster.steamworks4j:steamworks4j:1.9.0")`), and finds its app ID
+// in a file `steam_appid.txt` in the folder it is started from (480 is Valve's test app). When Steam is not running, or the file is missing, `Steam::start()` still returns,
+// `running()` is false and every other call does nothing, so the game plays as it would anyway.
+
+use vec;
+use option;
+
+extern class SteamThrowableHc = "java.lang.Throwable" {
+    fn toString(&self) -> String;
+}
+
+extern class SteamApiHc = "com.codedisaster.steamworks.SteamAPI" {
+    static fn loadLibraries();
+    static fn init() -> Bool;
+    static fn restartAppIfNecessary(app_id: Int) -> Bool;
+    static fn runCallbacks();
+    static fn shutdown();
+}
+
+extern class SteamIdHc = "com.codedisaster.steamworks.SteamID" {}
+extern class SteamResultHc = "com.codedisaster.steamworks.SteamResult" {
+    fn name(&self) -> String;
+}
+extern class SteamBoardHc = "com.codedisaster.steamworks.SteamLeaderboardHandle" {}
+extern class SteamBoardEntriesHc = "com.codedisaster.steamworks.SteamLeaderboardEntriesHandle" {}
+extern class SteamPersonaChangeHc = "com.codedisaster.steamworks.SteamFriends$PersonaChange" {}
+extern class SteamUgcHc = "com.codedisaster.steamworks.SteamUGCHandle" {}
+extern class SteamFileIdHc = "com.codedisaster.steamworks.SteamPublishedFileID" {
+    fn new(handle: Long) -> Self;
+}
+extern class SteamCallHc = "com.codedisaster.steamworks.SteamAPICall" {}
+extern class SteamDialogHc = "com.codedisaster.steamworks.SteamFriends$OverlayDialog" {
+    static Achievements: SteamDialogHc;
+    static Friends: SteamDialogHc;
+}
+
+// what the callbacks have said so far (a game talks to one Steam)
+static STEAM_STATS_READY: Bool = false;
+static STEAM_OVERLAY_OPEN: Bool = false;
+
+extern interface SteamStatsEventsHc = "com.codedisaster.steamworks.SteamUserStatsCallback" {
+    fn onUserStatsReceived(&self, game: Long, user: SteamIdHc, result: SteamResultHc);
+    fn onUserStatsStored(&self, game: Long, result: SteamResultHc);
+    fn onUserStatsUnloaded(&self, user: SteamIdHc);
+    fn onUserAchievementStored(&self, game: Long, group: Bool, name: String, current: Int, max: Int);
+    fn onLeaderboardFindResult(&mut self, board: SteamBoardHc, found: Bool);
+    fn onLeaderboardScoresDownloaded(&mut self, board: SteamBoardHc, entries: SteamBoardEntriesHc, count: Int);
+    fn onLeaderboardScoreUploaded(&mut self, ok: Bool, board: SteamBoardHc, score: Int, changed: Bool, new_rank: Int, old_rank: Int);
+    fn onNumberOfCurrentPlayersReceived(&self, ok: Bool, players: Int);
+    fn onGlobalStatsReceived(&self, game: Long, result: SteamResultHc);
+}
+
+extern interface SteamFriendEventsHc = "com.codedisaster.steamworks.SteamFriendsCallback" {
+    fn onSetPersonaNameResponse(&self, success: Bool, local: Bool, result: SteamResultHc);
+    fn onPersonaStateChange(&self, who: SteamIdHc, change: SteamPersonaChangeHc);
+    fn onGameOverlayActivated(&self, active: Bool);
+    fn onGameLobbyJoinRequested(&self, lobby: SteamIdHc, friend: SteamIdHc);
+    fn onAvatarImageLoaded(&self, who: SteamIdHc, image: Int, width: Int, height: Int);
+    fn onFriendRichPresenceUpdate(&self, who: SteamIdHc, app: Int);
+    fn onGameRichPresenceJoinRequested(&self, who: SteamIdHc, connect: String);
+    fn onGameServerChangeRequested(&self, server: String, password: String);
+}
+
+extern interface SteamCloudEventsHc = "com.codedisaster.steamworks.SteamRemoteStorageCallback" {
+    fn onFileShareResult(&self, file: SteamUgcHc, name: String, result: SteamResultHc);
+    fn onDownloadUGCResult(&self, file: SteamUgcHc, result: SteamResultHc);
+    fn onPublishFileResult(&self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc);
+    fn onUpdatePublishedFileResult(&self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc);
+    fn onPublishedFileSubscribed(&self, file: SteamFileIdHc, app: Int);
+    fn onPublishedFileUnsubscribed(&self, file: SteamFileIdHc, app: Int);
+    fn onPublishedFileDeleted(&self, file: SteamFileIdHc, app: Int);
+    fn onFileWriteAsyncComplete(&self, result: SteamResultHc);
+    fn onFileReadAsyncComplete(&self, call: SteamCallHc, result: SteamResultHc, offset: Int, count: Int);
+}
+
+struct SteamStatsListener {
+    found: Vec<Bool>,                      // one per answered "find this leaderboard"
+    boards: Vec<SteamBoardHc>,             // the leaderboard, for each that was found
+    uploaded: Vec<Int>,                    // the player's rank after each score sent, -1 when it failed
+    downloaded: Vec<SteamBoardEntriesHc>,
+    counts: Vec<Int>,
+}
+impl SteamStatsEventsHc for SteamStatsListener {
+    fn onUserStatsReceived(&self, game: Long, user: SteamIdHc, result: SteamResultHc) {
+        if result.name() == "OK" { STEAM_STATS_READY = true; }
+    }
+    fn onUserStatsStored(&self, game: Long, result: SteamResultHc) {}
+    fn onUserStatsUnloaded(&self, user: SteamIdHc) {}
+    fn onUserAchievementStored(&self, game: Long, group: Bool, name: String, current: Int, max: Int) {}
+    fn onLeaderboardFindResult(&mut self, board: SteamBoardHc, found: Bool) {
+        if found { self.boards.push(board); }
+        self.found.push(found);
+    }
+    fn onLeaderboardScoresDownloaded(&mut self, board: SteamBoardHc, entries: SteamBoardEntriesHc, count: Int) {
+        self.downloaded.push(entries);
+        self.counts.push(count);
+    }
+    fn onLeaderboardScoreUploaded(&mut self, ok: Bool, board: SteamBoardHc, score: Int, changed: Bool, new_rank: Int, old_rank: Int) {
+        if ok { self.uploaded.push(new_rank); } else { self.uploaded.push(-1); }
+    }
+    fn onNumberOfCurrentPlayersReceived(&self, ok: Bool, players: Int) {}
+    fn onGlobalStatsReceived(&self, game: Long, result: SteamResultHc) {}
+}
+
+struct SteamFriendListener { unused: Int }
+impl SteamFriendEventsHc for SteamFriendListener {
+    fn onSetPersonaNameResponse(&self, success: Bool, local: Bool, result: SteamResultHc) {}
+    fn onPersonaStateChange(&self, who: SteamIdHc, change: SteamPersonaChangeHc) {}
+    fn onGameOverlayActivated(&self, active: Bool) { STEAM_OVERLAY_OPEN = active; }
+    fn onGameLobbyJoinRequested(&self, lobby: SteamIdHc, friend: SteamIdHc) {}
+    fn onAvatarImageLoaded(&self, who: SteamIdHc, image: Int, width: Int, height: Int) {}
+    fn onFriendRichPresenceUpdate(&self, who: SteamIdHc, app: Int) {}
+    fn onGameRichPresenceJoinRequested(&self, who: SteamIdHc, connect: String) {}
+    fn onGameServerChangeRequested(&self, server: String, password: String) {}
+}
+
+struct SteamCloudListener { unused: Int }
+impl SteamCloudEventsHc for SteamCloudListener {
+    fn onFileShareResult(&self, file: SteamUgcHc, name: String, result: SteamResultHc) {}
+    fn onDownloadUGCResult(&self, file: SteamUgcHc, result: SteamResultHc) {}
+    fn onPublishFileResult(&self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc) {}
+    fn onUpdatePublishedFileResult(&self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc) {}
+    fn onPublishedFileSubscribed(&self, file: SteamFileIdHc, app: Int) {}
+    fn onPublishedFileUnsubscribed(&self, file: SteamFileIdHc, app: Int) {}
+    fn onPublishedFileDeleted(&self, file: SteamFileIdHc, app: Int) {}
+    fn onFileWriteAsyncComplete(&self, result: SteamResultHc) {}
+    fn onFileReadAsyncComplete(&self, call: SteamCallHc, result: SteamResultHc, offset: Int, count: Int) {}
+}
+
+extern class SteamFriendsHc = "com.codedisaster.steamworks.SteamFriends" {
+    fn new(events: &dyn SteamFriendEventsHc) -> Self;
+    fn getPersonaName(&self) -> String;
+    fn activateGameOverlay(&self, dialog: SteamDialogHc);
+    fn activateGameOverlayToWebPage(&self, address: String, mode: SteamWebModeHc);
+    fn setRichPresence(&self, key: String, value: String) -> Bool;
+    fn clearRichPresence(&self);
+    fn getFriendPersonaName(&self, who: SteamIdHc) -> String;
+}
+
+extern class SteamUserStatsHc = "com.codedisaster.steamworks.SteamUserStats" {
+    fn new(events: &dyn SteamStatsEventsHc) -> Self;
+    fn requestCurrentStats(&self) -> Bool;
+    fn isAchieved(&self, name: String, otherwise: Bool) -> Bool;
+    fn setAchievement(&self, name: String) -> Bool;
+    fn clearAchievement(&self, name: String) -> Bool;
+    fn indicateAchievementProgress(&self, name: String, now: Int, max: Int) -> Bool;
+    fn getStatI(&self, name: String, otherwise: Int) -> Int;
+    fn setStatI(&self, name: String, value: Int) -> Bool;
+    fn storeStats(&self) -> Bool;
+    fn findOrCreateLeaderboard(&self, name: String, sort: SteamSortHc, shown: SteamShownHc) -> SteamCallHc;
+    fn findLeaderboard(&self, name: String) -> SteamCallHc;
+    fn uploadLeaderboardScore(&self, board: SteamBoardHc, how: SteamUploadHc, score: Int, details: [Int]) -> SteamCallHc;
+    fn downloadLeaderboardEntries(&self, board: SteamBoardHc, which: SteamRangeHc, from: Int, to: Int) -> SteamCallHc;
+    fn getDownloadedLeaderboardEntry(&self, entries: SteamBoardEntriesHc, index: Int, into: SteamEntryHc, details: [Int]) -> Bool;
+}
+
+extern class SteamBufferHc = "java.nio.Buffer" {
+    fn flip(&self) -> SteamBufferHc;
+}
+extern class SteamBytesHc = "java.nio.ByteBuffer" {
+    static fn allocateDirect(size: Int) -> SteamBytesHc;
+    fn put(&self, from: SteamBytesHc) -> SteamBytesHc;
+    fn remaining(&self) -> Int;
+}
+extern class SteamCharsHc = "java.nio.CharBuffer" {
+    fn toString(&self) -> String;
+}
+extern class SteamCharsetHc = "java.nio.charset.Charset" {
+    fn encode(&self, text: String) -> SteamBytesHc;
+    fn decode(&self, bytes: SteamBytesHc) -> SteamCharsHc;
+}
+extern class SteamCharsetsHc = "java.nio.charset.StandardCharsets" {
+    static UTF_8: SteamCharsetHc;
+}
+
+extern class SteamCloudHc = "com.codedisaster.steamworks.SteamRemoteStorage" {
+    fn new(events: &dyn SteamCloudEventsHc) -> Self;
+    fn fileExists(&self, name: String) -> Bool;
+    fn getFileSize(&self, name: String) -> Int;
+    fn fileWrite(&self, name: String, bytes: SteamBytesHc) -> Bool;
+    fn fileRead(&self, name: String, bytes: SteamBytesHc) -> Int;
+}
+
+extern class SteamWebModeHc = "com.codedisaster.steamworks.SteamFriends$OverlayToWebPageMode" {
+    static Default: SteamWebModeHc;
+}
+extern class SteamSortHc = "com.codedisaster.steamworks.SteamUserStats$LeaderboardSortMethod" {
+    static Ascending: SteamSortHc;
+    static Descending: SteamSortHc;
+}
+extern class SteamShownHc = "com.codedisaster.steamworks.SteamUserStats$LeaderboardDisplayType" {
+    static Numeric: SteamShownHc;
+}
+extern class SteamUploadHc = "com.codedisaster.steamworks.SteamUserStats$LeaderboardUploadScoreMethod" {
+    static KeepBest: SteamUploadHc;
+}
+extern class SteamRangeHc = "com.codedisaster.steamworks.SteamUserStats$LeaderboardDataRequest" {
+    static Global: SteamRangeHc;
+    static GlobalAroundUser: SteamRangeHc;
+    static Friends: SteamRangeHc;
+}
+extern class SteamEntryHc = "com.codedisaster.steamworks.SteamLeaderboardEntry" {
+    fn new() -> Self;
+    fn getSteamIDUser(&self) -> SteamIdHc;
+    fn getGlobalRank(&self) -> Int;
+    fn getScore(&self) -> Int;
+}
+
+// ---- Workshop ----
+
+extern class SteamNativeHc = "com.codedisaster.steamworks.SteamNativeHandle" {
+    static fn getNativeHandle(handle: SteamNativeHc) -> Long;
+}
+extern interface SteamUtilsEventsHc = "com.codedisaster.steamworks.SteamUtilsCallback" {
+    fn onSteamShutdown(&self);
+}
+struct SteamUtilsListener { unused: Int }
+impl SteamUtilsEventsHc for SteamUtilsListener {
+    fn onSteamShutdown(&self) {}
+}
+extern class SteamUtilsHc = "com.codedisaster.steamworks.SteamUtils" {
+    fn new(events: &dyn SteamUtilsEventsHc) -> Self;
+    fn getAppID(&self) -> Int;
+}
+
+extern class SteamQueryHc = "com.codedisaster.steamworks.SteamUGCQuery" {}
+extern class SteamDetailsHc = "com.codedisaster.steamworks.SteamUGCDetails" {}
+extern class SteamUpdateHc = "com.codedisaster.steamworks.SteamUGCUpdateHandle" {}
+extern class SteamKindHc = "com.codedisaster.steamworks.SteamRemoteStorage$WorkshopFileType" {
+    static Community: SteamKindHc;
+}
+extern class SteamVisibilityHc = "com.codedisaster.steamworks.SteamRemoteStorage$PublishedFileVisibility" {
+    static Public: SteamVisibilityHc;
+    static Private: SteamVisibilityHc;
+}
+extern class SteamInstallHc = "com.codedisaster.steamworks.SteamUGC$ItemInstallInfo" {
+    fn new() -> Self;
+    fn getFolder(&self) -> String;
+}
+extern class SteamFileHc = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn getAbsolutePath(&self) -> String;
+    fn isDirectory(&self) -> Bool;
+}
+
+extern interface SteamWorkshopEventsHc = "com.codedisaster.steamworks.SteamUGCCallback" {
+    fn onUGCQueryCompleted(&self, query: SteamQueryHc, count: Int, total: Int, cached: Bool, result: SteamResultHc);
+    fn onSubscribeItem(&self, file: SteamFileIdHc, result: SteamResultHc);
+    fn onUnsubscribeItem(&self, file: SteamFileIdHc, result: SteamResultHc);
+    fn onRequestUGCDetails(&self, details: SteamDetailsHc, result: SteamResultHc);
+    fn onCreateItem(&mut self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc);
+    fn onSubmitItemUpdate(&mut self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc);
+    fn onDownloadItemResult(&self, app: Int, file: SteamFileIdHc, result: SteamResultHc);
+    fn onUserFavoriteItemsListChanged(&self, file: SteamFileIdHc, added: Bool, result: SteamResultHc);
+    fn onSetUserItemVote(&self, file: SteamFileIdHc, up: Bool, result: SteamResultHc);
+    fn onGetUserItemVote(&self, file: SteamFileIdHc, up: Bool, down: Bool, skipped: Bool, result: SteamResultHc);
+    fn onStartPlaytimeTracking(&self, result: SteamResultHc);
+    fn onStopPlaytimeTracking(&self, result: SteamResultHc);
+    fn onStopPlaytimeTrackingForAllItems(&self, result: SteamResultHc);
+    fn onDeleteItem(&self, file: SteamFileIdHc, result: SteamResultHc);
+}
+struct SteamWorkshopListener {
+    created: Vec<String>,          // the result of each "make an item": "OK" or what went wrong
+    made: Vec<SteamFileIdHc>,
+    submitted: Vec<String>,
+    agreement: Vec<Bool>,          // whether the player still has to accept the Workshop's terms
+}
+impl SteamWorkshopEventsHc for SteamWorkshopListener {
+    fn onUGCQueryCompleted(&self, query: SteamQueryHc, count: Int, total: Int, cached: Bool, result: SteamResultHc) {}
+    fn onSubscribeItem(&self, file: SteamFileIdHc, result: SteamResultHc) {}
+    fn onUnsubscribeItem(&self, file: SteamFileIdHc, result: SteamResultHc) {}
+    fn onRequestUGCDetails(&self, details: SteamDetailsHc, result: SteamResultHc) {}
+    fn onCreateItem(&mut self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc) {
+        self.made.push(file);
+        self.agreement.push(needs_agreement);
+        self.created.push(result.name());
+    }
+    fn onSubmitItemUpdate(&mut self, file: SteamFileIdHc, needs_agreement: Bool, result: SteamResultHc) {
+        self.agreement.push(needs_agreement);
+        self.submitted.push(result.name());
+    }
+    fn onDownloadItemResult(&self, app: Int, file: SteamFileIdHc, result: SteamResultHc) {}
+    fn onUserFavoriteItemsListChanged(&self, file: SteamFileIdHc, added: Bool, result: SteamResultHc) {}
+    fn onSetUserItemVote(&self, file: SteamFileIdHc, up: Bool, result: SteamResultHc) {}
+    fn onGetUserItemVote(&self, file: SteamFileIdHc, up: Bool, down: Bool, skipped: Bool, result: SteamResultHc) {}
+    fn onStartPlaytimeTracking(&self, result: SteamResultHc) {}
+    fn onStopPlaytimeTracking(&self, result: SteamResultHc) {}
+    fn onStopPlaytimeTrackingForAllItems(&self, result: SteamResultHc) {}
+    fn onDeleteItem(&self, file: SteamFileIdHc, result: SteamResultHc) {}
+}
+extern class SteamUgcApiHc = "com.codedisaster.steamworks.SteamUGC" {
+    fn new(events: &dyn SteamWorkshopEventsHc) -> Self;
+    fn createItem(&self, app: Int, kind: SteamKindHc) -> SteamCallHc;
+    fn startItemUpdate(&self, app: Int, file: SteamFileIdHc) -> SteamUpdateHc;
+    fn setItemTitle(&self, update: SteamUpdateHc, title: String) -> Bool;
+    fn setItemDescription(&self, update: SteamUpdateHc, description: String) -> Bool;
+    fn setItemContent(&self, update: SteamUpdateHc, folder: String) -> Bool;
+    fn setItemPreview(&self, update: SteamUpdateHc, picture: String) -> Bool;
+    fn setItemVisibility(&self, update: SteamUpdateHc, visibility: SteamVisibilityHc) -> Bool;
+    fn submitItemUpdate(&self, update: SteamUpdateHc, note: String) -> SteamCallHc;
+    fn getNumSubscribedItems(&self) -> Int;
+    fn getSubscribedItems(&self, into: [SteamFileIdHc]) -> Int;
+    fn getItemInstallInfo(&self, file: SteamFileIdHc, into: SteamInstallHc) -> Bool;
+}
+
+// ---- controllers ----
+
+extern class SteamPadHandleHc = "com.codedisaster.steamworks.SteamControllerHandle" {
+    fn new(handle: Long) -> Self;
+}
+extern class SteamActionSetHc = "com.codedisaster.steamworks.SteamControllerActionSetHandle" {}
+extern class SteamButtonHc = "com.codedisaster.steamworks.SteamControllerDigitalActionHandle" {}
+extern class SteamAxisHc = "com.codedisaster.steamworks.SteamControllerAnalogActionHandle" {}
+extern class SteamButtonDataHc = "com.codedisaster.steamworks.SteamControllerDigitalActionData" {
+    fn new() -> Self;
+    fn getState(&self) -> Bool;
+    fn getActive(&self) -> Bool;
+}
+extern class SteamAxisDataHc = "com.codedisaster.steamworks.SteamControllerAnalogActionData" {
+    fn new() -> Self;
+    fn getX(&self) -> Float;
+    fn getY(&self) -> Float;
+    fn getActive(&self) -> Bool;
+}
+extern class SteamPadsHc = "com.codedisaster.steamworks.SteamController" {
+    fn new() -> Self;
+    fn init(&self) -> Bool;
+    fn shutdown(&self) -> Bool;
+    fn runFrame(&self);
+    fn getConnectedControllers(&self, into: [SteamPadHandleHc]) -> Int;
+    fn getActionSetHandle(&self, name: String) -> SteamActionSetHc;
+    fn activateActionSet(&self, pad: SteamPadHandleHc, set: SteamActionSetHc);
+    fn getDigitalActionHandle(&self, name: String) -> SteamButtonHc;
+    fn getDigitalActionData(&self, pad: SteamPadHandleHc, action: SteamButtonHc, into: SteamButtonDataHc);
+    fn getAnalogActionHandle(&self, name: String) -> SteamAxisHc;
+    fn getAnalogActionData(&self, pad: SteamPadHandleHc, action: SteamAxisHc, into: SteamAxisDataHc);
+    fn showBindingPanel(&self, pad: SteamPadHandleHc) -> Bool;
+}
+
+// one line of a leaderboard
+pub struct SteamScore {
+    rank: Int,
+    name: String,
+    score: Int,
+}
+
+struct SteamScoreTable {
+    board: String,
+    rows: Vec<SteamScore>,
+}
+
+struct SteamRank {
+    board: String,
+    rank: Int,
+}
+
+// something asked of a leaderboard: 0 send a score, 1 the best, 2 around the player, 3 friends
+struct SteamBoardJob {
+    board: String,
+    kind: Int,
+    value: Int,
+    low_wins: Bool,
+}
+
+// a subscribed Workshop item that Steam has downloaded
+pub struct SteamItem {
+    id: Long,
+    folder: String,
+}
+
+struct SteamHandles {
+    friends: SteamFriendsHc,
+    stats: SteamUserStatsHc,
+    cloud: SteamCloudHc,
+    ugc: SteamUgcApiHc,
+    utils: SteamUtilsHc,
+    board_events: SteamStatsListener,
+    shop_events: SteamWorkshopListener,
+}
+
+pub struct Steam {
+    handles: Vec<SteamHandles>,     // one when Steam is running, none when it is not
+    waiting: Vec<String>,           // achievements unlocked before Steam had sent what the player already has
+    jobs: Vec<SteamBoardJob>,       // leaderboard requests, answered one at a time
+    job_step: Int,                  // 0 nothing asked yet, 1 finding the board, 2 sending or fetching
+    job_frames: Int,
+    tables: Vec<SteamScoreTable>,
+    ranks: Vec<SteamRank>,
+    board_problem: String,
+    upload_step: Int,               // 0 idle, 1 making the item, 2 sending its contents
+    upload_id: Long,
+    upload_title: String,
+    upload_description: String,
+    upload_folder: String,
+    upload_preview: String,
+    upload_done: Long,
+    upload_problem: String,
+    upload_agreement: Bool,
+    pads: Vec<SteamPadsHc>,         // one once `controller_start` has worked
+    pad_handles: [SteamPadHandleHc],
+    pad_count: Int,
+}
+
+fn steam_handles() -> Vec<SteamHandles> {
+    var handles: Vec<SteamHandles> = Vec::new();
+    try {
+        SteamApiHc::loadLibraries();
+        if SteamApiHc::init() {
+            let friend_events = SteamFriendListener { unused: 0 };
+            let stats_events = SteamStatsListener { found: Vec::new(), boards: Vec::new(), uploaded: Vec::new(), downloaded: Vec::new(), counts: Vec::new() };
+            let cloud_events = SteamCloudListener { unused: 0 };
+            let utils_events = SteamUtilsListener { unused: 0 };
+            let shop_events = SteamWorkshopListener { created: Vec::new(), made: Vec::new(), submitted: Vec::new(), agreement: Vec::new() };
+            let stats = SteamUserStatsHc::new(&stats_events);
+            stats.requestCurrentStats();
+            let ugc = SteamUgcApiHc::new(&shop_events);
+            handles.push(SteamHandles { friends: SteamFriendsHc::new(&friend_events), stats: stats, cloud: SteamCloudHc::new(&cloud_events), ugc: ugc, utils: SteamUtilsHc::new(&utils_events), board_events: stats_events, shop_events: shop_events });
+        }
+    } catch (e: SteamThrowableHc) {
+        print("steam: not available (" + e.toString() + ")");
+    }
+    return handles;
+}
+
+// Call first thing in a released game: true when the game was not started by Steam and Steam is now starting it again, so this run should end.
+pub fn steam_relaunch_needed(app_id: Int) -> Bool {
+    try {
+        SteamApiHc::loadLibraries();
+        return SteamApiHc::restartAppIfNecessary(app_id);
+    } catch (e: SteamThrowableHc) {
+        return false;
+    }
+}
+
+impl Steam {
+    static fn start() -> Steam {
+        let waiting: Vec<String> = Vec::new();
+        let jobs: Vec<SteamBoardJob> = Vec::new();
+        let tables: Vec<SteamScoreTable> = Vec::new();
+        let ranks: Vec<SteamRank> = Vec::new();
+        let pads: Vec<SteamPadsHc> = Vec::new();
+        return Steam { handles: steam_handles(), waiting: waiting, jobs: jobs, job_step: 0, job_frames: 0, tables: tables, ranks: ranks, board_problem: "", upload_step: 0, upload_id: 0L, upload_title: "", upload_description: "", upload_folder: "", upload_preview: "", upload_done: 0L, upload_problem: "", upload_agreement: false, pads: pads, pad_handles: [SteamPadHandleHc::new(0L); 16], pad_count: 0 };
+    }
+
+    fn running(&self) -> Bool {
+        return self.handles.length() > 0;
+    }
+
+    // whether Steam has sent the player's achievements and stats yet (it takes a few frames after `start`)
+    fn ready(&self) -> Bool {
+        return self.running() && STEAM_STATS_READY;
+    }
+
+    // call once a frame: Steam's answers arrive here
+    fn update(&mut self) {
+        if !self.running() { return; }
+        SteamApiHc::runCallbacks();
+        self.step_boards();
+        self.step_upload();
+        if self.pads.length() > 0 {
+            let pads = self.pads.get(0);
+            pads.runFrame();
+            self.pad_count = pads.getConnectedControllers(self.pad_handles);
+        }
+        if self.waiting.length() > 0 && STEAM_STATS_READY {
+            let stats = self.handles.get(0).stats;
+            var i = 0;
+            while i < self.waiting.length() {
+                stats.setAchievement(self.waiting.get(i));
+                i = i + 1;
+            }
+            stats.storeStats();
+            self.waiting.clear();
+        }
+    }
+
+    // "" when Steam is not running
+    fn player_name(&self) -> String {
+        if !self.running() { return ""; }
+        return self.handles.get(0).friends.getPersonaName();
+    }
+
+    // safe to call again for an achievement the player has, and before `ready`
+    fn unlock(&mut self, achievement: String) {
+        if !self.running() { return; }
+        if !STEAM_STATS_READY {
+            self.waiting.push(achievement);
+            return;
+        }
+        let stats = self.handles.get(0).stats;
+        if stats.isAchieved(achievement, false) { return; }
+        stats.setAchievement(achievement);
+        stats.storeStats();
+    }
+
+    fn unlocked(&self, achievement: String) -> Bool {
+        if !self.ready() { return false; }
+        return self.handles.get(0).stats.isAchieved(achievement, false);
+    }
+
+    // takes an achievement back, for trying it out while making the game
+    fn lock(&self, achievement: String) {
+        if !self.ready() { return; }
+        let stats = self.handles.get(0).stats;
+        stats.clearAchievement(achievement);
+        stats.storeStats();
+    }
+
+    // shows Steam's "3 of 10" notice; it does not unlock anything
+    fn show_progress(&self, achievement: String, now: Int, goal: Int) {
+        if !self.ready() { return; }
+        self.handles.get(0).stats.indicateAchievementProgress(achievement, now, goal);
+    }
+
+    // 0 when Steam is not ready or the app has no such stat
+    fn stat(&self, name: String) -> Int {
+        if !self.ready() { return 0; }
+        return self.handles.get(0).stats.getStatI(name, 0);
+    }
+
+    fn set_stat(&self, name: String, value: Int) {
+        if !self.ready() { return; }
+        let stats = self.handles.get(0).stats;
+        stats.setStatI(name, value);
+        stats.storeStats();
+    }
+
+    // true while Steam's overlay is open: a game should pause
+    fn overlay_open(&self) -> Bool {
+        return self.running() && STEAM_OVERLAY_OPEN;
+    }
+
+    fn show_achievements(&self) {
+        if !self.running() { return; }
+        self.handles.get(0).friends.activateGameOverlay(SteamDialogHc::Achievements);
+    }
+
+    // a small text file kept in the player's Steam Cloud; false when it could not be written
+    fn cloud_save(&self, file: String, text: String) -> Bool {
+        if !self.running() { return false; }
+        let encoded = SteamCharsetsHc::UTF_8.encode(text);
+        let bytes = SteamBytesHc::allocateDirect(encoded.remaining());
+        bytes.put(encoded);
+        (bytes as SteamBufferHc).flip();
+        try {
+            return self.handles.get(0).cloud.fileWrite(file, bytes);
+        } catch (e: SteamThrowableHc) {
+            print("steam: could not save {file} (" + e.toString() + ")");
+            return false;
+        }
+    }
+
+    fn cloud_load(&self, file: String) -> Option<String> {
+        if !self.running() { return None; }
+        let cloud = self.handles.get(0).cloud;
+        if !cloud.fileExists(file) { return None; }
+        let bytes = SteamBytesHc::allocateDirect(cloud.getFileSize(file));
+        try {
+            cloud.fileRead(file, bytes);
+        } catch (e: SteamThrowableHc) {
+            print("steam: could not read {file} (" + e.toString() + ")");
+            return None;
+        }
+        return Some { value: SteamCharsetsHc::UTF_8.decode(bytes).toString() };
+    }
+
+    fn stop(&mut self) {
+        if !self.running() { return; }
+        if self.pads.length() > 0 {
+            self.pads.get(0).shutdown();
+            self.pads.clear();
+            self.pad_count = 0;
+        }
+        self.jobs.clear();
+        self.job_step = 0;
+        self.upload_step = 0;
+        SteamApiHc::shutdown();
+        self.handles.clear();
+        STEAM_STATS_READY = false;
+        STEAM_OVERLAY_OPEN = false;
+    }
+}
+
+// ---- "now playing", leaderboards, Workshop, controllers ----
+
+impl Steam {
+    // ---- what friends see ----
+
+    // the line under the player's name in "View game info"; for a line in the friends list itself, set the key `steam_display` to a token you made in Steamworks
+    // (false when Steam is not running or would not take it)
+    fn set_status(&self, text: String) -> Bool {
+        return self.set_presence("status", text);
+    }
+
+    fn set_presence(&self, key: String, value: String) -> Bool {
+        if !self.running() { return false; }
+        return self.handles.get(0).friends.setRichPresence(key, value);
+    }
+
+    fn clear_presence(&self) {
+        if !self.running() { return; }
+        self.handles.get(0).friends.clearRichPresence();
+    }
+
+    // ---- leaderboards ----
+    // Each call only asks. The answer arrives over the next frames of `update`, then `scores` and `my_rank` have it.
+
+    // sends a score; Steam keeps the player's best. The leaderboard is made if the app does not have it yet.
+    fn submit_score(&mut self, board: String, score: Int) {
+        self.ask_board(board, 0, score, false);
+    }
+
+    // the same for a board where less is better, such as a time
+    fn submit_low_score(&mut self, board: String, score: Int) {
+        self.ask_board(board, 0, score, true);
+    }
+
+    fn request_top_scores(&mut self, board: String, count: Int) {
+        self.ask_board(board, 1, count, false);
+    }
+
+    // the lines above and below the player's own
+    fn request_scores_around_me(&mut self, board: String, each_side: Int) {
+        self.ask_board(board, 2, each_side, false);
+    }
+
+    fn request_friend_scores(&mut self, board: String) {
+        self.ask_board(board, 3, 0, false);
+    }
+
+    fn ask_board(&mut self, board: String, kind: Int, value: Int, low_wins: Bool) {
+        if !self.running() { return; }
+        self.jobs.push(SteamBoardJob { board: board, kind: kind, value: value, low_wins: low_wins });
+    }
+
+    // whether any leaderboard request is still waiting for its answer
+    fn leaderboards_busy(&self) -> Bool {
+        return self.jobs.length() > 0;
+    }
+
+    // "" when the last request to finish went well
+    fn leaderboard_error(&self) -> String {
+        return self.board_problem;
+    }
+
+    // the lines last fetched for a leaderboard: empty until they arrive
+    fn scores(&self, board: String) -> Vec<SteamScore> {
+        var i = 0;
+        while i < self.tables.length() {
+            if self.tables.get(i).board == board { return self.tables.get(i).rows; }
+            i = i + 1;
+        }
+        let none: Vec<SteamScore> = Vec::new();
+        return none;
+    }
+
+    // the player's place after the last score sent to this board, 0 until Steam has said
+    fn my_rank(&self, board: String) -> Int {
+        var i = 0;
+        while i < self.ranks.length() {
+            if self.ranks.get(i).board == board { return self.ranks.get(i).rank; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    fn end_job(&mut self, problem: String) {
+        self.board_problem = problem;
+        self.jobs.remove(0);
+        self.job_step = 0;
+    }
+
+    fn step_boards(&mut self) {
+        if self.jobs.length() == 0 { return; }
+        let job = self.jobs.get(0);
+        let handles = self.handles.get(0);
+        var events = handles.board_events;
+        let stats = handles.stats;
+        if self.job_step == 0 {
+            events.found.clear();
+            events.boards.clear();
+            events.uploaded.clear();
+            events.downloaded.clear();
+            events.counts.clear();
+            if job.kind == 0 {
+                var sort = SteamSortHc::Descending;
+                if job.low_wins { sort = SteamSortHc::Ascending; }
+                stats.findOrCreateLeaderboard(job.board, sort, SteamShownHc::Numeric);
+            } else {
+                stats.findLeaderboard(job.board);
+            }
+            self.job_step = 1;
+            self.job_frames = 0;
+            return;
+        }
+        self.job_frames = self.job_frames + 1;
+        if self.job_frames > 900 {
+            self.end_job("no answer from Steam about '{job.board}'");
+            return;
+        }
+        if self.job_step == 1 {
+            if events.found.length() == 0 { return; }
+            if !events.found.get(0) {
+                self.end_job("there is no leaderboard '{job.board}'");
+                return;
+            }
+            let board = events.boards.get(0);
+            if job.kind == 0 { stats.uploadLeaderboardScore(board, SteamUploadHc::KeepBest, job.value, [0; 0]); }
+            else if job.kind == 1 { stats.downloadLeaderboardEntries(board, SteamRangeHc::Global, 1, job.value); }
+            else if job.kind == 2 { stats.downloadLeaderboardEntries(board, SteamRangeHc::GlobalAroundUser, 0 - job.value, job.value); }
+            else { stats.downloadLeaderboardEntries(board, SteamRangeHc::Friends, 0, 0); }
+            self.job_step = 2;
+            return;
+        }
+        if job.kind == 0 {
+            if events.uploaded.length() == 0 { return; }
+            let rank = events.uploaded.get(0);
+            if rank < 0 {
+                self.end_job("Steam did not take the score for '{job.board}'");
+                return;
+            }
+            var i = 0;
+            while i < self.ranks.length() {
+                if self.ranks.get(i).board == job.board { self.ranks.remove(i); }
+                else { i = i + 1; }
+            }
+            self.ranks.push(SteamRank { board: job.board, rank: rank });
+            self.end_job("");
+            return;
+        }
+        if events.downloaded.length() == 0 { return; }
+        let entries = events.downloaded.get(0);
+        let count = events.counts.get(0);
+        var rows: Vec<SteamScore> = Vec::new();
+        var n = 0;
+        while n < count {
+            let entry = SteamEntryHc::new();
+            if stats.getDownloadedLeaderboardEntry(entries, n, entry, [0; 0]) {
+                rows.push(SteamScore { rank: entry.getGlobalRank(), name: handles.friends.getFriendPersonaName(entry.getSteamIDUser()), score: entry.getScore() });
+            }
+            n = n + 1;
+        }
+        var t = 0;
+        while t < self.tables.length() {
+            if self.tables.get(t).board == job.board { self.tables.remove(t); }
+            else { t = t + 1; }
+        }
+        self.tables.push(SteamScoreTable { board: job.board, rows: rows });
+        self.end_job("");
+    }
+
+    // ---- Workshop ----
+    // An upload takes a while: ask once, keep calling `update`, and look at `workshop_busy`.
+
+    // Makes a new item from everything in `folder`. `preview` is a picture file under 1 MB, or "". It starts private: only the player sees it until `workshop_make_public`.
+    fn workshop_publish(&mut self, title: String, description: String, folder: String, preview: String) {
+        if !self.begin_upload() { return; }
+        let source = SteamFileHc::new(folder);
+        if !source.isDirectory() {
+            self.upload_problem = "there is no folder '{folder}'";
+            return;
+        }
+        self.upload_folder = source.getAbsolutePath();
+        self.upload_title = title;
+        self.upload_description = description;
+        self.upload_preview = preview;
+        self.upload_id = 0L;
+        let handles = self.handles.get(0);
+        var events = handles.shop_events;
+        events.made.clear();
+        events.created.clear();
+        events.submitted.clear();
+        events.agreement.clear();
+        handles.ugc.createItem(handles.utils.getAppID(), SteamKindHc::Community);
+        self.upload_step = 1;
+    }
+
+    // sends new contents for an item the player made before
+    fn workshop_update(&mut self, id: Long, folder: String, note: String) {
+        if !self.begin_upload() { return; }
+        let source = SteamFileHc::new(folder);
+        if !source.isDirectory() {
+            self.upload_problem = "there is no folder '{folder}'";
+            return;
+        }
+        self.upload_id = id;
+        let handles = self.handles.get(0);
+        var events = handles.shop_events;
+        events.submitted.clear();
+        events.agreement.clear();
+        let update = handles.ugc.startItemUpdate(handles.utils.getAppID(), SteamFileIdHc::new(id));
+        handles.ugc.setItemContent(update, source.getAbsolutePath());
+        handles.ugc.submitItemUpdate(update, note);
+        self.upload_step = 2;
+    }
+
+    // lets everyone see an item
+    fn workshop_make_public(&mut self, id: Long) {
+        if !self.begin_upload() { return; }
+        self.upload_id = id;
+        let handles = self.handles.get(0);
+        var events = handles.shop_events;
+        events.submitted.clear();
+        events.agreement.clear();
+        let update = handles.ugc.startItemUpdate(handles.utils.getAppID(), SteamFileIdHc::new(id));
+        handles.ugc.setItemVisibility(update, SteamVisibilityHc::Public);
+        handles.ugc.submitItemUpdate(update, "");
+        self.upload_step = 2;
+    }
+
+    // false without Steam, or while an earlier upload is still going
+    fn begin_upload(&mut self) -> Bool {
+        if !self.running() || self.upload_step != 0 { return false; }
+        self.upload_done = 0L;
+        self.upload_problem = "";
+        self.upload_agreement = false;
+        return true;
+    }
+
+    fn step_upload(&mut self) {
+        if self.upload_step == 0 { return; }
+        let handles = self.handles.get(0);
+        let events = handles.shop_events;
+        if self.upload_step == 1 {
+            if events.created.length() == 0 { return; }
+            if events.created.get(0) != "OK" {
+                self.upload_problem = "Steam did not make the item: " + events.created.get(0);
+                self.upload_step = 0;
+                return;
+            }
+            let file = events.made.get(0);
+            self.upload_id = SteamNativeHc::getNativeHandle(file as SteamNativeHc);
+            let update = handles.ugc.startItemUpdate(handles.utils.getAppID(), file);
+            handles.ugc.setItemTitle(update, self.upload_title);
+            handles.ugc.setItemDescription(update, self.upload_description);
+            handles.ugc.setItemContent(update, self.upload_folder);
+            if self.upload_preview != "" { handles.ugc.setItemPreview(update, SteamFileHc::new(self.upload_preview).getAbsolutePath()); }
+            handles.ugc.setItemVisibility(update, SteamVisibilityHc::Private);
+            handles.ugc.submitItemUpdate(update, "first upload");
+            self.upload_step = 2;
+            return;
+        }
+        if events.submitted.length() == 0 { return; }
+        var i = 0;
+        while i < events.agreement.length() {
+            if events.agreement.get(i) { self.upload_agreement = true; }
+            i = i + 1;
+        }
+        if events.submitted.get(0) == "OK" { self.upload_done = self.upload_id; }
+        else { self.upload_problem = "the upload failed: " + events.submitted.get(0); }
+        self.upload_step = 0;
+    }
+
+    fn workshop_busy(&self) -> Bool {
+        return self.upload_step != 0;
+    }
+
+    // the id of the item the last upload finished, 0 until then. Keep it to update the item later.
+    fn workshop_uploaded(&self) -> Long {
+        return self.upload_done;
+    }
+
+    // "" unless the last upload went wrong
+    fn workshop_error(&self) -> String {
+        return self.upload_problem;
+    }
+
+    // true when the player still has to accept the Workshop's terms on the item's page before others can see it
+    fn workshop_needs_agreement(&self) -> Bool {
+        return self.upload_agreement;
+    }
+
+    // opens the item's page in the overlay
+    fn workshop_show(&self, id: Long) {
+        if !self.running() { return; }
+        self.handles.get(0).friends.activateGameOverlayToWebPage("steam://url/CommunityFilePage/{id}", SteamWebModeHc::Default);
+    }
+
+    // the items the player has subscribed to that are downloaded, each with the folder its files are in
+    fn workshop_items(&self) -> Vec<SteamItem> {
+        var items: Vec<SteamItem> = Vec::new();
+        if !self.running() { return items; }
+        let ugc = self.handles.get(0).ugc;
+        let count = ugc.getNumSubscribedItems();
+        if count <= 0 { return items; }
+        let ids: [SteamFileIdHc] = [SteamFileIdHc::new(0L); count];
+        let got = ugc.getSubscribedItems(ids);
+        var i = 0;
+        while i < got {
+            let info = SteamInstallHc::new();
+            if ugc.getItemInstallInfo(ids[i], info) {
+                items.push(SteamItem { id: SteamNativeHc::getNativeHandle(ids[i] as SteamNativeHc), folder: info.getFolder() });
+            }
+            i = i + 1;
+        }
+        return items;
+    }
+
+    // ---- controllers (Steam's action sets: the game names the actions, the player binds them) ----
+
+    // call once, after `start`; the actions come from the game's controller file, set up in Steamworks
+    fn controller_start(&mut self) -> Bool {
+        if !self.running() { return false; }
+        if self.pads.length() > 0 { return true; }
+        let pads = SteamPadsHc::new();
+        if !pads.init() { return false; }
+        self.pads.push(pads);
+        return true;
+    }
+
+    // how many controllers are plugged in
+    fn controller_count(&self) -> Int {
+        return self.pad_count;
+    }
+
+    // switches every controller to a set of actions, such as "menu" or "playing"
+    fn controller_use_set(&self, set: String) {
+        if self.pads.length() == 0 { return; }
+        let pads = self.pads.get(0);
+        let handle = pads.getActionSetHandle(set);
+        var i = 0;
+        while i < self.pad_count {
+            pads.activateActionSet(self.pad_handles[i], handle);
+            i = i + 1;
+        }
+    }
+
+    // true while any controller holds the action's button
+    fn controller_button(&self, action: String) -> Bool {
+        if self.pads.length() == 0 { return false; }
+        let pads = self.pads.get(0);
+        let handle = pads.getDigitalActionHandle(action);
+        var i = 0;
+        while i < self.pad_count {
+            let data = SteamButtonDataHc::new();
+            pads.getDigitalActionData(self.pad_handles[i], handle, data);
+            if data.getActive() && data.getState() { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // a stick or pad, -1 to 1: the first controller that has the action
+    fn controller_x(&self, action: String) -> Float {
+        return self.controller_axis(action, false);
+    }
+
+    fn controller_y(&self, action: String) -> Float {
+        return self.controller_axis(action, true);
+    }
+
+    fn controller_axis(&self, action: String, vertical: Bool) -> Float {
+        if self.pads.length() == 0 { return 0.0f; }
+        let pads = self.pads.get(0);
+        let handle = pads.getAnalogActionHandle(action);
+        var i = 0;
+        while i < self.pad_count {
+            let data = SteamAxisDataHc::new();
+            pads.getAnalogActionData(self.pad_handles[i], handle, data);
+            if data.getActive() {
+                if vertical { return data.getY(); }
+                return data.getX();
+            }
+            i = i + 1;
+        }
+        return 0.0f;
+    }
+
+    // Steam's screen for rebinding the first controller
+    fn controller_show_bindings(&self) {
+        if self.pads.length() == 0 || self.pad_count == 0 { return; }
+        self.pads.get(0).showBindingPanel(self.pad_handles[0]);
+    }
+}

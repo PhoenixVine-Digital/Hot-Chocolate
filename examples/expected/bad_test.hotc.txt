@@ -8,27 +8,30 @@ examples/bad_test.hotc:26: cannot return String: the declared return type is Int
     26 | return "hello";
 examples/bad_test.hotc:33: cannot return String: the declared return type is Int
     33 | return "oops";
-examples/bad_test.hotc:47: match on 'Status' is not exhaustive, missing variant 'Inactive'
-    47 | return "active";
-examples/bad_test.hotc:47: match on 'Status' is not exhaustive, missing variant 'Pending'
-    47 | return "active";
+examples/bad_test.hotc:45: match on 'Status' is not exhaustive, missing variant 'Inactive'
+    45 | match status {
+examples/bad_test.hotc:45: match on 'Status' is not exhaustive, missing variant 'Pending'
+    45 | match status {
 examples/bad_test.hotc:54: 'Active' is not a variant of 'Int'
     54 | match x {
+examples/bad_test.hotc:87: 'Item' is missing the field 'id'
+    87 | let missing = Item {};
+                       ^^^^
 examples/bad_test.hotc:89: field 'id' of 'Item' expects Int, got String
     89 | let wrong_type = Item {
 examples/bad_test.hotc:93: 'Item' has no field 'name'
     93 | let extra_field = Item {
                            ^^^^
-examples/bad_test.hotc:104: use of moved value 'my_item'
+examples/bad_test.hotc:104: use of moved value 'my_item' (it was moved on line 102)
     104 | print(my_item.id);
                 ^^^^^^^
-examples/bad_test.hotc:108: use of moved value 'moved_item'
+examples/bad_test.hotc:108: use of moved value 'moved_item' (it was moved on line 106)
     108 | print(moved_item.id);
                 ^^^^^^^^^^
-examples/bad_test.hotc:112: use of moved value 'second_move'
+examples/bad_test.hotc:112: use of moved value 'second_move' (it was moved on line 110; if 'consume' only needs to look at it, make that parameter a '&' and pass '&second_move')
     112 | print(second_move.id);
                 ^^^^^^^^^^^
-examples/bad_test.hotc:123: use of moved value 'item'
+examples/bad_test.hotc:123: use of moved value 'item' (it was moved on line 122)
     123 | let second = &item;
                         ^^^^
 examples/bad_test.hotc:132: struct 'Item' has no field 'name'
@@ -74,22 +77,22 @@ examples/bad_test.hotc:181: cannot assign String to 'x' of type Int
 examples/bad_test.hotc:183: unknown variable 'y'
     183 | y = 100;
           ^
-examples/bad_test.hotc:195: unknown extern class 'Status'
-    195 | let status = Status::Active;
-                       ^^^^^^
-examples/bad_test.hotc:197: unknown extern class 'Status'
+examples/bad_test.hotc:197: 'Status' has no variant 'Running'
     197 | let a = Status::Running;
                   ^^^^^^
-examples/bad_test.hotc:199: unknown extern class 'Status'
+examples/bad_test.hotc:199: cannot assign Status to 'b' of declared type Int
     199 | let b: Int = Status::Active;
-                       ^^^^^^
+              ^
+examples/bad_test.hotc:201: cannot assign Int to 'c' of declared type Status
+    201 | let c: Status = 42;
+              ^
 examples/bad_test.hotc:208: cannot return Int: the declared return type is String
     208 | return 123;
 examples/bad_test.hotc:214: cannot return Int: the declared return type is String
     214 | return 456;
-examples/bad_test.hotc:217: match on 'Status' is not exhaustive, missing variant 'Pending'
-    217 | return "inactive";
-examples/bad_test.hotc:228: use of moved value 'item'
+examples/bad_test.hotc:205: match on 'Status' is not exhaustive, missing variant 'Pending'
+    205 | match value {
+examples/bad_test.hotc:228: use of moved value 'item' (it was moved on line 226)
     228 | print(item.id);
                 ^^^^
 examples/bad_test.hotc:230: struct 'Item' has no field 'name'

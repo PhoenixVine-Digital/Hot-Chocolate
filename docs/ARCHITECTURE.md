@@ -770,7 +770,7 @@ right now against `./gradlew run --args="run examples/<file>.hc"`:
   argument position a borrow?" — a by-ref param never moves its
   argument; a plain by-value one does. `Int`/`Bool`/`Long`/`Float`/
   `Double`/`String` are never moved (same primitives-are-Copy set
-  `@sendable` already uses) — only structs/enums are.
+  `@sendable` already uses) — only structs/enums are. (Since 2026-12-10, an enum whose variants all hold nothing is copied too.)
   - **`if`/`else` branch merging**: only one branch of an `if` actually
     runs, so moving `x` in just the `then` branch (with no `else`, or an
     `else` that doesn't touch `x`) still makes `x` "maybe moved"
@@ -4104,6 +4104,12 @@ fn main() {
   argument, resolved by the checker as a last-resort fallback after
   every normal method-lookup path has already failed — no new runtime
   mechanism, no vtable patching.
+
+**Changed 2026-12-10:** module privacy for top-level functions, globals and types (and enum variants) is now a compile error,
+raised by `DriverModules.hotc` for both a folder compile and `check`: another module may not use what has no `pub`, and a file with
+no `module` line keeps nothing to itself. The JVM no longer has a say: when a program has types in a package other than the main
+class's, its classes and top-level members are emitted `ACC_PUBLIC`, because package-private broke legitimate uses (a function or
+struct of a module, used from another class of the same module, threw `IllegalAccessError`). What follows is the earlier design.
 
 Top-level functions get real enforcement too, not just types: every fn
 (including desugared impl/extend methods) lands on its own holder class

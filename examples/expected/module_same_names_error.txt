@@ -1,0 +1,4 @@
+compile: failed (1)
+--- compiler
+examples\module_same_names_error\main.hotc:5:5: error: cannot assign Int to 'y' of declared type String
+examples\module_same_names_error\toy.hotc:4:12: error: 'size' expects 0 args, got 1

@@ -260,6 +260,9 @@ impl Parser {
                     let args = self.arg_list();
                     return StaticCall { type_name: t.text, method: method, args: args };
                 }
+                if self.check(LBRACE) && !self.no_struct_lit && method.codePointAt(0) >= 65 && method.codePointAt(0) <= 90 {
+                    return self.struct_lit(method, some_string(t.text));
+                }
                 return ExternStaticFieldGet { type_name: t.text, field: method };
             }
 
@@ -277,8 +280,7 @@ impl Parser {
         if self.check(LBRACE) {
             return self.brace_comprehension();
         }
-        let t = self.peek();
-        throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": unexpected token '" + t.text + "'");
+        throw ParseError::new(self.syntax_error(&EOF));
     }
 
     fn istring_expr(&mut self) -> Expr {

@@ -347,8 +347,10 @@ section.
 This is the one part of HC that's genuinely different from Java/Kotlin, so
 it's worth slowing down for. **Every non-`struct` value here is `Copy`**
 (`Int`, `Long`, `Float`, `Double`, `Bool`, `String`) — passing them around
-is always a plain copy, nothing to think about. **Every `struct` value is
-move-only**, exactly like Rust:
+is always a plain copy, nothing to think about. So is an `enum` whose
+variants all hold nothing, such as `enum Colour { Red, Green }`. **Every
+`struct` value, and every `enum` that carries data, is move-only**, exactly
+like Rust:
 
 ```
 struct Player { name: String, hp: Int }
@@ -447,6 +449,9 @@ fn main() {
 - Call methods with ordinary `.` syntax; under the hood every method
   desugars to a static function taking `self` as its first argument — pure
   syntax sugar, not a different mechanism from a top-level function.
+- Write `priv fn` for a method only the type's own methods may call. Every
+  other method can be called wherever the type can be used. (`priv` cannot be
+  put on a method that implements an interface.)
 
 ### Several methods with one name
 
@@ -501,7 +506,7 @@ fn main() {
   every array exposes.
 - `[value; count]` builds a fixed-size array of `count` copies of `value`.
 
-A growable list is a `Vec<T>` (from `use vec;`): `Vec<Int>::new()` makes an empty one (or `Vec::new()` where the variable has a declared type, as in `let v: Vec<Int> = Vec::new();`), `push` adds to it, `v.sort()` orders it by `<`, and `for x in v` goes over it. A string-keyed map is a `HashMap<V>` (from `use collections;`) with `insert`, `get_or`, and `length`.
+A growable list is a `Vec<T>` (from `use vec;`): `Vec<Int>::new()` makes an empty one (or `Vec::new()` where the variable has a declared type, as in `let v: Vec<Int> = Vec::new();`), `push` adds to it, `v.sort()` orders it by `<` (stable, for numbers and strings; for your own structs see `vec_sort_by` in `vecops`), and `for x in v` goes over it. A map is a `HashMap<K, V>` (from `use collections;`) with `insert`, `get_or`, and `length`. `K` can be `String`, `Int`, or a struct of yours with `Hashable` and `Eq`. Make an empty one with `hash_map_empty(hint)` for `String` keys, `int_hash_map_empty(hint)` for `Int` keys and `hash_map2_empty(key_hint, value_hint)` for any other key; the hints only fix the types, and all three make the same `HashMap`. `String` and `Int` keys come back from `keys()` in order, other keys in no particular order (`examples/one_map.hotc`).
 
 ## 10. Enums and `match`
 
@@ -534,7 +539,9 @@ fn main() {
 
 - Construct a variant with the same `Variant { field: value }` syntax a
   struct uses; a variant with no fields is constructed bare (`Point`, no
-  braces).
+  braces). Either may be named with its enum (`Shape::Point`,
+  `Shape::Circle { radius: 2 }`), which tells apart two enums that share a
+  variant name.
 - `match` destructures by variant name and field position — `Circle {
   radius }` binds a fresh local `radius`. No nested patterns, no
   literal-value matching (`Circle { radius: 5 } => ...` doesn't work).
@@ -544,7 +551,7 @@ fn main() {
 - An arm can list several patterns with `|`, as in `Red | Green => ...` (none of them may bind fields), and can carry a guard,
   as in `Person { age } if age < 13 => ...`: when the guard is false the match goes on to the next arm. A lone name in front of
   a guard stands for the whole value, as in `x if x > 100 => ...`. An arm with a guard does not count towards exhaustiveness, so
-  the match still needs a last arm without one. A `match` used as a value takes no guards yet.
+  the match still needs a last arm without one (in a `match` used as a value, that means a `_` arm). A match over a `dyn` interface takes guards too, but not the `x if ..` whole-value name.
 - Like `if`, `match` also works as a value, following the same "each arm is
   exactly one expression" rule from section 5:
 
@@ -690,9 +697,9 @@ the self-hosted `Result<T, E>` over throwing:
 ```
 fn safe_parse(s: String) -> Result<Int, String> {
     try {
-        return Result::Ok { value: Integer::parseInt(s) };
+        return Ok { value: Integer::parseInt(s) };
     } catch (e: NumberFormatException) {
-        return Result::Err { error: "bad number: " + s };
+        return Err { error: "bad number: " + s };
     }
 }
 
@@ -720,180 +727,24 @@ concatenation, nothing more.)
 
 ## 14. Nullability
 
-**Not implemented in `selfhost/` today**: `Type?` fails to parse
-(`unexpected token '?'`) — verified via `examples/nullable.hc`. This
-section describes the design as built for the retired Kotlin compiler.
-
-HC-native values are never null — `Int`, `String`, `Player`, etc. can't be
-null, period. The one place null is a real fact of life is talking to
-existing JVM APIs, so nullability is scoped to exactly that boundary:
+For a struct that just needs to read/write itself to a buffer (a Forge `FriendlyByteBuf`, or anything else with matching
+`writeX`/`readX` method names), `@serializable("BufferType")` generates real `encode`/`decode` functions from the field list
+instead of you hand-writing them. The name in the brackets is the `extern class` the generated code reads and writes through:
 
 ```
-extern class SecurityManager = "java.lang.SecurityManager" {
-    fn toString(&self) -> String;
-}
-extern class System = "java.lang.System" {
-    static fn getSecurityManager() -> SecurityManager?;
-}
-
-fn describe() -> String {
-    let sm = System::getSecurityManager();
-    if sm == null {
-        return "none installed";
-    }
-    // sm is narrowed to non-nullable SecurityManager here on --
-    // no cast needed to call a method on it.
-    return sm.toString();
-}
-```
-
-- `Type?` (only on an `extern class` type, or the native `String?`) marks a
-  value as possibly null.
-- Comparing against `== null`/`!= null` in a guard clause narrows the
-  variable to non-nullable for the rest of that branch — calling a method
-  on a still-possibly-null value without checking first is a compile
-  error.
-
-## 15. Talking to real Java code
-
-`extern class` declares the trusted shape of an already-compiled JVM class
-— no reflection, no bytecode introspection, you just tell the compiler
-what's there:
-
-```
-extern class Random = "java.util.Random" {
-    fn new() -> Self;
-    fn nextInt(self, bound: Int) -> Int;
-}
-
-extern class JMath = "java.lang.Math" {
-    static fn max(a: Int, b: Int) -> Int;
-}
-
-fn main() {
-    print(JMath::max(3, 9));       // static call: Alias::method(...)
-
-    let r = Random::new();          // constructor
-    print(r.nextInt(6));            // instance call: value.method(...)
-}
-```
-
-- `fn new(...) -> Self;` declares a constructor, called as `Alias::new(...)`.
-- A `static fn` is called `Alias::method(...)`; an instance method takes a
-  bare `self` param in the declaration and is called `value.method(...)`.
-- If a wrong signature is declared, it compiles fine and fails at *runtime*
-  (`NoSuchMethodError`/similar) — same trust model as any FFI declaration
-  file in any language. There's no checking against the real class.
-- **Property-style sugar** (unverified against the compiler currently in
-  this repo — no getter-fallback handling was found in
-  `selfhost/checker/Checker.hotc` during an audit of this doc; treat as
-  likely not ported): if `recv.field` doesn't match a declared field,
-  the compiler falls back to trying `recv.getField()`/`recv.isField()` (a
-  Java bean getter) before giving up — `enemy.health` instead of
-  `enemy.getHealth()`. Read-only; a real declared field always wins if both
-  exist.
-- **Usually you need no declaration body at all.** Write `auto` and the compiler reads the real class (the JDK, or anything on
-  `--classpath`) and declares every public member when it reads the file:
-
-```
-extern class Random = "java.util.Random" auto;
-extern class Math = "java.lang.Math" auto;
-```
-
-  Other classes the signatures mention are declared as `J` + their simple name, empty (add their own `auto` line to call methods on
-  them). Generic types come out as `JObject`, which you cast with `as`. A class that can't be found is declared empty, so you see
-  "unknown method" on first use: give its jar with `--classpath`. In the editor, an unknown JDK class name offers to add the line.
-  See `examples/extern_auto.hotc`.
-
-- **Don't type the declarations by hand.** `hc bindgen <class> [<class> ...]` reads the real class with reflection and prints its
-  `extern class` declaration: constructors, methods (every overload), public fields, and an empty declaration for each other class
-  the signatures mention, so the output compiles as it is. Give a library's jar with `--classpath <path>`, and `--prefix J` puts a
-  prefix on every alias (to avoid clashes with your own names). Methods HC can't spell (a `short`) are left out with a comment saying
-  so. Paste what you need into your file and delete the rest.
-
-```
-hc bindgen java.util.Random java.util.ArrayList --prefix J > java_decls.hotc
-```
-
-- HC's native `String` can call real `java.lang.String` methods directly
-  once declared via `extern class JString = "java.lang.String" { ... }` —
-  see `examples/string_bridge.hc`.
-
-### Check the standard library first
-
-Much of what you would reach into Java for is already there, so no declaration is needed. In the editor, a call like these gets a
-hint (and, where it is a straight swap, a quick fix).
-
-| Java | Hot Chocolate |
-| --- | --- |
-| `Math.sqrt` `sin` `cos` `tan` `acos` | `sqrt` ... (`use math;`) |
-| `Math.pow` `atan2` `exp` | `pow` `atan2` `exp` (`use mathx;`) |
-| `Math.floor` `ceil` | `floor_int` `ceil_int` (a `Float` in), `floor_double` `ceil_double` (`use mathx;`) |
-| `Math.abs` `min` `max`, and clamping | `abs` `min` `max` `clamp` (`use math;`) |
-| `System.nanoTime` `currentTimeMillis`, `Thread.sleep` | `time_now_ns` `time_now_ms` `time_sleep_ms` (`use time;`) |
-| `System.getenv` `getProperty` | `env_get(name, fallback)` `sys_property(name, fallback)` (`use cli;`) |
-| `System.exit` | `cli_exit` (`use cli;`) |
-| `Integer.parseInt`, `Double.parseDouble` | `str_parse_int` `str_parse_double`, which answer an `Option` (`use strings;`) |
-| `java.io.File`, `FileWriter` | `fs_exists` `fs_read_file` `fs_write_file` ... (`use fs;`) |
-| `ArrayList`, `HashMap` | `Vec<T>` (`use vec;`), `HashMap` and friends (`use collections;`) |
-
-A first `use` line turns off the default ones (`option`, `result`, `vec`, `registry`, `io`), so write out any of those you still need.
-
-The maths names above are one name for several types: the arguments pick the member and nothing is converted, so `sqrt(2.0)` and
-`sqrt(2.0f)` work and `sqrt(2)` is an error. `abs` `min` `max` `clamp` take `Int`, `Long`, `Float` or `Double` (`sign` takes `Int`
-or `Float`); the rest take `Float` or `Double`. The older typed names (`abs_int`, `sqrt_float`, ...) still work. A method of a generic
-type cannot call them yet; use the typed name there.
-
-### Your names win over the standard library's
-
-If your program declares a function, struct, enum, interface, static or extern name that the standard library also has, yours is
-the one your code gets. The library goes on using its own, so nothing inside it changes, and a name added to the library later
-cannot break your program.
-
-```
-use math;
-fn abs(word: String) -> String { return "|" + word + "|"; }
-```
-
-One function of your own hides every library function of that name, whatever their parameters: here `abs(-5)` is an error, not
-the library's `abs`.
-
-Two things are still "duplicate" errors:
-- the names the language itself is built on: `Vec`, `vec_of`, `Option`, `Result`, `World`, `Entity`, the `Phoenix...` types, the
-  helpers behind comprehensions and tuples, and the `rpc_` and `gpu_` functions;
-- adding a method to a library type that already has one with the same name and parameters.
-
-## 16. `@serializable`
-
-**Not implemented in `selfhost/` today**: `@` doesn't parse as an
-annotation token at all yet — verified via `examples/test_serializable.hotc`,
-which fails with `unexpected token '@'`. This section describes the
-design as built for the retired Kotlin compiler.
-
-For a struct that just needs to read/write itself to a Forge-style
-`FriendlyByteBuf` (or anything else with matching `writeX`/`readX` method
-names), `@serializable` generates real `encode`/`decode` functions from the
-field list instead of you hand-writing them:
-
-```
-// Real Minecraft/Netty return types matter here, not just parameter types -- the JVM matches a
-// method by its *whole* descriptor, return type included, so a wrong one compiles fine and only
-// fails with NoSuchMethodError once actually called. `writeInt` really returns the underlying
-// `io.netty.buffer.ByteBuf` (fluent chaining, inherited from a different type than
-// `FriendlyByteBuf` itself); `writeUtf` returns `FriendlyByteBuf`. Both discarded at every call
-// site below either way -- this is purely about matching the real signature, not about using the
-// return value.
-extern class NettyByteBuf = "io.netty.buffer.ByteBuf" {}
-
+// The generated code calls writeInt/writeLong/writeFloat/writeDouble/writeBool/writeString and the matching readX methods
+// on the buffer. The JVM matches a method by its whole descriptor, return type included, so declare each one the way the
+// real class has it: a wrong return type compiles fine and only fails with NoSuchMethodError once it is called.
 extern class FriendlyByteBuf = "net.minecraft.network.FriendlyByteBuf" {
-    fn writeInt(self, v: Int) -> NettyByteBuf;
+    fn new() -> Self;
+    fn writeInt(self, value: Int) -> FriendlyByteBuf;
+    fn writeString(self, value: String) -> FriendlyByteBuf;
     fn readInt(self) -> Int;
-    fn writeUtf(self, v: String) -> FriendlyByteBuf;
-    fn readUtf(self) -> String;
+    fn readString(self) -> String;
 }
 
-@serializable
-pub struct ClipboardPacket {
+@serializable("FriendlyByteBuf")
+struct ClipboardPacket {
     id: Int,
     data: String,
 }
@@ -908,10 +759,8 @@ fn main() {
 }
 ```
 
-Field types are limited to `Int`/`Long`/`Float`/`Double`/`Bool`/non-nullable
-`String` for now, each mapped to a real `writeX`/`readX` call in
-declaration order. An `extern class` literally named `FriendlyByteBuf` must
-be declared somewhere in the same compile.
+Field types are limited to `Int`/`Long`/`Float`/`Double`/`Bool`/non-nullable `String`, each mapped to a real `writeX`/`readX`
+call in declaration order. The `extern class` named in the brackets must be declared somewhere in the same compile.
 
 ## 17. Modules and multi-file projects
 
@@ -937,9 +786,11 @@ fine) compiles together as one flat program. There are no `import`/`use`
 statements — every top-level `struct`/`fn`/`interface`/`enum`/`extern
 class` in the whole directory shares one global namespace, visible to every
 other file in the same compile automatically. `pub` on a `fn`/`static`
-still matters *across modules* (a non-`pub` fn in module `a` can't be
-called from module `b`), but no file needs to "import" another file to see
-its declarations.
+says what a module offers to others: without it a `fn`, `static`, `struct`,
+`enum` or `interface` belongs to its own module, and using it from another
+one is a compile error. A file with no `module` line keeps nothing to
+itself. (Methods in an `impl` take no `pub`; see `priv fn` in section 8.) No file needs to "import"
+another file to see what is `pub`.
 
 If you're building a real project (e.g. a Minecraft mod) rather than a
 one-off script, see ARCHITECTURE.md's "Gradle plugin" section for wiring a

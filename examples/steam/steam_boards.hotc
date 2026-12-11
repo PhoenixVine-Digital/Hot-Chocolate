@@ -1,0 +1,61 @@
+// The new parts of the `steam` module, only the calls that change nothing.
+use steam;
+use vec;
+
+extern class JThread = "java.lang.Thread" { static fn sleep(ms: Long); }
+
+fn wait(steam: &mut Steam) {
+    var i = 0;
+    while steam.leaderboards_busy() && i < 200 {
+        steam.update();
+        JThread::sleep(50L);
+        i = i + 1;
+    }
+}
+
+fn show(title: String, rows: Vec<SteamScore>) {
+    print("{title}: {rows.length()} lines");
+    var i = 0;
+    while i < rows.length() && i < 3 {
+        let row = rows.get(i);
+        print("   #{row.rank} score {row.score}, name known: {row.name.length() > 0}");
+        i = i + 1;
+    }
+}
+
+fn main() {
+    var steam = Steam::start();
+    if !steam.running() { print("no Steam"); return; }
+    var warm = 0;
+    while !steam.ready() && warm < 100 { steam.update(); JThread::sleep(50L); warm = warm + 1; }
+
+    let board = "Feet Traveled";
+    steam.request_top_scores(board, 5);
+    wait(&mut steam);
+    print("error: '{steam.leaderboard_error()}'");
+    show("top", steam.scores(board));
+
+    steam.request_scores_around_me(board, 2);
+    wait(&mut steam);
+    show("around me", steam.scores(board));
+
+    steam.request_friend_scores(board);
+    wait(&mut steam);
+    show("friends", steam.scores(board));
+
+    steam.request_top_scores("hc no such board", 3);
+    wait(&mut steam);
+    print("error: '{steam.leaderboard_error()}'");
+    print("still busy: {steam.leaderboards_busy()}");
+
+    print("subscribed items downloaded: {steam.workshop_items().length()}");
+    steam.workshop_publish("x", "x", "no_such_folder", "");
+    print("publish from a missing folder: busy {steam.workshop_busy()}, error '{steam.workshop_error()}'");
+
+    print("controller start: {steam.controller_start()}");
+    var f = 0;
+    while f < 40 { steam.update(); JThread::sleep(50L); f = f + 1; }
+    print("controllers: {steam.controller_count()}");
+    print("jump held: {steam.controller_button("jump")}, move x: {steam.controller_x("move")}");
+    steam.stop();
+}

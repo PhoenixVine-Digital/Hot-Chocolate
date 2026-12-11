@@ -1,0 +1,52 @@
+// A variant can be named with its enum, which tells two enums' variants of one name apart.
+use vec;
+
+enum Colour { Red, Green }
+enum Light { Red, Amber }
+enum Shape { Dot, Circle { r: Int } }
+
+struct Car { paint: Colour }
+
+static FIRST: Colour = Colour::Green;
+
+fn colour(c: Colour) -> String {
+    match c {
+        Red => { return "red"; }
+        Green => { return "green"; }
+    }
+}
+
+fn light(l: Light) -> String {
+    match l {
+        Red => { return "stop"; }
+        Amber => { return "wait"; }
+    }
+}
+
+fn size(s: Shape) -> Int {
+    match s {
+        Dot => { return 0; }
+        Circle { r } => { return r; }
+    }
+}
+
+fn favourite() -> Colour { return Colour::Red; }
+
+fn main() {
+    let c = Colour::Red;
+    print(colour(c));
+    print(light(Light::Red));
+    print(colour(Colour::Green));
+    print(colour(favourite()));
+    print(colour(FIRST));
+    let car = Car { paint: Colour::Green };
+    print(colour(car.paint));
+    var all = vec_of(Colour::Red);
+    all.push(Colour::Green);
+    print(all.length());
+    var l: Light = Light::Amber;
+    print(light(l));
+    l = Light::Red;
+    print(light(l));
+    print(size(Shape::Dot) + size(Shape::Circle { r: 4 }));
+}

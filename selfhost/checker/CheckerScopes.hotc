@@ -30,8 +30,22 @@ impl TyChecker {
         self.mut_capable = self.mut_capable_scopes.pop();
     }
 
+    // Lending is only worth suggesting when the value went into a function's argument (`move_ctx` is then "arg|name|index"), and it
+    // takes both halves: the parameter has to be a reference too.
+    fn note_move(&mut self, name: String) {
+        if self.cur_line <= 0 { return; }
+        var note = " (it was moved on line " + JString::valueOf(self.cur_line);
+        if self.move_ctx.startsWith("arg|") {
+            let rest = self.move_ctx.substring(4, self.move_ctx.length());
+            let callee = rest.substring(0, rest.indexOf("|"));
+            note = note + "; if '" + callee + "' only needs to look at it, make that parameter a '&' and pass '&" + name + "'";
+        }
+        self.move_notes.register(name, note + ")");
+    }
+
     fn mark_moved(&mut self, name: String) {
         self.fn_moved.push(name);
+        self.note_move(name);
         let found = self.vars.get(name);
         if let Some { value: _v } = found {
             self.moved.register(name, true);
@@ -191,8 +205,19 @@ impl TyChecker {
         }
     }
 
+    // an enum whose variants all hold nothing is a value like a number: handing it on leaves it usable
+    fn is_plain_enum(&self, type_name: String) -> Bool {
+        var name = type_name;
+        if name.endsWith("?") { name = strip_nullable(name); }
+        if let Some { value: _variants } = self.enum_variants.get(name) {
+            if let Some { value: info } = self.structs.get(name) { return info.field_names.length() == 0; }
+        }
+        return false;
+    }
+
     fn move_check_consumed(&mut self, e: &Expr, ty_name0: String) {
         if is_copy_ty_name_chk(ty_name0) { return; }
+        if self.is_plain_enum(ty_name0) { return; }
         match e {
             Ident { name } => {
                 if check_only_mode {

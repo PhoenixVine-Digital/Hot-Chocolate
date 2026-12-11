@@ -20,15 +20,11 @@ because it makes the author's own game/mod code better, not to chase
 adoption. See [VALUE_PROPOSITION.md](docs/VALUE_PROPOSITION.md) for the case
 for why, laid out feature by feature against plain Java.
 
-**License**: [Business Source License 1.1](LICENSE) — source-available now,
-free for effectively all use (including compiling and distributing your own
-programs written in it) except offering Hot Chocolate itself as a competing
-commercial product or service; converts automatically to the GNU Affero
-General Public License v3.0 on 2029-08-13, deliberately a strong-copyleft
-license rather than a permissive one — chosen so that even after the BSL
-window ends, nobody can take Hot Chocolate proprietary or rebrand it as
-their own closed product, including as a hosted/network service (the "SaaS
-loophole" plain GPL leaves open, which AGPL specifically closes).
+**License**: [GPL-3.0](LICENSE) with a [runtime exception](LICENSE-EXCEPTION.md). Programs, games and mods you write in
+Hot Chocolate are yours, under whatever terms you like. A changed version of the compiler or its tools that you hand out
+has to stay open source under the same license, and needs its own [name and logo](TRADEMARKS.md). Contributions are
+welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Version 0.2.0 and earlier were released under the Business Source
+License 1.1.
 
 ## Where to start
 

@@ -529,7 +529,7 @@ pub fn fold_consts(prog: Program) -> Program {
         components: prog.components,
         systems: prog.systems,
         resources: prog.resources,
-        private_type_names: prog.private_type_names,
+        private_type_names: prog.private_type_names, private_methods: prog.private_methods,
         pub_struct_names: prog.pub_struct_names,
         pub_enum_names: prog.pub_enum_names,
         pub_interface_names: prog.pub_interface_names,

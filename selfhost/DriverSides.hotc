@@ -351,14 +351,25 @@ pub fn scope_lex(path: String) -> Vec<Token> {
 }
 
 pub fn build_scope(files: &Vec<String>) -> ScopeInfo {
+    var lexed = vec_of(ShadowFile { path: "", toks: empty_token_vec_ev() });
+    lexed.clear();
+    var i = 0;
+    while i < files.length() {
+        lexed.push(ShadowFile { path: files.get(i), toks: scope_lex(files.get(i)) });
+        i = i + 1;
+    }
+    return build_scope_of(&lexed);
+}
+
+// the same for files that are already read: `check` and the editor hold their sources themselves
+pub fn build_scope_of(files: &Vec<ShadowFile>) -> ScopeInfo {
     var decl_names = empty_str_vec2();
     var decl_modules = empty_str_vec2();
     var side_removed = empty_str_vec2();
     var fi = 0;
     while fi < files.length() {
-        let raw = scope_lex(files.get(fi));
         var no_check = empty_str_vec2();
-        let toks = side_process(&raw, BUILD_SIDE.toString(), &no_check, files.get(fi), &mut side_removed);
+        let toks = side_process(&files.get(fi).toks, BUILD_SIDE.toString(), &no_check, files.get(fi).path, &mut side_removed);
         var names = empty_str_vec2();
         let modname = scope_scan_tokens(&toks, &mut names);
         var ni = 0;
@@ -418,7 +429,11 @@ pub fn scope_modules_of(scope: &ScopeInfo, name: String) -> String {
 }
 
 pub fn scope_file_tokens(path: String, scope: &ScopeInfo) -> Vec<Token> {
-    let raw_toks = scope_lex(path);
+    return scope_tokens(path, scope_lex(path), scope);
+}
+
+// a file's tokens with imports and module-qualified names resolved, and names that two modules share told apart
+pub fn scope_tokens(path: String, raw_toks: Vec<Token>, scope: &ScopeInfo) -> Vec<Token> {
     var side_ignore = empty_str_vec2();
     let toks = side_process(&raw_toks, BUILD_SIDE.toString(), &scope.side_removed, path, &mut side_ignore);
     var own_names = empty_str_vec2();

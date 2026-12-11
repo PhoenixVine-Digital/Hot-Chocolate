@@ -207,7 +207,7 @@ impl TyChecker {
                 self.refuse_null(expected, &field_values.get(i), "field '" + fname + "' of '" + name + "'");
 
                 if expected == "?" {
-                    self.error("'" + name + "' has no field '" + fname + "'");
+                    self.error("'" + name + "' has no field '" + fname + "'" + self.suggest_field(name, fname));
                 } else if is_ranged_int_type_chk(expected_raw) && fn_ == "Int" {
                     match field_values.get(i) {
                         IntLit { value } => {
@@ -231,6 +231,26 @@ impl TyChecker {
                 }
                 i = i + 1;
             }
+            var missing = "";
+            var missing_count = 0;
+            var m = 0;
+            while m < field_info.field_names.length() {
+                let wanted_field = field_info.field_names.get(m);
+                var given = false;
+                var g = 0;
+                while g < field_names.length() {
+                    if field_names.get(g) == wanted_field { given = true; }
+                    g = g + 1;
+                }
+                if !given {
+                    if missing_count > 0 { missing = missing + ", "; }
+                    missing = missing + "'" + wanted_field + "'";
+                    missing_count = missing_count + 1;
+                }
+                m = m + 1;
+            }
+            if missing_count == 1 { self.error("'" + name + "' is missing the field " + missing); }
+            if missing_count > 1 { self.error("'" + name + "' is missing the fields " + missing); }
             return TyStruct { name: type_name };
         } else {
             self.error("unknown struct or enum variant '" + name + "'");

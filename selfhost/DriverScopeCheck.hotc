@@ -1,0 +1,125 @@
+module hc.selfhost.driver;
+
+// `check` and the editor compile sources they hold as text. Where there are modules, the same names have to be resolved as for
+// a folder compile (`scope_tokens`), while every token keeps its place in the text, so that a message still points at it.
+
+// a file's tokens as the compiler sees them, and where each one is in the source
+pub struct ScopedSource {
+    toks: Vec<Token>,
+    starts: Vec<Int>,
+    ends: Vec<Int>,
+}
+
+// the module declarations of all the sources; a source that does not lex is left out, its error is reported on its own
+pub fn scope_of_sources(sources: &Vec<String>) -> ScopeInfo {
+    var lexed = vec_of(ShadowFile { path: "", toks: empty_token_vec_ev() });
+    lexed.clear();
+    var i = 0;
+    while i < sources.length() {
+        var toks = empty_token_vec_ev();
+        try {
+            var lex = lexer_new(sources.get(i));
+            toks = lex.tokenize();
+        } catch (e: JRuntimeExceptionWatchCli) {
+            toks = empty_token_vec_ev();
+        }
+        lexed.push(ShadowFile { path: "", toks: toks });
+        i = i + 1;
+    }
+    return build_scope_of(&lexed);
+}
+
+pub fn scope_source(toks: &Vec<Token>, starts: &Vec<Int>, ends: &Vec<Int>, scope: &ScopeInfo) -> ScopedSource {
+    // a token's `line` carries its position in the list through the renaming, which keeps it
+    var numbered = empty_token_vec_ev();
+    var i = 0;
+    while i < toks.length() {
+        numbered.push(Token { kind: toks.get(i).kind, text: toks.get(i).text, line: i });
+        i = i + 1;
+    }
+    let resolved = scope_tokens("", numbered, scope);
+    var out = ScopedSource { toks: empty_token_vec_ev(), starts: empty_int_vec_ev(), ends: empty_int_vec_ev() };
+    var k = 0;
+    while k < resolved.length() {
+        let at = resolved.get(k).line;
+        out.toks.push(Token { kind: resolved.get(k).kind, text: resolved.get(k).text, line: toks.get(at).line });
+        out.starts.push(starts.get(at));
+        out.ends.push(ends.get(at));
+        k = k + 1;
+    }
+    return out;
+}
+
+fn scope_ident_char(c: Int) -> Bool {
+    if c >= 65 && c <= 90 { return true; }
+    if c >= 97 && c <= 122 { return true; }
+    if c >= 48 && c <= 57 { return true; }
+    return c == 95;
+}
+
+// `old` replaced where it stands on its own, not inside a longer name
+fn scope_replace_name(text: String, old: String, new: String) -> String {
+    if !text.contains(old) { return text; }
+    var out = "";
+    var from = 0;
+    var at = text.indexOf(old);
+    while at >= 0 {
+        let after = at + old.length();
+        var alone = true;
+        if at > 0 && scope_ident_char(text.codePointAt(at - 1)) { alone = false; }
+        if after < text.length() && scope_ident_char(text.codePointAt(after)) { alone = false; }
+        var put = old;
+        if alone { put = new; }
+        out = out + text.substring(from, at) + put;
+        from = after;
+        at = text.indexOf(old, after);
+    }
+    return out + text.substring(from, text.length());
+}
+
+// the last folder compile's renamed declarations, so that its messages can be given the written names back
+static SCOPE_RENAMED: Vec<String> = vec_of("");
+static SCOPE_WRITTEN: Vec<String> = vec_of("");
+
+pub fn scope_remember_renames(scope: &ScopeInfo) {
+    SCOPE_RENAMED.clear();
+    SCOPE_WRITTEN.clear();
+    var i = 0;
+    while i < scope.decl_names.length() {
+        let key = scope.decl_names.get(i);
+        if str_vec_contains(&scope.conflicts, key) {
+            var plain = key;
+            if str_starts_with(key, "fn:") || str_starts_with(key, "st:") { plain = key.substring(3, key.length()); }
+            SCOPE_RENAMED.push(scope_mangle(scope.decl_modules.get(i), plain));
+            SCOPE_WRITTEN.push(plain);
+        }
+        i = i + 1;
+    }
+}
+
+pub fn scope_written_names(message: String) -> String {
+    var out = message;
+    var i = 0;
+    while i < SCOPE_RENAMED.length() {
+        // (an empty first entry gives the list its type)
+        if SCOPE_RENAMED.get(i) != "" { out = scope_replace_name(out, SCOPE_RENAMED.get(i), SCOPE_WRITTEN.get(i)); }
+        i = i + 1;
+    }
+    return out;
+}
+
+// a message names things as they are written, not by the names that tell two modules' declarations apart
+pub fn scope_plain_names(message: String, scope: &ScopeInfo) -> String {
+    var out = message;
+    var i = 0;
+    while i < scope.decl_names.length() {
+        let key = scope.decl_names.get(i);
+        if str_vec_contains(&scope.conflicts, key) {
+            var plain = key;
+            if str_starts_with(key, "fn:") || str_starts_with(key, "st:") { plain = key.substring(3, key.length()); }
+            out = scope_replace_name(out, scope_mangle(scope.decl_modules.get(i), plain), plain);
+        }
+        i = i + 1;
+    }
+    return out;
+}

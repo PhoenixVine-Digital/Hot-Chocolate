@@ -1,0 +1,12 @@
+// Must not compile: `sort()` orders with `<`, so it only takes a Vec of Int, Long, Float, Double or String.
+// For your own structs use `vec_sort_by` (or `vec_sort`, if the struct implements Ord) from `use vecops;`.
+use vec;
+
+struct Point { x: Int }
+
+fn main() {
+    var points = vec_of(Point { x: 2 });
+    points.push(Point { x: 1 });
+    points.sort();
+    print(points.length());
+}

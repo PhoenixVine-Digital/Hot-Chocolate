@@ -1,0 +1,5 @@
+compile: failed (1)
+--- compiler
+examples/vec_sort_error.hotc:10: 'sort()' orders with '<', which works on Int, Long, Float, Double and String, not on 'Point' -- use 'vec_sort_by(v, &comparator)' from 'use vecops;', or 'vec_sort(v)' if 'Point' implements Ord
+    10 | points.sort();
+                ^^^^^^

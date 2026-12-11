@@ -1,0 +1,27 @@
+// Lists the most downloaded mods of your game on mod.io and fetches the first. Fill in the three values from your dashboard.
+use modio;
+use vec;
+
+extern class Pause = "java.lang.Thread" { static fn sleep(ms: Long); }
+
+fn wait_for(modio: &mut Modio) {
+    // a game calls `update` once a frame instead of waiting here
+    while modio.busy() {
+        modio.update();
+        Pause::sleep(50L);
+    }
+}
+
+fn main() {
+    var modio = Modio::new("https://g-0.modapi.io/v1", 0, "your api key");
+    modio.search("");
+    wait_for(&mut modio);
+    if modio.error() != "" { print(modio.error()); return; }
+    let mods = modio.mods();
+    for found in mods { print("{found.name}: {found.summary}"); }
+    if mods.length() == 0 { return; }
+    modio.download(mods.get(0), "mods");
+    wait_for(&mut modio);
+    if modio.error() != "" { print(modio.error()); }
+    else { print("unpacked into {modio.downloaded_folder()}"); }
+}

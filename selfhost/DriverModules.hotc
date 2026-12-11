@@ -1,0 +1,222 @@
+module hc.selfhost.driver;
+
+// A function, global or type without `pub` belongs to its module: another module may not use it. Both a compile of a folder and `check`
+// ask here. It reads each file's tokens, so it knows the line and column of every use.
+//
+// A file with no `module` line has not taken up modules, so what it declares stays open to everyone.
+
+pub struct ModuleBreach {
+    file: Int,
+    line: Int,
+    start: Int,
+    end: Int,
+    message: String,
+}
+
+// declarations of the sources: each name, the module that declares it, and whether it is `pub`
+pub struct ModuleDecls {
+    names: Vec<String>,
+    modules: Vec<String>,
+    public: Vec<Bool>,
+    methods: Vec<String>,
+}
+
+fn modules_text_at(toks: &Vec<Token>, i: Int) -> String {
+    if i < 0 || i >= toks.length() { return ""; }
+    return toks.get(i).text;
+}
+
+fn modules_kind_at(toks: &Vec<Token>, i: Int) -> TokType {
+    if i < 0 || i >= toks.length() { return EOF; }
+    return toks.get(i).kind;
+}
+
+// whether `pub` is among the words just before the declaration at `at`
+fn modules_declared_pub(toks: &Vec<Token>, at: Int) -> Bool {
+    var i = at - 1;
+    var steps = 0;
+    while i >= 0 && steps < 4 {
+        let k = modules_kind_at(toks, i);
+        if k == PUB { return true; }
+        if k == SEMI || k == LBRACE || k == RBRACE { return false; }
+        i = i - 1;
+        steps = steps + 1;
+    }
+    return false;
+}
+
+// structs, enums, interfaces and the enums' variants
+fn modules_collect_types(toks: &Vec<Token>, modname: String, types: &mut ModuleDecls) {
+    var depth = 0;
+    var i = 0;
+    while i < toks.length() {
+        let k = modules_kind_at(toks, i);
+        if k == LBRACE { depth = depth + 1; }
+        if k == RBRACE { depth = depth - 1; }
+        if depth == 0 && (k == STRUCT || k == ENUM || k == INTERFACE) && modules_kind_at(toks, i + 1) == IDENT {
+            let is_pub = modules_declared_pub(toks, i);
+            types.names.push(modules_text_at(toks, i + 1));
+            types.modules.push(modname);
+            types.public.push(is_pub);
+            if k == ENUM {
+                var j = i + 2;
+                var inside = 0;
+                var going = true;
+                while going && j < toks.length() {
+                    let kj = modules_kind_at(toks, j);
+                    if kj == LBRACE || kj == LPAREN { inside = inside + 1; }
+                    if kj == RBRACE || kj == RPAREN {
+                        inside = inside - 1;
+                        if inside == 0 && kj == RBRACE { going = false; }
+                    }
+                    let before = modules_kind_at(toks, j - 1);
+                    if inside == 1 && kj == IDENT && (before == LBRACE || before == COMMA) {
+                        types.names.push(modules_text_at(toks, j));
+                        types.modules.push(modname);
+                        types.public.push(is_pub);
+                    }
+                    j = j + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn modules_collect(toks: &Vec<Token>, modname: String, decls: &mut ModuleDecls) {
+    var depth = 0;
+    var i = 0;
+    while i < toks.length() {
+        let k = modules_kind_at(toks, i);
+        if k == LBRACE { depth = depth + 1; }
+        if k == RBRACE { depth = depth - 1; }
+        if (k == FN || k == STATIC) && modules_kind_at(toks, i + 1) == IDENT {
+            if depth == 0 {
+                decls.names.push(modules_text_at(toks, i + 1));
+                decls.modules.push(modname);
+                decls.public.push(modules_declared_pub(toks, i));
+            } else if k == FN {
+                decls.methods.push(modules_text_at(toks, i + 1));
+            }
+        }
+        i = i + 1;
+    }
+}
+
+// The module that keeps `name` to itself, as seen from `from`; "" when `from` may use it.
+fn modules_owner(decls: &ModuleDecls, name: String, from: String) -> String {
+    var owner = "";
+    var i = 0;
+    while i < decls.names.length() {
+        if decls.names.get(i) == name {
+            let m = decls.modules.get(i);
+            if m == from || m == "" || decls.public.get(i) { return ""; }
+            owner = m;
+        }
+        i = i + 1;
+    }
+    return owner;
+}
+
+// `a.b.name`: the dotted words before the dot that precedes `at`
+fn modules_path_before(toks: &Vec<Token>, at: Int) -> String {
+    var i = at - 1;
+    var path = "";
+    while modules_kind_at(toks, i) == DOT && modules_kind_at(toks, i - 1) == IDENT {
+        if path == "" { path = modules_text_at(toks, i - 1); } else { path = modules_text_at(toks, i - 1) + "." + path; }
+        i = i - 2;
+    }
+    return path;
+}
+
+// names the file uses for its own variables, parameters and fields, which hide a global of the same name
+fn modules_local_names(toks: &Vec<Token>) -> Vec<String> {
+    var out = vec_of("");
+    var i = 0;
+    while i < toks.length() {
+        if modules_kind_at(toks, i) == IDENT {
+            let before = modules_kind_at(toks, i - 1);
+            if before == LET || before == VAR || modules_kind_at(toks, i + 1) == COLON { out.push(modules_text_at(toks, i)); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn modules_is_static(decl_kinds: &Vec<String>, name: String) -> Bool {
+    var i = 0;
+    while i < decl_kinds.length() {
+        if decl_kinds.get(i) == name { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn module_breaches(sources: &Vec<String>) -> Vec<ModuleBreach> {
+    var found = vec_of(ModuleBreach { file: -1, line: 0, start: 0, end: 0, message: "" });
+    var decls = ModuleDecls { names: vec_of(""), modules: vec_of(""), public: vec_of(true), methods: vec_of("") };
+    var types = ModuleDecls { names: vec_of(""), modules: vec_of(""), public: vec_of(true), methods: vec_of("") };
+    var statics = vec_of("");
+    var any_module = false;
+    var i = 0;
+    while i < sources.length() {
+        var lex = lexer_new(sources.get(i));
+        let toks = lex.tokenize();
+        var own = vec_of("");
+        let modname = scope_scan_tokens(&toks, &mut own);
+        if modname != "" { any_module = true; }
+        modules_collect(&toks, modname, &mut decls);
+        modules_collect_types(&toks, modname, &mut types);
+        var t = 0;
+        while t < toks.length() {
+            if modules_kind_at(&toks, t) == STATIC && modules_kind_at(&toks, t + 1) == IDENT { statics.push(modules_text_at(&toks, t + 1)); }
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    if !any_module { return found; }
+
+    var f = 0;
+    while f < sources.length() {
+        var lex2 = lexer_new(sources.get(f));
+        let toks = lex2.tokenize();
+        var own = vec_of("");
+        let from = scope_scan_tokens(&toks, &mut own);
+        let locals = modules_local_names(&toks);
+        var t = 0;
+        while t < toks.length() {
+            if modules_kind_at(&toks, t) == IDENT {
+                let name = modules_text_at(&toks, t);
+                let before = modules_kind_at(&toks, t - 1);
+                let after = modules_kind_at(&toks, t + 1);
+                var owner = "";
+                let is_call = after == LPAREN || after == COLONCOLON;
+                if before == DOT {
+                    if is_call {
+                        // `module.name(..)`, or `value.name(..)` where no type has a method of that name
+                        let path = modules_path_before(&toks, t);
+                        let kept = modules_owner(&decls, name, from);
+                        if kept != "" && (path == kept || !str_vec_contains(&decls.methods, name)) { owner = kept; }
+                    }
+                } else if before != FN && before != STATIC && before != LET && before != VAR && before != STRUCT && before != ENUM && before != INTERFACE {
+                    if after != COLON && !str_vec_contains(&locals, name) { owner = modules_owner(&types, name, from); }
+                    if owner != "" {
+                    } else if is_call && !modules_is_static(&statics, name) {
+                        owner = modules_owner(&decls, name, from);
+                    } else if modules_is_static(&statics, name) && after != COLON && !str_vec_contains(&locals, name) {
+                        owner = modules_owner(&decls, name, from);
+                    }
+                }
+                if owner != "" {
+                    var whose = "module '" + from + "'";
+                    if from == "" { whose = "a file with no 'module' line"; }
+                    found.push(ModuleBreach { file: f, line: toks.get(t).line, start: lex2.starts.get(t), end: lex2.ends.get(t),
+                        message: "'" + name + "' belongs to module '" + owner + "' alone: mark it 'pub' there to use it from " + whose });
+                }
+            }
+            t = t + 1;
+        }
+        f = f + 1;
+    }
+    return found;
+}

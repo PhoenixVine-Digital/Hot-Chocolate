@@ -10,7 +10,7 @@ pub fn cli_version() -> String {
 
 pub fn cli_usage() -> String {
     let nl = codepoint_to_string(CP_NEWLINE);
-    return "usage: hotchocolate [options] <command>" + nl
+    return "usage: hotc [options] <command>" + nl
         + "  run <path> [-- args...]     compile and run" + nl
         + "  build <path> [folder]       compile into a folder (default: out)" + nl
         + "  build <path> <name>.jar     the same, packed into a runnable jar (classes stay in <name>.classes)" + nl
@@ -21,7 +21,13 @@ pub fn cli_usage() -> String {
         + "  <path>                      compile into the current folder" + nl
         + "  --version, --help           print the version, or this" + nl
         + "<path> is a .hotc/.hc file or a folder of them." + nl
-        + "options, in this order: --target 17|21|25, --release, --classpath <jars>, --package <name>, --watch";
+        + "options, in this order: --target 17|21|25, --release, --classpath <jars>, --package <name>, --watch" + nl
+        + "examples:" + nl
+        + "  hotc run hello.hotc               run one file" + nl
+        + "  hotc run src -- level2            run a folder, passing 'level2' to the program" + nl
+        + "  hotc check src                    look for errors only" + nl
+        + "  hotc build src game.jar           make a runnable jar" + nl
+        + "  hotc bindgen java.util.ArrayList  use a Java class from HotC";
 }
 
 // a mistake in how the compiler was called: say what, show the usage, exit 2
@@ -146,7 +152,7 @@ pub fn run_build_cli(args: [String], off: Int, target: Int, explain_schedule: Bo
         compiled_ok = compile_once_cli(path, target, explain_schedule, quiet_schedule, dev_mode, classpath, check_module_dirs_flag, assets_dir, package_name, false, "", &empty_str_vec4());
     } catch (e: JRuntimeExceptionWatchCli) {
         if cli_trace_wanted() || e.getClass().getName() != "java.lang.RuntimeException" { throw e; }
-        print("error: " + e.getMessage());
+        print("error: " + scope_written_names(e.getMessage()));
         JSystemCli::exit(1);
     }
     if !compiled_ok { JSystemCli::exit(1); }

@@ -1,7 +1,7 @@
 
 
 pub struct Locale {
-    table: HashMap<String>,
+    table: HashMap<String, String>,
     keys: Vec<String>,
 }
 

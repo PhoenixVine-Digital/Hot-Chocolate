@@ -30,7 +30,43 @@ fn age_group(w: Who) -> String {
     }
 }
 
+// the same in a match used as a value, where every branch is one expression
+fn size_word(n: Int) -> String {
+    return match n {
+        x if x < 0 => { "negative" }
+        0 | 1 => { "tiny" }
+        x if x < 100 => { "small" }
+        _ => { "large" }
+    };
+}
+
+// and over a `dyn` interface, where the guard looks at the fields of the struct that matched
+sealed interface Shape {}
+
+struct Circle { r: Int }
+
+struct Square { side: Int }
+
+impl Shape for Circle {}
+
+impl Shape for Square {}
+
+fn shape_word(s: dyn Shape) -> String {
+    match s {
+        Circle { r } if r > 10 => { return "big circle"; }
+        Circle { r } => { return "circle"; }
+        Square { side } => { return "square"; }
+    }
+}
+
 fn main() {
+    print(shape_word(Circle { r: 50 }));
+    print(shape_word(Circle { r: 2 }));
+    print(shape_word(Square { side: 3 }));
+    print(size_word(-3));
+    print(size_word(1));
+    print(size_word(42));
+    print(size_word(4000));
     print(describe(0));
     print(describe(2));
     print(describe(-4));

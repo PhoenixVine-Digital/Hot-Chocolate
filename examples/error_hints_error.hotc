@@ -1,0 +1,40 @@
+// The help an error gives: "did you mean" for a misspelled name, where a moved value went, and the line of an incomplete match.
+struct Player {
+    health: Int,
+    name: String,
+}
+
+impl Player {
+    fn heal(&mut self) { self.health = self.health + 1; }
+}
+
+enum Light { Red, Green }
+
+fn take(p: Player) {
+    print(p.name);
+}
+
+fn main() {
+    var counter = 0;
+    countr = counter + 1;
+    print(countre);
+
+    let p = Player { health: 3, name: "Ada" };
+    print(p.helth);
+    p.heall();
+    take(p);
+    take(p);
+
+    // nothing is close to this one, so nothing is suggested
+    zzzzz();
+    // too short to guess at
+    print(qq);
+
+    let wrong = Light::Gren;
+    let light = Red;
+    match light {
+        Red => {
+            print("stop");
+        }
+    }
+}

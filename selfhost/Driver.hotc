@@ -361,6 +361,7 @@ pub fn located_error(path: String, msg: String) -> String {
 pub fn parse_source_file_scoped(path: String, scope: &ScopeInfo) -> Program {
     let toks = scope_file_tokens(path, scope);
     var p = parser_new(toks);
+    p.own_types = scope.decl_names;
     try {
         return p.parse_program();
     } catch (e: ParseError) {
@@ -368,11 +369,32 @@ pub fn parse_source_file_scoped(path: String, scope: &ScopeInfo) -> Program {
     }
 }
 
+// every use of another module's function or global that is not `pub`, reported together
+pub fn check_module_use(files: &Vec<String>) {
+    var sources = empty_str_vec2();
+    var i = 0;
+    while i < files.length() {
+        sources.push(read_source_file(files.get(i)));
+        i = i + 1;
+    }
+    let breaches = module_breaches(&sources);
+    var report = "";
+    var n = 1;
+    while n < breaches.length() {
+        let b = breaches.get(n);
+        if n > 1 { report = report + codepoint_to_string(CP_NEWLINE); }
+        report = report + files.get(b.file) + ":" + JString::valueOf(line_col(sources.get(b.file), b.start).line) + ": " + b.message;
+        n = n + 1;
+    }
+    if report != "" { throw ParseError::new(report); }
+}
+
 pub fn parse_directory(dir_path: String) -> Program {
     var files = collect_hotc_files(dir_path);
     files = sort_str_vec(files);
 
     let scope = build_scope(&files);
+    scope_remember_renames(&scope);
     check_private_visibility(&files, &scope);
     var prog = parse_source_file_scoped(files.get(0), &scope);
     var i = 1;
@@ -380,6 +402,7 @@ pub fn parse_directory(dir_path: String) -> Program {
         prog = merge_program(prog, parse_source_file_scoped(files.get(i), &scope));
         i = i + 1;
     }
+    check_module_use(&files);
     return prog;
 }
 
@@ -529,7 +552,7 @@ pub fn run_cli(args: [String]) {
     } catch (e: JRuntimeExceptionWatchCli) {
 
         if cli_trace_wanted() || e.getClass().getName() != "java.lang.RuntimeException" { throw e; }
-        print("error: " + e.getMessage());
+        print("error: " + scope_written_names(e.getMessage()));
         JSystemCli::exit(1);
     }
     if !compiled_ok {
@@ -588,6 +611,7 @@ pub fn prepare_program(prog0: Program, target: Int, dev_mode: Bool, assets_dir: 
 
     check_duplicate_decls(&prog);
     check_duplicate_members(&prog);
+    check_java_final_methods(&prog);
     check_main_signature(&prog);
     prog = infer_main_thread_systems(prog);
     check_deterministic_fns(&prog);
@@ -608,6 +632,7 @@ pub fn prepare_program(prog0: Program, target: Int, dev_mode: Bool, assets_dir: 
 
 pub fn run_compile_program(prog: Program, name: String, out_path: String, target: Int, explain_schedule: Bool, classpath: Vec<String>, quiet_schedule: Bool, package_name: String) -> Vec<String> {
     let empty_args = driver_empty_int_vec();
+    set_private_methods(&prog.private_methods);
     return compile_program(
         prog.fns, prog.structs, prog.impls, prog.enums, prog.externs, prog.statics, prog.interfaces,
         name, "__selfcompile_probe_entry", empty_args, out_path,
@@ -697,7 +722,14 @@ pub fn compile_once_cli(path: String, target: Int, explain_schedule: Bool, quiet
     if f.isDirectory() { set_check_file(""); } else { set_check_file(path); }
     let errors = run_compile_program(prog, name, out_path, target, explain_schedule, classpath, quiet_schedule, package_name);
     var compile_clean = true;
-    if f.isDirectory() { compile_clean = report_errors(errors); } else { compile_clean = report_errors_with_source(errors, path); }
+    if !f.isDirectory() {
+        compile_clean = report_errors_with_source(errors, path);
+    } else if has_errors(&errors) && BUILD_SIDE.toString() == "" && print_folder_errors(path, target) {
+        // (`check` reads both sides' code, so a one-side build keeps the compiler's own report)
+        compile_clean = false;
+    } else {
+        compile_clean = report_errors(errors);
+    }
     BUILD_ENTRY.setLength(0);
     if compile_clean && has_main { BUILD_ENTRY.append(slash_to_dot_driver(name)); }
     if compile_clean {

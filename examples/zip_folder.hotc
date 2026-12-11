@@ -1,0 +1,18 @@
+// Packing a folder into a zip and unpacking it again.
+use zip;
+use fs;
+
+fn main() {
+    fs_create_dirs("zip_demo/in/art");
+    match fs_write_file("zip_demo/in/art/flag.txt", "red") {
+        Ok { value: done } => {}
+        Err { error } => { print(error); }
+    }
+    print("packed: '{zip_folder("zip_demo/in", "zip_demo/mod.zip")}'");
+    print("unpacked: '{unzip("zip_demo/mod.zip", "zip_demo/out")}'");
+    match fs_read_file("zip_demo/out/art/flag.txt") {
+        Ok { value: text } => { print(text); }
+        Err { error } => { print(error); }
+    }
+    fs_delete_all("zip_demo");
+}

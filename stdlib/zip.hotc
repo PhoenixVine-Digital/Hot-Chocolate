@@ -1,0 +1,138 @@
+// Packing a folder into a .zip file and unpacking one again. Both give "" when they work, and otherwise say what went wrong.
+
+extern class ZipThrowableHc = "java.lang.Throwable" {
+    fn toString(&self) -> String;
+}
+
+extern class ZipFileHc = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn isDirectory(&self) -> Bool;
+    fn getName(&self) -> String;
+    fn getPath(&self) -> String;
+    fn getCanonicalPath(&self) -> String;
+    fn getParent(&self) -> String;
+    fn listFiles(&self) -> [ZipFileHc];
+    fn mkdirs(&self) -> Bool;
+}
+
+extern class ZipStreamInHc = "java.io.InputStream" {}
+extern class ZipStreamOutHc = "java.io.OutputStream" {}
+
+extern class ZipDiskInHc = "java.io.FileInputStream" {
+    fn new(path: String) -> Self;
+    fn read(&self, into: [Byte], offset: Int, length: Int) -> Int;
+    fn close(&self);
+}
+
+extern class ZipDiskOutHc = "java.io.FileOutputStream" {
+    fn new(path: String) -> Self;
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn close(&self);
+}
+
+extern class ZipEntryHc = "java.util.zip.ZipEntry" {
+    fn new(name: String) -> Self;
+    fn getName(&self) -> String;
+    fn isDirectory(&self) -> Bool;
+}
+
+extern class ZipWriterHc = "java.util.zip.ZipOutputStream" {
+    fn new(out: ZipStreamOutHc) -> Self;
+    fn putNextEntry(&self, entry: ZipEntryHc);
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn closeEntry(&self);
+    fn close(&self);
+}
+
+extern class ZipReaderHc = "java.util.zip.ZipInputStream" {
+    fn new(input: ZipStreamInHc) -> Self;
+    fn getNextEntry(&self) -> ZipEntryHc;
+    fn read(&self, into: [Byte], offset: Int, length: Int) -> Int;
+    fn close(&self);
+}
+
+// everything inside `folder` (not the folder itself) into the file `zip_path`
+pub fn zip_folder(folder: String, zip_path: String) -> String {
+    let root = ZipFileHc::new(folder);
+    if !root.isDirectory() { return "there is no folder '{folder}'"; }
+    try {
+        let out = ZipDiskOutHc::new(zip_path);
+        let writer = ZipWriterHc::new(out as ZipStreamOutHc);
+        // the zip may be written inside the folder it is made from: it must not go into itself
+        zip_add(&writer, root, "", ZipFileHc::new(zip_path).getCanonicalPath());
+        writer.close();
+    } catch (e: ZipThrowableHc) {
+        return e.toString();
+    }
+    return "";
+}
+
+fn zip_add(writer: &ZipWriterHc, folder: ZipFileHc, inside: String, skip: String) {
+    let files = folder.listFiles();
+    var i = 0;
+    while i < files.length {
+        let file = files[i];
+        let name = inside + file.getName();
+        if file.isDirectory() {
+            zip_add(writer, file, name + "/", skip);
+        } else if file.getCanonicalPath() != skip {
+            writer.putNextEntry(ZipEntryHc::new(name));
+            let input = ZipDiskInHc::new(file.getPath());
+            var chunk = [0 as Byte; 65536];
+            var n = input.read(chunk, 0, 65536);
+            while n >= 0 {
+                writer.write(chunk, 0, n);
+                n = input.read(chunk, 0, 65536);
+            }
+            input.close();
+            writer.closeEntry();
+        }
+        i = i + 1;
+    }
+}
+
+// The files in `zip_path` into `folder`. A zip from somewhere else is not trusted: nothing in it can be written outside `folder`,
+// and it may not unpack to more than 2 GB.
+pub fn unzip(zip_path: String, folder: String) -> String {
+    try {
+        ZipFileHc::new(folder).mkdirs();
+        let root = ZipFileHc::new(folder).getCanonicalPath();
+        let input = ZipDiskInHc::new(zip_path);
+        let reader = ZipReaderHc::new(input as ZipStreamInHc);
+        var problem = "";
+        var total = 0L;
+        var count = 0;
+        var entry = reader.getNextEntry();
+        while entry != null && problem == "" {
+            count = count + 1;
+            let name = entry.getName();
+            let target = ZipFileHc::new("{folder}/{name}");
+            let full = target.getCanonicalPath();
+            let inside = full.length() > root.length() + 1 && full.startsWith(root) && (full.codePointAt(root.length()) == 47 || full.codePointAt(root.length()) == 92);
+            if !inside || name.indexOf("..") >= 0 || name.indexOf(":") >= 0 {
+                problem = "the zip holds a file that would land outside the folder: {name}";
+            } else if entry.isDirectory() {
+                target.mkdirs();
+            } else {
+                ZipFileHc::new(target.getParent()).mkdirs();
+                let out = ZipDiskOutHc::new(full);
+                var chunk = [0 as Byte; 65536];
+                var n = reader.read(chunk, 0, 65536);
+                while n >= 0 && total <= 2000000000L {
+                    out.write(chunk, 0, n);
+                    total = total + (n as Long);
+                    n = reader.read(chunk, 0, 65536);
+                }
+                out.close();
+            }
+            if total > 2000000000L || count > 100000 { problem = "the zip unpacks to more than is allowed"; }
+            if problem == "" { entry = reader.getNextEntry(); }
+        }
+        reader.close();
+        if problem == "" && count == 0 { return "'{zip_path}' is not a zip with files in it"; }
+        return problem;
+    } catch (e: ZipThrowableHc) {
+        return e.toString();
+    }
+    return "";
+}

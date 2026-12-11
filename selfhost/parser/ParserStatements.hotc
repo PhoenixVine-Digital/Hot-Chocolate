@@ -471,7 +471,6 @@ impl Parser {
         }
         var guard = none_expr();
         if self.check(IF) {
-            if value { throw ParseError::new("Parse error at line " + JString3::valueOf(arm_line) + ": a guard ('if') is not available in a match used as a value yet"); }
             self.advance();
             guard = some_expr(self.expression());
         }

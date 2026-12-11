@@ -1,0 +1,27 @@
+compile: failed (1)
+--- compiler
+examples/error_hints_error.hotc:19: unknown variable 'countr' (did you mean 'counter'?)
+    19 | countr = counter + 1;
+         ^^^^^^
+examples/error_hints_error.hotc:20: unknown variable 'countre' (did you mean 'counter'?)
+    20 | print(countre);
+               ^^^^^^^
+examples/error_hints_error.hotc:23: struct 'Player' has no field 'helth' (did you mean 'health'?)
+    23 | print(p.helth);
+examples/error_hints_error.hotc:24: no method 'heall' on 'Player' (did you mean 'heal'?)
+    24 | p.heall();
+           ^^^^^
+examples/error_hints_error.hotc:26: use of moved value 'p' (it was moved on line 25; if 'take' only needs to look at it, make that parameter a '&' and pass '&p')
+    26 | take(p);
+              ^
+examples/error_hints_error.hotc:29: unknown function 'zzzzz'
+    29 | zzzzz();
+         ^^^^^
+examples/error_hints_error.hotc:31: unknown variable 'qq'
+    31 | print(qq);
+               ^^
+examples/error_hints_error.hotc:33: 'Light' has no variant 'Gren' (did you mean 'Green'?)
+    33 | let wrong = Light::Gren;
+                     ^^^^^
+examples/error_hints_error.hotc:35: match on 'Light' is not exhaustive, missing variant 'Green'
+    35 | match light {

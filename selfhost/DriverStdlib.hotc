@@ -95,6 +95,23 @@ pub fn add_stdlib_topic_and_deps(topic: String, wanted: Vec<String>, target: Int
         }
     } else if topic == "format" || topic == "time" || topic == "gameloop" || topic == "noise" || topic == "ease" || topic == "camera" || topic == "testing" || topic == "builder" {
         
+    } else if topic == "http" {
+        out = add_stdlib_topic_and_deps("vec", out, target);
+    } else if topic == "zip" {
+    } else if topic == "discord" {
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+    } else if topic == "modio" {
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
+        out = add_stdlib_topic_and_deps("result", out, target);
+        out = add_stdlib_topic_and_deps("json", out, target);
+        out = add_stdlib_topic_and_deps("http", out, target);
+        out = add_stdlib_topic_and_deps("zip", out, target);
+    } else if topic == "steam" {
+        out = add_stdlib_topic_and_deps("vec", out, target);
+        out = add_stdlib_topic_and_deps("option", out, target);
     } else if topic == "vecops" {
         
         out = add_stdlib_topic_and_deps("vec", out, target);
@@ -162,6 +179,7 @@ pub fn add_stdlib_topic_and_deps(topic: String, wanted: Vec<String>, target: Int
         out = add_stdlib_topic_and_deps("result", out, target);
         out = add_stdlib_topic_and_deps("strings", out, target);
         out = add_stdlib_topic_and_deps("fs", out, target);
+        out = add_stdlib_topic_and_deps("http", out, target);
     } else if topic == "editors" {
         
         out = add_stdlib_topic_and_deps("ui", out, target);
@@ -369,7 +387,7 @@ pub fn add_stdlib_topic_and_deps(topic: String, wanted: Vec<String>, target: Int
         
         out = add_stdlib_topic_and_deps("option", out, target);
     } else if topic != "vec" && topic != "option" && topic != "result" && topic != "phoenix" && topic != "ecs" && topic != "phoenix_virtual" && topic != "math" && topic != "window" && topic != "graphics" && topic != "audio" && topic != "input" && topic != "collections" && topic != "random" && topic != "tuple" && topic != "sequence" && topic != "strings" && topic != "fs" && topic != "rpc" && topic != "events" && topic != "replay" {
-        throw ParseError::new("unknown stdlib module 'use " + topic + ";' -- expected one of vec, registry, option, result, io, phoenix, phoenix_virtual, ecs, math, window, graphics, audio, input, collections, random, tuple, sequence, strings, fs, format, time, vecops, json, frametime, gameloop, collision, scene, physics, text, noise, voxel, terrain, ui, sprite, particles, postfx, engine, model, assets, actions, devtools, synth, music, midi, save, settings, stage, editors, crash, content, nav, tween, ease, camera, testing, builder, csv, encoding, regex, cli, log, hash, stats, bigint, fraction, mathx, config, rigid, rigid2d, animgraph, hotstate, rpc, events, replay, queues, net, behavior, tilemap, timer, inventory, dialogue, locale, procgen, image, dialogs");
+        throw ParseError::new("unknown stdlib module 'use " + topic + ";' -- expected one of vec, http, zip, discord, modio, registry, option, result, io, phoenix, phoenix_virtual, ecs, math, window, graphics, audio, input, collections, random, tuple, sequence, strings, fs, format, time, vecops, json, frametime, gameloop, collision, scene, physics, text, noise, voxel, terrain, ui, sprite, particles, postfx, engine, model, assets, actions, devtools, synth, music, midi, save, settings, stage, editors, crash, content, nav, tween, ease, camera, testing, builder, csv, encoding, regex, cli, log, hash, stats, steam, bigint, fraction, mathx, config, rigid, rigid2d, animgraph, hotstate, rpc, events, replay, queues, net, behavior, tilemap, timer, inventory, dialogue, locale, procgen, image, dialogs");
     }
     out.push(topic);
     return out;

@@ -203,13 +203,22 @@ pub fn report_errors_with_source(errs: Vec<String>, path: String) -> Bool {
     return clean;
 }
 
+pub fn has_errors(errs: &Vec<String>) -> Bool {
+    var i = 0;
+    while i < errs.length() {
+        if errs.get(i) != "" { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
 pub fn report_errors(errs: Vec<String>) -> Bool {
     var i = 0;
     var clean = true;
     while i < errs.length() {
         let e = errs.get(i);
         if e != "" {
-            print(e);
+            print(scope_written_names(e));
             clean = false;
         }
         i = i + 1;
@@ -322,6 +331,7 @@ pub fn merge_parser_sources(prog: Program) -> Program {
     p = merge_program(p, parse_source_file("selfhost/parser/Parser.hotc"));
     p = merge_program(p, parse_source_file("selfhost/parser/ParserOperators.hotc"));
     p = merge_program(p, parse_source_file("selfhost/parser/ParserPrimary.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/parser/ParserErrors.hotc"));
     p = merge_program(p, parse_source_file("selfhost/parser/ParserDerive.hotc"));
     p = merge_program(p, parse_source_file("selfhost/parser/ParserUnits.hotc"));
     p = merge_program(p, parse_source_file("selfhost/parser/ParserMacros.hotc"));
@@ -342,6 +352,7 @@ pub fn merge_checker_sources(prog: Program) -> Program {
     p = merge_program(p, parse_source_file("selfhost/checker/CheckerMethodCalls.hotc"));
     p = merge_program(p, parse_source_file("selfhost/checker/CheckerStatements.hotc"));
     p = merge_program(p, parse_source_file("selfhost/checker/CheckerScopes.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/checker/CheckerSuggest.hotc"));
     p = merge_program(p, parse_source_file("selfhost/checker/CheckerFns.hotc"));
     return p;
 }
@@ -375,6 +386,8 @@ pub fn merge_driver_sources(prog: Program) -> Program {
     p = merge_program(p, parse_source_file("selfhost/DriverChecks.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverRewrites.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverVisibility.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverModules.hotc"));
+    p = merge_program(p, parse_source_file("selfhost/DriverScopeCheck.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverConsts.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverStdlib.hotc"));
     p = merge_program(p, parse_source_file("selfhost/DriverShadow.hotc"));
@@ -411,7 +424,7 @@ pub fn merge_program(a: Program, b: Program) -> Program {
         components: merge_component_decl_vec(a.components, b.components),
         systems: merge_system_decl_vec(a.systems, b.systems),
         resources: merge_component_decl_vec(a.resources, b.resources),
-        private_type_names: merge_str_vec(a.private_type_names, b.private_type_names),
+        private_type_names: merge_str_vec(a.private_type_names, b.private_type_names), private_methods: merge_str_vec(a.private_methods, b.private_methods),
         pub_struct_names: merge_str_vec(a.pub_struct_names, b.pub_struct_names),
         pub_enum_names: merge_str_vec(a.pub_enum_names, b.pub_enum_names),
         pub_interface_names: merge_str_vec(a.pub_interface_names, b.pub_interface_names),

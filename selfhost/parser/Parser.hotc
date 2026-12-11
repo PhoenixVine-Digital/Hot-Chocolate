@@ -88,6 +88,10 @@ pub struct Parser {
 
     method_annotation_names: Vec<String>,
     method_annotation_data: Vec<Annotation>,
+    private_methods: Vec<String>,
+
+    // types the program declares in any of its files: the older map spellings step aside for them
+    own_types: Vec<String>,
 
     macro_names: Vec<String>,
     macro_param_counts: Vec<Int>,
@@ -140,7 +144,7 @@ extern class JIntegerPs = "java.lang.Integer" {
 }
 
 pub fn parser_new(tokens: Vec<Token>) -> Parser {
-    return Parser { tokens: tokens, pos: 0, no_struct_lit: false, tok_starts: empty_int_vec_ev(), tok_ends: empty_int_vec_ev(), current_module: "", parallel_for_counter: 0, needs_phoenix: false, needs_collections: false, sequence_counter: 0, needs_sequence: false, needs_rpc: false, last_seq_task_name: "", tunable_names: empty_str_vec2(), needs_contracts: false, event_names: empty_str_vec2(), event_field_counts: empty_int_vec_ev(), event_field_names: empty_str_vec2(), event_field_types: empty_str_vec2(), event_handler_counter: 0, handler_event_names: empty_str_vec2(), handler_fn_names: empty_str_vec2(), handler_priorities: empty_int_vec_ev(), handler_labels: empty_str_vec2(), needs_events: false, event_cancellable: empty_str_vec2(), event_dynamic: empty_str_vec2(), hot_reload_next: false, unit_names: empty_str_vec2(), unit_bases: empty_str_vec2(), fd_names: empty_str_vec2(), fd_types: empty_str_vec2(), fd_exprs: empty_expr_vec(), pending_event_fns: empty_fn_decl_vec(), macro_names: empty_str_vec2(), macro_param_counts: empty_int_vec_ev(), macro_param_names: empty_str_vec2(), macro_bodies: empty_expr_vec(), macro_is_stmt: empty_bool_vec_macro(), macro_stmt_counts: empty_int_vec_ev(), macro_stmt_bodies: empty_stmt_vec(), macro_expansion_counter: 0, macro_item_kind: empty_str_vec2(), macro_item_fns: empty_fn_decl_vec(), macro_item_name_param: empty_str_vec2(), method_annotation_names: empty_str_vec2(), method_annotation_data: empty_annotation_vec() };
+    return Parser { tokens: tokens, pos: 0, no_struct_lit: false, tok_starts: empty_int_vec_ev(), tok_ends: empty_int_vec_ev(), current_module: "", parallel_for_counter: 0, needs_phoenix: false, needs_collections: false, sequence_counter: 0, needs_sequence: false, needs_rpc: false, last_seq_task_name: "", tunable_names: empty_str_vec2(), needs_contracts: false, event_names: empty_str_vec2(), event_field_counts: empty_int_vec_ev(), event_field_names: empty_str_vec2(), event_field_types: empty_str_vec2(), event_handler_counter: 0, handler_event_names: empty_str_vec2(), handler_fn_names: empty_str_vec2(), handler_priorities: empty_int_vec_ev(), handler_labels: empty_str_vec2(), needs_events: false, event_cancellable: empty_str_vec2(), event_dynamic: empty_str_vec2(), hot_reload_next: false, unit_names: empty_str_vec2(), unit_bases: empty_str_vec2(), fd_names: empty_str_vec2(), fd_types: empty_str_vec2(), fd_exprs: empty_expr_vec(), pending_event_fns: empty_fn_decl_vec(), macro_names: empty_str_vec2(), macro_param_counts: empty_int_vec_ev(), macro_param_names: empty_str_vec2(), macro_bodies: empty_expr_vec(), macro_is_stmt: empty_bool_vec_macro(), macro_stmt_counts: empty_int_vec_ev(), macro_stmt_bodies: empty_stmt_vec(), macro_expansion_counter: 0, macro_item_kind: empty_str_vec2(), macro_item_fns: empty_fn_decl_vec(), macro_item_name_param: empty_str_vec2(), method_annotation_names: empty_str_vec2(), private_methods: empty_str_vec2(), own_types: empty_str_vec2(), method_annotation_data: empty_annotation_vec() };
 }
 
 pub fn empty_bool_vec_macro() -> Vec<Bool> {
@@ -336,11 +340,11 @@ impl Parser {
     }
 
     fn expect(&mut self, kind: TokType) -> Token {
-        if self.check(kind) {
+        // compared here and not through `check`, which would take `kind` and leave nothing to name in the message
+        if self.peek_kind() == kind {
             return self.advance();
         }
-        let t = self.peek();
-        throw ParseError::new("Parse error at line " + JString3::valueOf(t.line) + ": unexpected token '" + t.text + "'");
+        throw ParseError::new(self.syntax_error(&kind));
     }
 
     fn rec(&mut self, e: &Expr, start_tok: Int) {

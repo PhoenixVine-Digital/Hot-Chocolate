@@ -209,6 +209,7 @@ impl TyChecker {
     }
 
     fn check_method(&mut self, struct_name: String, f: FnDecl) {
+        let saved_impl_type = self.cur_impl_type;
         let saved_fn_moved = self.fn_moved;
         let saved_cand_names = self.drop_cand_names;
         let saved_cand_inits = self.drop_cand_inits;
@@ -222,6 +223,9 @@ impl TyChecker {
         self.vars = registry_new("__init__", TyUnknown);
         self.reset_var_scopes();
         self.vars.register("self", ty_from_name(struct_name));
+        var own_type = struct_name;
+        if is_mono_name(own_type) { own_type = mono_base(own_type); }
+        self.cur_impl_type = own_type;
 
         self.mark_mut_capable("self", f.self_is_mut);
         self.mark_borrowed("self");
@@ -240,6 +244,7 @@ impl TyChecker {
         }
         self.check_block(f.body);
         self.finish_drops();
+        self.cur_impl_type = saved_impl_type;
         self.fn_moved = saved_fn_moved;
         self.drop_cand_names = saved_cand_names;
         self.drop_cand_inits = saved_cand_inits;
@@ -275,14 +280,15 @@ impl TyChecker {
     }
 
     // Two types a value certainly cannot pass between: different HC structs or enums, or arrays of such or of different kinds.
-    // The arguments of a generic type are not compared, since they are not always worked out here, and a Java type or an
-    // interface may stand for many things.
+    // The arguments of a generic type are compared only when both are known through and through (`generic_mismatch`), since
+    // they are not always worked out here, and a Java type or an interface may stand for many things.
     fn clearly_different(&self, declared: String, got: String) -> Bool {
         var d = declared;
         var g = got;
         if is_nullable_type_name(d) { d = strip_nullable(d); }
         if is_nullable_type_name(g) { g = strip_nullable(g); }
         if d == g { return false; }
+        if self.generic_mismatch(d, g) { return true; }
         if is_array_type_name(d) && is_array_type_name(g) {
             let de = array_elem_type_name(d);
             let ge = array_elem_type_name(g);
@@ -347,6 +353,7 @@ impl TyChecker {
         if stmts_always_exit_chk(body) { return; }
         self.cur_line = 0;
         if stmts_exit_chk(body) {
+            self.cur_line = stmt_line(&body.get(body.length() - 1));
             self.error("fn '" + written + "' says it returns " + ret + " but not every path through it returns a value");
         } else {
             self.error("fn '" + written + "' says it returns " + ret + " but has no 'return' (it would give back a default value)");
@@ -414,8 +421,17 @@ impl TyChecker {
         if !has_dt { return; }
         let dk = plain_kind_chk(dt_str);
         let vk = plain_kind_chk(gn);
-        if (dk != "" && vk != "" && dk != vk) || self.clearly_different(dt_str, gn) {
-            self.error("cannot assign " + gn + " to '" + name + "' of declared type " + dt_str);
+        var declared_core = dt_str;
+        if is_nullable_type_name(declared_core) { declared_core = strip_nullable(declared_core); }
+        var value_core = gn;
+        if is_nullable_type_name(value_core) { value_core = strip_nullable(value_core); }
+        let plain_into_data = dk != "" && self.data_type_base(value_core) != "";
+        let data_into_plain = vk != "" && self.data_type_base(declared_core) != "";
+        if (dk != "" && vk != "" && dk != vk) || plain_into_data || data_into_plain || self.clearly_different(dt_str, gn) {
+            var how = "";
+            if gn.startsWith("Option$") { how = " (an Option may be empty: take the value out with 'match' or '.unwrap_or(..)')"; }
+            if gn.startsWith("Result$") { how = " (a Result may be an error: take the value out with 'match' or '?')"; }
+            self.error("cannot assign " + gn + " to '" + name + "' of declared type " + dt_str + how);
         }
     }
 

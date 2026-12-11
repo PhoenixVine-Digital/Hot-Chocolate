@@ -1,0 +1,414 @@
+// Web requests that never stop the game: a request runs on its own thread, and the reply is looked at when it is ready.
+//
+//     var reply = http_get("https://example.com/news.txt");
+//     // once a frame:
+//     if reply.done() { if reply.ok() { show(reply.text()); } else { print(reply.error()); } }
+//
+// Only `http` and `https` addresses are taken.
+
+use vec;
+
+extern class HttpThrowableHc = "java.lang.Throwable" {
+    fn toString(&self) -> String;
+}
+
+extern interface HttpRunnableHc = "java.lang.Runnable" {
+    fn run(&mut self);
+}
+
+extern class HttpThreadHc = "java.lang.Thread" {
+    fn new(work: &dyn HttpRunnableHc) -> Self;
+    fn setDaemon(&self, daemon: Bool);
+    fn start(&self);
+    fn isAlive(&self) -> Bool;
+    fn join(&self);
+}
+
+extern class HttpUrlHc = "java.net.URL" {
+    fn new(address: String) -> Self;
+    fn getProtocol(&self) -> String;
+    fn openConnection(&self) -> HttpUrlConnectionHc;
+}
+
+extern class HttpUrlConnectionHc = "java.net.URLConnection" {}
+
+extern class HttpConnectionHc = "java.net.HttpURLConnection" {
+    fn setRequestMethod(&self, method: String);
+    fn setRequestProperty(&self, name: String, value: String);
+    fn setConnectTimeout(&self, ms: Int);
+    fn setReadTimeout(&self, ms: Int);
+    fn setDoOutput(&self, on: Bool);
+    fn getOutputStream(&self) -> HttpOutHc;
+    fn getResponseCode(&self) -> Int;
+    fn getInputStream(&self) -> HttpInHc;
+    fn getErrorStream(&self) -> HttpInHc;
+    fn getHeaderField(&self, name: String) -> String;
+}
+
+extern class HttpInHc = "java.io.InputStream" {
+    fn read(&self, into: [Byte], offset: Int, length: Int) -> Int;
+    fn close(&self);
+}
+
+extern class HttpOutHc = "java.io.OutputStream" {
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn close(&self);
+}
+
+extern class HttpBytesOutHc = "java.io.ByteArrayOutputStream" {
+    fn new() -> Self;
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn toByteArray(&self) -> [Byte];
+    fn size(&self) -> Int;
+}
+
+extern class HttpFileInHc = "java.io.FileInputStream" {
+    fn new(path: String) -> Self;
+    fn read(&self, into: [Byte], offset: Int, length: Int) -> Int;
+    fn close(&self);
+}
+
+extern class HttpFileOutHc = "java.io.FileOutputStream" {
+    fn new(path: String) -> Self;
+    fn write(&self, data: [Byte], offset: Int, length: Int);
+    fn close(&self);
+}
+
+extern class HttpFileHc = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn getName(&self) -> String;
+    fn isFile(&self) -> Bool;
+    fn delete(&self) -> Bool;
+}
+
+extern class HttpEncoderHc = "java.net.URLEncoder" {
+    static fn encode(text: String, charset: String) -> String;
+}
+
+extern class HttpStringHc = "java.lang.String" {
+    fn getBytes(&self, charset: String) -> [Byte];
+}
+
+extern class HttpDecodedHc = "java.nio.CharBuffer" {
+    fn toString(&self) -> String;
+}
+
+extern class HttpBufferHc = "java.nio.ByteBuffer" {
+    static fn wrap(data: [Byte], offset: Int, length: Int) -> Self;
+}
+
+extern class HttpCharsetHc = "java.nio.charset.Charset" {
+    static fn forName(name: String) -> Self;
+    fn decode(&self, bytes: HttpBufferHc) -> HttpDecodedHc;
+}
+
+// text as it is written inside an address or a form: spaces, `&`, accents and so on made safe
+pub fn http_encode(text: String) -> String {
+    return HttpEncoderHc::encode(text, "UTF-8");
+}
+
+fn http_bytes(text: String) -> [Byte] {
+    return (text as HttpStringHc).getBytes("UTF-8");
+}
+
+struct HttpJob {
+    method: String,
+    url: String,
+    header_names: Vec<String>,
+    header_values: Vec<String>,
+    body: String,
+    content_type: String,
+    field_names: Vec<String>,
+    field_values: Vec<String>,
+    file_names: Vec<String>,
+    file_paths: Vec<String>,
+    text_names: Vec<String>,        // files whose contents are text the program holds
+    text_files: Vec<String>,
+    texts: Vec<String>,
+    save_path: String,
+    seconds: Int,
+    // filled in by the thread that does the work
+    status: Int,
+    text: String,
+    problem: String,
+    reply_type: String,
+}
+
+impl HttpRunnableHc for HttpJob {
+    fn run(&mut self) {
+        try {
+            self.perform();
+        } catch (e: HttpThrowableHc) {
+            self.problem = e.toString();
+        }
+    }
+}
+
+impl HttpJob {
+    fn perform(&mut self) {
+        let url = HttpUrlHc::new(self.url);
+        let protocol = url.getProtocol();
+        if protocol != "http" && protocol != "https" {
+            self.problem = "only http and https addresses can be asked: {self.url}";
+            return;
+        }
+        let connection = url.openConnection() as HttpConnectionHc;
+        connection.setRequestMethod(self.method);
+        connection.setConnectTimeout(self.seconds * 1000);
+        connection.setReadTimeout(self.seconds * 1000);
+        connection.setRequestProperty("User-Agent", "HotChocolate");
+        var i = 0;
+        while i < self.header_names.length() {
+            connection.setRequestProperty(self.header_names.get(i), self.header_values.get(i));
+            i = i + 1;
+        }
+
+        if self.field_names.length() > 0 || self.file_names.length() > 0 || self.text_names.length() > 0 {
+            if !self.send_form(&connection) { return; }
+        } else if self.content_type != "" {
+            connection.setRequestProperty("Content-Type", self.content_type);
+            connection.setDoOutput(true);
+            let bytes = http_bytes(self.body);
+            let out = connection.getOutputStream();
+            out.write(bytes, 0, bytes.length);
+            out.close();
+        }
+
+        let status = connection.getResponseCode();
+        self.reply_type = connection.getHeaderField("Content-Type");
+        if self.reply_type == null { self.reply_type = ""; }
+        var input: HttpInHc = null as HttpInHc;
+        if status >= 400 { input = connection.getErrorStream(); }
+        else { input = connection.getInputStream(); }
+
+        if input != null {
+            if self.save_path != "" && status >= 200 && status < 300 { self.save(&input); }
+            else { self.keep(&input); }
+            input.close();
+        }
+        self.status = status;
+        if status < 200 || status >= 300 { self.problem = "the server answered {status}"; }
+    }
+
+    // the reply as text, up to 16 MB of it
+    fn keep(&mut self, input: &HttpInHc) {
+        let all = HttpBytesOutHc::new();
+        var chunk = [0 as Byte; 65536];
+        var n = input.read(chunk, 0, 65536);
+        while n >= 0 && all.size() < 16000000 {
+            all.write(chunk, 0, n);
+            n = input.read(chunk, 0, 65536);
+        }
+        let bytes = all.toByteArray();
+        self.text = HttpCharsetHc::forName("UTF-8").decode(HttpBufferHc::wrap(bytes, 0, bytes.length)).toString();
+    }
+
+    fn save(&mut self, input: &HttpInHc) {
+        let out = HttpFileOutHc::new(self.save_path);
+        var chunk = [0 as Byte; 65536];
+        var finished = false;
+        try {
+            var n = input.read(chunk, 0, 65536);
+            while n >= 0 {
+                out.write(chunk, 0, n);
+                n = input.read(chunk, 0, 65536);
+            }
+            finished = true;
+        } catch (e: HttpThrowableHc) {
+            self.problem = e.toString();
+        }
+        out.close();
+        // half a file is worse than none
+        if !finished { HttpFileHc::new(self.save_path).delete(); }
+    }
+
+    // "multipart/form-data": fields and files together, as an upload form sends them
+    fn send_form(&mut self, connection: &HttpConnectionHc) -> Bool {
+        var f = 0;
+        while f < self.file_paths.length() {
+            if !HttpFileHc::new(self.file_paths.get(f)).isFile() {
+                self.problem = "there is no file '{self.file_paths.get(f)}' to send";
+                return false;
+            }
+            f = f + 1;
+        }
+        let edge = "----HotChocolateFormEdge7f3a9c1e5b2d";
+        connection.setRequestProperty("Content-Type", "multipart/form-data; boundary={edge}");
+        connection.setDoOutput(true);
+        let out = connection.getOutputStream();
+        var i = 0;
+        while i < self.field_names.length() {
+            http_write(&out, "--{edge}\r\nContent-Disposition: form-data; name=\"{self.field_names.get(i)}\"\r\n\r\n{self.field_values.get(i)}\r\n");
+            i = i + 1;
+        }
+        i = 0;
+        while i < self.file_names.length() {
+            let path = self.file_paths.get(i);
+            let name = HttpFileHc::new(path).getName();
+            http_write(&out, "--{edge}\r\nContent-Disposition: form-data; name=\"{self.file_names.get(i)}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+            let file = HttpFileInHc::new(path);
+            var chunk = [0 as Byte; 65536];
+            var n = file.read(chunk, 0, 65536);
+            while n >= 0 {
+                out.write(chunk, 0, n);
+                n = file.read(chunk, 0, 65536);
+            }
+            file.close();
+            http_write(&out, "\r\n");
+            i = i + 1;
+        }
+        i = 0;
+        while i < self.text_names.length() {
+            http_write(&out, "--{edge}\r\nContent-Disposition: form-data; name=\"{self.text_names.get(i)}\"; filename=\"{self.text_files.get(i)}\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{self.texts.get(i)}\r\n");
+            i = i + 1;
+        }
+        http_write(&out, "--{edge}--\r\n");
+        out.close();
+        return true;
+    }
+}
+
+fn http_write(out: &HttpOutHc, text: String) {
+    let bytes = http_bytes(text);
+    out.write(bytes, 0, bytes.length);
+}
+
+// A request being put together. Nothing is sent until `send`.
+pub struct HttpRequest {
+    job: HttpJob,
+}
+
+// `method` is "GET", "POST", "PUT" or "DELETE"
+pub fn http_request(method: String, url: String) -> HttpRequest {
+    let job = HttpJob {
+        method: method, url: url,
+        header_names: Vec::new(), header_values: Vec::new(),
+        body: "", content_type: "",
+        field_names: Vec::new(), field_values: Vec::new(),
+        file_names: Vec::new(), file_paths: Vec::new(),
+        text_names: Vec::new(), text_files: Vec::new(), texts: Vec::new(),
+        save_path: "", seconds: 30,
+        status: 0, text: "", problem: "", reply_type: "",
+    };
+    return HttpRequest { job: job };
+}
+
+impl HttpRequest {
+    fn header(&mut self, name: String, value: String) {
+        var job = self.job;
+        job.header_names.push(name);
+        job.header_values.push(value);
+    }
+
+    fn body(&mut self, text: String, content_type: String) {
+        var job = self.job;
+        job.body = text;
+        job.content_type = content_type;
+    }
+
+    // a field of an upload form; with any field or file the request is sent as a form
+    fn form_field(&mut self, name: String, value: String) {
+        var job = self.job;
+        job.field_names.push(name);
+        job.field_values.push(value);
+    }
+
+    fn form_file(&mut self, name: String, path: String) {
+        var job = self.job;
+        job.file_names.push(name);
+        job.file_paths.push(path);
+    }
+
+    // a file made from text the program holds, so nothing has to be written to disk first
+    fn form_text_file(&mut self, name: String, file_name: String, text: String) {
+        var job = self.job;
+        job.text_names.push(name);
+        job.text_files.push(file_name);
+        job.texts.push(text);
+    }
+
+    // write the reply into a file in place of keeping it as text
+    fn save_to(&mut self, path: String) {
+        var job = self.job;
+        job.save_path = path;
+    }
+
+    // how long to wait on a silent server (30 unless changed)
+    fn timeout(&mut self, seconds: Int) {
+        var job = self.job;
+        job.seconds = seconds;
+    }
+
+    fn send(&self) -> HttpReply {
+        let thread = HttpThreadHc::new(&self.job);
+        thread.setDaemon(true);
+        thread.start();
+        return HttpReply { job: self.job, thread: thread };
+    }
+}
+
+// The answer to a request. Everything but `done` is empty until `done` is true.
+pub struct HttpReply {
+    job: HttpJob,
+    thread: HttpThreadHc,
+}
+
+impl HttpReply {
+    fn done(&self) -> Bool {
+        return !self.thread.isAlive();
+    }
+
+    // stops the program here until the answer is in: for tools and start-up, not for a frame of a game
+    fn finish(&self) {
+        self.thread.join();
+    }
+
+    // answered, and with a success status
+    fn ok(&self) -> Bool {
+        return self.done() && self.job.problem == "" && self.job.status >= 200 && self.job.status < 300;
+    }
+
+    // 0 when no server answered
+    fn status(&self) -> Int {
+        if !self.done() { return 0; }
+        return self.job.status;
+    }
+
+    // what the server sent, also when the status says no (that is often where it says why)
+    fn text(&self) -> String {
+        if !self.done() { return ""; }
+        return self.job.text;
+    }
+
+    // "" when all went well
+    fn error(&self) -> String {
+        if !self.done() { return ""; }
+        return self.job.problem;
+    }
+
+    fn content_type(&self) -> String {
+        if !self.done() { return ""; }
+        return self.job.reply_type;
+    }
+}
+
+pub fn http_get(url: String) -> HttpReply {
+    let request = http_request("GET", url);
+    return request.send();
+}
+
+pub fn http_post(url: String, text: String, content_type: String) -> HttpReply {
+    var request = http_request("POST", url);
+    request.body(text, content_type);
+    return request.send();
+}
+
+pub fn http_post_json(url: String, json: String) -> HttpReply {
+    return http_post(url, json, "application/json; charset=utf-8");
+}
+
+pub fn http_download(url: String, path: String) -> HttpReply {
+    var request = http_request("GET", url);
+    request.save_to(path);
+    return request.send();
+}

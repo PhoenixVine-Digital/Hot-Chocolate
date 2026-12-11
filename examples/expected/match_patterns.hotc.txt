@@ -1,6 +1,13 @@
 compile: ok
 exit: 0
 --- stdout
+big circle
+circle
+square
+negative
+tiny
+small
+large
 zero
 a few
 negative

@@ -89,7 +89,7 @@ pub fn strip_dev_code(prog: Program, dev_mode: Bool) -> Program {
         new_systems.push(SystemDecl { name: sysd.name, run_params: sysd.run_params, run_body: strip_dev_blocks_list(sysd.run_body, dev_mode), after: sysd.after, before: sysd.before, has_profile: sysd.has_profile, has_main_thread: sysd.has_main_thread, run_if: sysd.run_if });
         si = si + 1;
     }
-    return Program { fns: new_fns, structs: prog.structs, impls: new_impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: prog.gpu_fn_names, struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: new_systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+    return Program { fns: new_fns, structs: prog.structs, impls: new_impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: prog.gpu_fn_names, struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: new_systems, resources: prog.resources, private_type_names: prog.private_type_names, private_methods: prog.private_methods, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
 }
 
 pub fn check_assets(prog: &Program, assets_dir: String) {
@@ -270,6 +270,86 @@ pub fn repeated_param(params: &Vec<Param>, what: String, of: String) -> String {
 }
 
 // Two parameters, fields or variants of one name: the second would silently hide the first.
+// Every Java object has `wait`, `notify`, `notifyAll` and `getClass`, and they are final: a method of the program's own with one of
+// these names, taking and giving back the same things, would build and then fail as the program starts. Static methods and
+// plain functions are not affected, nor is a method of the same name with other parameters or a result (`fn wait(&self) -> Bool`).
+pub fn check_java_final_methods(prog: &Program) {
+    let clashes = java_final_clash_list(prog);
+    if clashes.length() == 0 { return; }
+    var problems = "";
+    var i = 0;
+    while i < clashes.length() {
+        problems = problems + "\n  " + java_final_message(clashes.get(i));
+        i = i + 1;
+    }
+    throw ParseError::new("a method has the name of one that every Java object already has:" + problems);
+}
+
+// the methods that clash, each as "Owner.method"
+pub fn java_final_clash_list(prog: &Program) -> Vec<String> {
+    var found = vec_of("");
+    found.clear();
+    var i = 0;
+    while i < prog.impls.length() {
+        let im = prog.impls.get(i);
+        var m = 0;
+        while m < im.methods.length() {
+            let method = im.methods.get(m);
+            var result = "";
+            if let Some { value: given } = method.ret_type { result = given; }
+            if java_final_clash(prog, method.name, &method.params, result) { found.push(im.struct_name + "." + method.name); }
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.interfaces.length() {
+        let iface = prog.interfaces.get(i);
+        // a Java interface's own methods are Java's business
+        var ours = true;
+        if let Some { value: _java } = iface.extern_binary_name { ours = false; }
+        var m = 0;
+        while ours && m < iface.methods.length() {
+            let method = iface.methods.get(m);
+            if java_final_clash(prog, method.name, &method.params, method.ret_type) { found.push(iface.name + "." + method.name); }
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+pub fn java_final_message(entry: String) -> String {
+    let dot = entry.indexOf(".");
+    let name = entry.substring(dot + 1, entry.length());
+    var other = "send_" + name;
+    if name == "wait" { other = "pause"; }
+    if name == "getClass" { other = "get_class"; }
+    return "'" + entry + "' cannot be called that (the program would not start): give it another name, such as '" + other + "'";
+}
+
+fn java_final_clash(prog: &Program, name: String, params: &Vec<Param>, result: String) -> Bool {
+    if name != "wait" && name != "notify" && name != "notifyAll" && name != "getClass" { return false; }
+    var taken = "";
+    var p = 0;
+    while p < params.length() {
+        if params.get(p).name != "self" { taken = taken + "," + params.get(p).type_name; }
+        p = p + 1;
+    }
+    let nothing = result == "" || result == "Unit";
+    if name == "wait" { return nothing && (taken == "" || taken == ",Long" || taken == ",Long,Int"); }
+    if name == "getClass" {
+        var e = 0;
+        while e < prog.externs.length() {
+            let ext = prog.externs.get(e);
+            if ext.name == result && ext.binary_name == "java.lang.Class" && taken == "" { return true; }
+            e = e + 1;
+        }
+        return false;
+    }
+    return nothing && taken == "";
+}
+
 pub fn check_duplicate_members(prog: &Program) {
     var problems = "";
     var i = 0;
@@ -1007,7 +1087,7 @@ pub fn rewrite_gpu_fns(prog: Program) -> Program {
         }
         i = i + 1;
     }
-    return Program { fns: new_fns, structs: prog.structs, impls: prog.impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: empty_str_vec2(), struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: prog.systems, resources: prog.resources, private_type_names: prog.private_type_names, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
+    return Program { fns: new_fns, structs: prog.structs, impls: prog.impls, enums: prog.enums, externs: prog.externs, statics: prog.statics, interfaces: prog.interfaces, struct_annotation_names: prog.struct_annotation_names, struct_annotation_data: prog.struct_annotation_data, fn_annotation_names: prog.fn_annotation_names, fn_annotation_data: prog.fn_annotation_data, method_annotation_names: prog.method_annotation_names, method_annotation_data: prog.method_annotation_data, extend_decls: prog.extend_decls, must_use_fn_names: prog.must_use_fn_names, dev_fn_names: prog.dev_fn_names, deterministic_fn_names: prog.deterministic_fn_names, gpu_fn_names: empty_str_vec2(), struct_doc_names: prog.struct_doc_names, struct_doc_data: prog.struct_doc_data, fn_doc_names: prog.fn_doc_names, fn_doc_data: prog.fn_doc_data, uses: prog.uses, sendable_struct_names: prog.sendable_struct_names, components: prog.components, systems: prog.systems, resources: prog.resources, private_type_names: prog.private_type_names, private_methods: prog.private_methods, pub_struct_names: prog.pub_struct_names, pub_enum_names: prog.pub_enum_names, pub_interface_names: prog.pub_interface_names, pub_fn_names: prog.pub_fn_names, pub_static_names: prog.pub_static_names, const_fns: prog.const_fns, const_names: prog.const_names, const_types: prog.const_types, const_inits: prog.const_inits };
 }
 
 pub fn build_gpu_dispatcher_fn(f: FnDecl) -> FnDecl {

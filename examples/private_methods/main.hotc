@@ -1,0 +1,21 @@
+// A `priv fn` is for the type's own methods.
+struct Counter { n: Int }
+
+impl Counter {
+    static fn start() -> Counter { return Counter { n: Counter::first() }; }
+    priv static fn first() -> Int { return 10; }
+    fn bump(&mut self) { self.n = self.n + self.step(); }
+    fn same_as(&self, other: &Counter) -> Bool { return self.step() == other.step(); }
+    priv fn step(&self) -> Int { return 2; }
+}
+
+fn step() -> Int { return 100; }
+
+fn main() {
+    var c = Counter::start();
+    c.bump();
+    c.bump();
+    print(c.n);
+    print(c.same_as(&Counter::start()));
+    print(step());
+}

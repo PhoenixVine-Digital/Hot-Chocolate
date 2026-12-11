@@ -102,6 +102,32 @@ impl TyChecker {
     fn check_method_call(&mut self, e: &Expr, recv: &Expr, method: String, args: Vec<Expr>) -> Ty {
         let rt = self.check_expr(recv);
         var rn = ty_name(rt);
+        // how a map sorts its keys: String and Int have an order, any other key keeps the place it is in
+        if method == "hc_key_order" && args.length() == 1 && self.is_key_type(rn) {
+            let other_value = args.get(0);
+            self.check_expr(&other_value);
+            var both = vec_of(recv);
+            both.push(other_value);
+            if rn == "String" { ufcs_record(e, Call { callee: "collections_str_cmp", args: both }); }
+            else if rn == "Int" { ufcs_record(e, Call { callee: "int_order_hc", args: both }); }
+            else { ufcs_record(e, IntLit { value: 0 }); }
+            return TyInt;
+        }
+        // `Hashable` and `Eq` on a String or an Int, so that both can be the key of a `HashMap`
+        if (rn == "String" || rn == "Int") && !self.has_function(method) {
+            if method == "hash_key" && args.length() == 0 {
+                if rn == "String" { ufcs_record(e, MethodCall { recv: recv, method: "hashCode", args: copy_call_args(&args) }); }
+                else { ufcs_record(e, recv); }
+                return TyInt;
+            }
+            if method == "equals" && args.length() == 1 {
+                let other_value = args.get(0);
+                let other = ty_name(self.check_expr(&other_value));
+                if other != rn && other != "?" { self.error("argument 1 to 'equals' expects " + rn + ", got " + other); }
+                ufcs_record(e, Binary { op: "==", left: recv, right: other_value });
+                return TyBool;
+            }
+        }
         
         var method = method;
         var explicit_args = "";
@@ -355,6 +381,16 @@ impl TyChecker {
 
     fn check_method_call_by_type(&mut self, rn: String, method: String, args: Vec<Expr>, arg_tys0: Vec<Ty>) -> Ty {
         var arg_tys = arg_tys0;
+        self.check_private_method(rn, method);
+
+        // `v.sort()` compares with `<`, so say so here rather than point at the library's own code
+        if method == "sort" && args.length() == 0 && is_vec_type_name_chk(rn) {
+            let sort_elem = rn.substring(4, rn.length());
+            if sort_elem != "Int" && sort_elem != "Long" && sort_elem != "Float" && sort_elem != "Double" && sort_elem != "String" && sort_elem != "?" {
+                self.error("'sort()' orders with '<', which works on Int, Long, Float, Double and String, not on '" + sort_elem + "' -- use 'vec_sort_by(v, &comparator)' from 'use vecops;', or 'vec_sort(v)' if '" + sort_elem + "' implements Ord");
+                return ty_from_name("Unit");
+            }
+        }
 
         if rn == "World" && method == "set_resource" {
             if args.length() != 1 {
@@ -568,7 +604,7 @@ impl TyChecker {
         } else {
 
             if self.is_plain_user_struct(rn) && !self.method_name_known(method) {
-                self.error("no method '" + method + "' on '" + rn + "'");
+                self.error("no method '" + method + "' on '" + rn + "'" + self.suggest_method(rn, method));
             } else if self.phantom_method_missing(rn, method) {
                 self.error("no method '" + method + "' on '" + rn + "' (its impl blocks are written per instantiation, and none of them for this one has it)");
             }
@@ -592,9 +628,31 @@ impl TyChecker {
                     || method == "replaceAll" || method == "replaceFirst" || method == "strip" || method == "stripLeading" || method == "stripTrailing" || method == "concat" { return TyStr; }
                 if method == "contains" || method == "isEmpty" || method == "startsWith" || method == "endsWith" || method == "equalsIgnoreCase" || method == "matches" || method == "isBlank" { return TyBool; }
                 if method == "split" { return ty_from_name("[String]"); }
+                if let Some { value: _fn } = self.fn_sigs.get(method) {
+                    return self.check_extension_fallback(method, rn, arg_tys);
+                }
+                self.error("no method '" + method + "' on 'String'" + self.suggest_string_method(method));
+                return TyUnknown;
             }
             return self.check_extension_fallback(method, rn, arg_tys);
         }
+    }
+
+    // whether this is an actual type a map can be keyed by (not a type parameter still to be filled in)
+    fn is_key_type(&self, name: String) -> Bool {
+        if name == "String" || name == "Int" { return true; }
+        var base = name;
+        let dollar = name.indexOf("$");
+        if dollar > 0 { base = name.substring(0, dollar); }
+        if let Some { value: _s } = self.structs.get(name) { return true; }
+        if let Some { value: _t } = self.structs.get(base) { return true; }
+        if let Some { value: _e } = self.enum_variants.get(base) { return true; }
+        return false;
+    }
+
+    fn has_function(&self, name: String) -> Bool {
+        if let Some { value: _sig } = self.fn_sigs.get(name) { return true; }
+        return false;
     }
 
     fn is_plain_user_struct(&self, name: String) -> Bool {
@@ -828,7 +886,7 @@ impl TyChecker {
                     self.error("cannot assign " + vn + " to '" + name + "' of type " + sen);
                 }
             } else {
-                self.error("unknown variable '" + name + "'");
+                self.error("unknown variable '" + name + "'" + self.suggest_variable(name));
             }
         }
 

@@ -12,7 +12,9 @@ impl TyChecker {
                     let site = self.move_sites.get(name);
                     if let Some { value: where_moved } = site { hint = "~~moved:" + where_moved; }
                 }
-                self.error("use of moved value '" + name + "'" + hint);
+                var gave = "";
+                if let Some { value: note } = self.move_notes.get(name) { gave = note; }
+                self.error("use of moved value '" + name + "'" + gave + hint);
             }
             return t;
         }
@@ -29,7 +31,7 @@ impl TyChecker {
         if is_known_variant {
             return self.check_struct_lit(name, empty_str_vec2(), empty_expr_vec3(), none_string3(), some_string3(self.cur_ret_ty));
         }
-        self.error("unknown variable '" + name + "'");
+        self.error("unknown variable '" + name + "'" + self.suggest_variable(name));
         return TyUnknown;
     }
 
@@ -466,7 +468,7 @@ impl TyChecker {
                     let mref_field_found = self.extern_fields.get(type_name + "#" + field);
                     var mref_is_field = false;
                     if let Some { value: mfv } = mref_field_found { mref_is_field = true; }
-                    if mref_is_field {
+                    if mref_is_field || self.is_bare_variant_of(type_name, field) {
                         out.push(self.check_expr(a));
                     } else {
                         out.push(TyUnknown);
@@ -499,7 +501,7 @@ impl TyChecker {
                     let mref_field_found2 = self.extern_fields.get(type_name + "#" + field);
                     var mref_is_field2 = false;
                     if let Some { value: mfv2 } = mref_field_found2 { mref_is_field2 = true; }
-                    if !mref_is_field2 {
+                    if !mref_is_field2 && !self.is_bare_variant_of(type_name, field) {
                         let mrt = self.check_method_ref(type_name, field, param_types.get(i));
                         arg_tys.set(i, mrt);
                     }
@@ -523,7 +525,7 @@ impl TyChecker {
                     let mref_field_found3 = self.extern_fields.get(type_name + "#" + field);
                     var mref_is_field3 = false;
                     if let Some { value: mfv3 } = mref_field_found3 { mref_is_field3 = true; }
-                    if !mref_is_field3 {
+                    if !mref_is_field3 && !self.is_bare_variant_of(type_name, field) {
                         let mrt2 = self.check_method_ref(type_name, field, ty_name(param_types.get(i)));
                         arg_tys.set(i, mrt2);
                     }
@@ -758,7 +760,17 @@ impl TyChecker {
                 return ty_from_name("Unit");
             }
             if callee != "print" && callee != "read_line" && callee != "asset" {
-                self.error("unknown function '" + callee + "'");
+                if let Some { value: held } = self.lookup_var(callee) {
+                    let held_name = ty_name(held);
+                    // (a variable with no type had its own error already: one is enough)
+                    if held_name != "?" {
+                        self.error("'" + callee + "' is a variable of type " + held_name + ", not a function");
+                    } else if self.errors.length() == 0 {
+                        self.error("unknown function '" + callee + "'");
+                    }
+                } else {
+                    self.error("unknown function '" + callee + "'" + self.suggest_function(callee));
+                }
             }
             if callee == "print" { return ty_from_name("Unit"); }
             return TyUnknown;
@@ -858,6 +870,13 @@ impl TyChecker {
         // taken at once: lambda arguments below are checked too, and their calls must not see it
         let want = self.want_ret_ty;
         self.want_ret_ty = "";
+        if gtmpl.params.length() != args.length() {
+            var shown = callee;
+            let split = shown.indexOf("__");
+            if split > 0 { shown = shown.substring(split + 2, shown.length()); }
+            self.error("'" + shown + "' expects " + JString::valueOf(gtmpl.params.length()) + " args, got " + JString::valueOf(args.length()));
+            return TyUnknown;
+        }
         var found_tp = "";
         if let Some { value: tp } = gtmpl.type_param { found_tp = tp; }
         var has_tp2call = false;

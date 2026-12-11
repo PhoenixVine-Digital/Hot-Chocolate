@@ -9,6 +9,13 @@ exit: 0
 4
 5
 6
+apple
+fig
+pear
+b1
+a1
+c2
+d2
 1
 1
 2

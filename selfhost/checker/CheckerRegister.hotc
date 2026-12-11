@@ -374,6 +374,8 @@ impl TyChecker {
                 }
                 ii = ii + 1;
             }
+            // the two built-in key types: their `hash_key` and `equals` are made where they are called
+            if (arg == "String" || arg == "Int") && (bound == "Hashable" || bound == "Eq") { satisfied = true; }
             if !satisfied {
                 self.error("'" + arg + "' for type param '" + type_param + "' doesn't implement " + bound);
             }

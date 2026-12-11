@@ -103,7 +103,9 @@ val packageGame = tasks.register("packageGame") {
             val deps = ProcessBuilder(listOf(jdeps.absolutePath, "--multi-release", "17", "--ignore-missing-deps", "--print-module-deps") + jars).redirectErrorStream(true).start()
             val depText = deps.inputStream.bufferedReader().readText().trim().lines().last()
             if (deps.waitFor() != 0) throw GradleException("jdeps failed: $depText")
-            val modules = (depText.split(",") + listOf("java.base", "java.desktop", "java.logging", "java.management", "jdk.unsupported")).filter { it.isNotBlank() }.toSortedSet().joinToString(",")
+            // https needs this one with many servers (Java 21 and older), and jdeps cannot see that it does
+            val https = listOf("jdk.crypto.ec").filter { File(javaHome, "jmods/$it.jmod").exists() }
+            val modules = (depText.split(",") + listOf("java.base", "java.desktop", "java.logging", "java.management", "jdk.unsupported") + https).filter { it.isNotBlank() }.toSortedSet().joinToString(",")
             val jreDir = File(dir, "jre")
             if (jreDir.exists()) jreDir.deleteRecursively()
             val link = ProcessBuilder(jlink.absolutePath, "--add-modules", modules, "--output", jreDir.absolutePath, "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=2")
@@ -137,6 +139,14 @@ tasks.register("dist") {
 // ---- a Windows program ----
 
 val exeRoot = packageRoot.map { it.dir("exe") }
+
+// Who made it, for the .exe's properties and Windows' Apps list: `extra["gameVendor"]`, `extra["gameCopyright"]` (and, for the installer, `gameDescription` and `gameAboutUrl`).
+fun programInfo(): List<String> {
+    val info = mutableListOf<String>()
+    (project.extra.properties["gameVendor"] as String?)?.let { info.addAll(listOf("--vendor", it)) }
+    (project.extra.properties["gameCopyright"] as String?)?.let { info.addAll(listOf("--copyright", it)) }
+    return info
+}
 
 val packageExe = tasks.register("packageExe") {
     group = "distribution"
@@ -178,17 +188,14 @@ val packageExe = tasks.register("packageExe") {
                     "@echo off",
                     "rem HotChocolate on the command line: hotc run <file or folder>. It uses the Java that came with $gameTitle.",
                     "setlocal",
-                    "if \"%~1\"==\"\" goto usage",
                     "set \"HC_HOME=%~dp0\"",
                     "set \"HC_JAVA=%HC_HOME%..\\..\\runtime\\bin\\java.exe\"",
                     "if not exist \"%HC_JAVA%\" set \"HC_JAVA=java\"",
+                    "if \"%~1\"==\"\" goto usage",
                     "\"%HC_JAVA%\" -cp \"%HC_HOME%lib\\*\" SelfhostCLI %*",
                     "exit /b %ERRORLEVEL%",
                     ":usage",
-                    "echo hotc run ^<file or folder^>    compile and run it",
-                    "echo hotc ^<file or folder^>        compile it (writes the .class files here)",
-                    "echo.",
-                    "echo   hotc run hello.hotc",
+                    "\"%HC_JAVA%\" -cp \"%HC_HOME%lib\\*\" SelfhostCLI --help",
                     "exit /b 0", ""
                 ).joinToString("\r\n")
             )
@@ -201,10 +208,11 @@ val packageExe = tasks.register("packageExe") {
             jpackage.absolutePath, "--type", "app-image", "--name", gameTitle, "--input", input.absolutePath,
             "--main-jar", "$appName.jar", "--main-class", app.mainClass.get(), "--dest", dest.absolutePath,
             "--runtime-image", File(folder, "jre").absolutePath, "--app-version", numeric,
-            "--description", gameTitle,
+            "--description", (project.extra.properties["gameDescription"] as String?) ?: gameTitle,
             "--java-options", "-Dgame.relaunch=1", "--java-options", "-Dgame.appdir=\$APPDIR"
         )
-        (extra.properties["gameIcon"] as String?)?.let { icon ->
+        args.addAll(programInfo())
+        (project.extra.properties["gameIcon"] as String?)?.let { icon ->
             val iconFile = layout.projectDirectory.file(icon).asFile
             if (iconFile.exists()) { args.add("--icon"); args.add(iconFile.absolutePath) }
         }
@@ -237,7 +245,7 @@ val packageMsi = tasks.register("packageMsi") {
         val parts = gameVersion.takeWhile { it.isDigit() || it == '.' }.split('.').filter { it.isNotEmpty() }
         val numeric = (parts + listOf("0", "0")).take(2).joinToString(".")
         val msiVersion = "$numeric.$build"
-        val uuid = (extra.properties["gameUpgradeUuid"] as String?) ?: java.util.UUID.nameUUIDFromBytes("PhoenixVineDigital:$gameTitle".toByteArray()).toString()
+        val uuid = (project.extra.properties["gameUpgradeUuid"] as String?) ?: java.util.UUID.nameUUIDFromBytes("PhoenixVineDigital:$gameTitle".toByteArray()).toString()
         val dest = packageRoot.get().dir("msi").asFile
         dest.mkdirs()
         dest.listFiles { f -> f.name.endsWith(".msi") }?.forEach { it.delete() }
@@ -245,10 +253,17 @@ val packageMsi = tasks.register("packageMsi") {
         // (the version the installed program reports, with the build number)
         val versionFile = File(image, "app/version.txt")
         versionFile.writeText(versionFile.readText().replace(Regex("(?m)^version=.*$"), "version=$msiVersion"))
+        val more = programInfo().toMutableList()
+        more.addAll(listOf("--description", (project.extra.properties["gameDescription"] as String?) ?: gameTitle))
+        (project.extra.properties["gameAboutUrl"] as String?)?.let { more.addAll(listOf("--about-url", it)) }
+        (project.extra.properties["gameIcon"] as String?)?.let { icon ->
+            val iconFile = layout.projectDirectory.file(icon).asFile
+            if (iconFile.exists()) more.addAll(listOf("--icon", iconFile.absolutePath))
+        }
         val args = listOf(
             jpackage.absolutePath, "--type", "msi", "--app-image", image.absolutePath, "--name", gameTitle, "--app-version", msiVersion,
             "--dest", dest.absolutePath, "--win-per-user-install", "--win-menu", "--win-menu-group", gameTitle, "--win-shortcut", "--win-upgrade-uuid", uuid
-        )
+        ) + more
         fun makeMsi(more: List<String>) {
             val proc = ProcessBuilder(args + more).redirectErrorStream(true).start()
             val text = proc.inputStream.bufferedReader().readText()

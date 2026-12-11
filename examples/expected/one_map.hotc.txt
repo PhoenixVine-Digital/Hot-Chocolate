@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+total 6, first apple
+apple
+fig
+pear
+103 -5 0 7 a
+2 11 0 2
+apple=1
+fig=3
+pear=2
+y 2

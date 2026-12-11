@@ -1,0 +1,9 @@
+// A function that takes a String first can be called on one, as with any other type.
+fn shout(s: String) -> String { return s.toUpperCase() + "!"; }
+fn times(s: String, n: Int) -> String { return s.repeat(n); }
+
+fn main() {
+    print("hi".shout());
+    print("ab".times(3));
+    print("ab".times(2).shout());
+}

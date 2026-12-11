@@ -1,5 +1,4 @@
-// Must not compile: arms with a guard do not make a match complete, a guard is a Bool, `|` alternatives cannot bind
-// fields, and a match used as a value takes no guards yet.
+// Must not compile: arms with a guard do not make a match complete (not even a guarded `_`), and a guard is a Bool.
 enum Who { Person { age: Int }, Pet }
 
 fn main() {
@@ -12,6 +11,24 @@ fn main() {
     let n = 1;
     match n {
         x if x + 1 => { print("a"); }
+        _ => { print("b"); }
+    }
+
+    let word = match n {
+        _ if n > 3 => { "big" }
+    };
+    print(word);
+}
+
+sealed interface Token {}
+
+struct Word { text: String }
+
+impl Token for Word {}
+
+fn describe(t: dyn Token) {
+    match t {
+        whole if true => { print("a"); }
         _ => { print("b"); }
     }
 }

@@ -1,0 +1,26 @@
+// "Playing ..." on Discord, and joining a friend's game. Put your own application ID in `APP_ID`.
+use discord;
+
+extern class Pause = "java.lang.Thread" { static fn sleep(ms: Long); }
+
+const APP_ID: String = "123456789012345678";
+
+fn main() {
+    var discord = Discord::start(APP_ID);
+    if !discord.running() { print(discord.error()); return; }
+    discord.set_activity("Building a factory", "Level 3");
+    discord.start_timer();
+    // friends can ask to join: they are handed "lobby-77"
+    discord.set_party("my-party", 1, 4, "lobby-77");
+    // a game does this once a frame; here, for half a minute
+    var frame = 0;
+    while frame < 600 && discord.running() {
+        discord.update();
+        let secret = discord.joined();
+        if secret != "" { print("join the game at {secret}"); }
+        Pause::sleep(50L);
+        frame = frame + 1;
+    }
+    if discord.error() != "" { print(discord.error()); }
+    discord.stop();
+}

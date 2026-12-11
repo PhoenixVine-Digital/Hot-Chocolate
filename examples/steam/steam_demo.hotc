@@ -1,0 +1,38 @@
+// The `steam` stdlib topic. Needs steamworks4j on the class path and, to reach Steam, a `steam_appid.txt` (480 is Valve's test app) in the folder it is run from.
+// Without Steam it says so and carries on.
+
+use steam;
+use option;
+
+extern class JThreadSteamDemo = "java.lang.Thread" {
+    static fn sleep(ms: Long);
+}
+
+fn main() {
+    var steam = Steam::start();
+    if !steam.running() {
+        print("no Steam: the game carries on without it");
+    } else {
+        print("hello, " + steam.player_name());
+    }
+
+    // a game does this once a frame
+    var frames = 0;
+    while steam.running() && !steam.ready() && frames < 100 {
+        steam.update();
+        JThreadSteamDemo::sleep(50L);
+        frames = frames + 1;
+    }
+
+    // calls are safe either way
+    print("ready: {steam.ready()}");
+    print("has ACH_WIN_ONE_GAME: {steam.unlocked("ACH_WIN_ONE_GAME")}");
+    print("games stat: {steam.stat("NumGames")}");
+    let saved = steam.cloud_save("hello.txt", "saved from HotChocolate, with an é");
+    print("cloud save: {saved}");
+    match steam.cloud_load("hello.txt") {
+        Some { value } => { print("cloud load: " + value); }
+        None => { print("cloud load: nothing"); }
+    }
+    steam.stop();
+}

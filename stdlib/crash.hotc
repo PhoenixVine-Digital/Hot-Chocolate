@@ -2,6 +2,7 @@
 
 use fs;
 use strings;
+use http;
 
 extern class CrashError = "java.lang.Throwable" {
     fn getMessage(&self) -> String;
@@ -171,4 +172,47 @@ pub fn crash_dialog(title: String, message: String) {
         DialogPane::showMessageDialog(null as DialogComponent, message as DialogObject, title, 0);
     } catch (e: CrashError) {
     }
+}
+
+// ---- sending a report to the people who made the game ----
+
+extern class ConfirmPane = "javax.swing.JOptionPane" {
+    static fn showConfirmDialog(parent: DialogComponent, message: DialogObject, title: String, options: Int, kind: Int) -> Int;
+}
+
+// a report without the player's home folder in it, which on most computers holds their name
+pub fn crash_redact(report: String) -> String {
+    let home = CrashSystem::getProperty("user.home");
+    if home == null || home.length() < 4 { return report; }
+    return str_replace(str_replace(report, home, "~"), str_replace(home, "\\", "/"), "~");
+}
+
+// Sends a report, without asking. `address` is a Discord webhook (the report arrives in a channel as a file) or any server that takes the
+// text as the body of a POST. True when it was taken. `crash_offer` is the one a game should use.
+pub fn crash_send(address: String, game: String, report: String) -> Bool {
+    let text = crash_redact(report);
+    var request = http_request("POST", address);
+    request.timeout(20);
+    if str_index_of_from(address, "/api/webhooks/", 0) >= 0 {
+        request.form_field("content", "{game} crash report");
+        request.form_text_file("files[0]", "crash.txt", text);
+    } else {
+        request.body(text, "text/plain; charset=utf-8");
+    }
+    let reply = request.send();
+    reply.finish();
+    return reply.ok();
+}
+
+// Asks the player whether to send the report, and sends it only if they say yes. Nobody is asked, and nothing sent, when there is no screen.
+pub fn crash_offer(game: String, report: String, address: String) -> Bool {
+    if DialogEnv::getenv("GAME_NO_DIALOG") != null { return false; }
+    var answer = 1;
+    try {
+        answer = ConfirmPane::showConfirmDialog(null as DialogComponent, "{game} stopped with an error.\n\nSend a report to the people who made it? It holds the error and what kind of computer this is.\nThe same text is in crash.log if you want to read it first." as DialogObject, game, 0, 3);
+    } catch (e: CrashError) {
+        return false;
+    }
+    if answer != 0 { return false; }
+    return crash_send(address, game, report);
 }

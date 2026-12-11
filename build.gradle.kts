@@ -82,6 +82,7 @@ tasks.named<Jar>("jar") {
     archiveVersion.set("")
     from(selfhostBootstrap)
     from("stdlib") { into("stdlib") }
+    from(listOf("LICENSE", "LICENSE-EXCEPTION.md")) { into("META-INF") }
 }
 
 application {

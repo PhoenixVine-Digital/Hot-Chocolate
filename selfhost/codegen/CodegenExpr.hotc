@@ -833,6 +833,7 @@ impl CodeGen {
                 return "Int";
             }
             ExternStaticFieldGet { type_name, field } => {
+                if ufcs_has(e) { return self.gen_expr(&ufcs_lookup(e)); }
                 let ebinary_found2 = self.extern_binary.get(type_name);
                 if let Some { value: ebinary2 } = ebinary_found2 {
                     let efkey2 = type_name + "#" + field;

@@ -1,0 +1,52 @@
+// `HashMap<K, V>` works for any key: String keys give the string map, other keys give `HashMap2`.
+use collections;
+
+struct Id { n: Int }
+impl Hashable for Id { fn hash_key(&self) -> Int { return self.n; } }
+impl Eq for Id { fn equals(&self, other: &Id) -> Bool { return self.n == other.n; } }
+
+struct Book { pages: HashMap<Int, String>, ages: HashMap<String, Int> }
+
+fn first_page(book: &Book) -> String { return book.pages.get_or(1, "?"); }
+
+fn count<K: Hashable + Eq, V>(m: &HashMap<K, V>) -> Int { return m.length(); }
+
+fn main() {
+    var pages: HashMap<Int, String> = hash_map2_empty(0, "");
+    var i = 0;
+    while i < 40 {
+        pages.insert(i, "page {i}");
+        i = i + 1;
+    }
+    pages.insert(1, "one");
+    pages.remove(2);
+    print(pages.length());
+    print(pages.get_or(1, "?"));
+    print(pages.get_or(39, "?"));
+    print(pages.contains_key(2));
+
+    var ages: HashMap<String, Int> = hash_map_empty(0);
+    ages.insert("Ada", 36);
+    let book = Book { pages: pages, ages: ages };
+    print(first_page(&book));
+    print(book.ages.get_or("Ada", 0));
+
+    var words = hash_map2_new("cat", 1);
+    words.insert("dog", 2);
+    var built = "";
+    built = built + "d";
+    built = built + "og";
+    print(words.get_or(built, 0));
+    print(count(&words));
+
+    var ids: HashMap<Id, String> = hash_map2_empty(Id { n: 0 }, "");
+    ids.insert(Id { n: 7 }, "seven");
+    print(ids.get_or(Id { n: 7 }, "?"));
+
+    let a = 5;
+    print(a.hash_key());
+    print(a.equals(&5));
+    let s = "hi";
+    print(s.hash_key());
+    print(s.equals("hi"));
+}

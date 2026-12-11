@@ -1,0 +1,20 @@
+compile: failed (1)
+--- compiler
+examples/open_hints_error.hotc:21: cannot assign Option<Int> to 'apples' of declared type Int (an Option may be empty: take the value out with 'match' or '.unwrap_or(..)')
+    21 | let apples: Int = stock.get("apple");
+             ^^^^^^
+examples/open_hints_error.hotc:22: cannot assign Shelf to 'label' of declared type String
+    22 | let label: String = Shelf { books: vec_of(1) };
+             ^^^^^
+examples/open_hints_error.hotc:24: struct 'Shelf' has no field 'count' ('count' is a method: call it as 'count()')
+    24 | let n = shelf.count;
+examples/open_hints_error.hotc:25: unknown variable 'Sciense' (did you mean 'Science'?)
+    25 | let genre = Sciense;
+                     ^^^^^^^
+examples/open_hints_error.hotc:26: a closure can only be written where it is passed to a function, as in 'each(|x| ..)': it cannot be kept in a variable or returned
+    26 | let add_one = |x| x + 1;
+examples/open_hints_error.hotc:29: 'total' is a variable of type Int, not a function
+    29 | total(1);
+         ^^^^^
+examples/open_hints_error.hotc:13: fn 'first' says it returns Int but not every path through it returns a value
+    13 | if self.books.length() > 0 {

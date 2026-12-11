@@ -670,7 +670,7 @@ impl InstanceBuffer {
 }
 
 pub struct TextureCache {
-    cache: Option<HashMap<Texture>>,
+    cache: Option<HashMap<String, Texture>>,
 }
 
 impl TextureCache {

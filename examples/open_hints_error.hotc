@@ -1,0 +1,30 @@
+// More mistakes with an explanation: a value of the wrong kind, a method used as a field, a misspelled variant, a closure kept in
+// a variable, calling something that is not a function, and a function that can fall off its end.
+use collections;
+
+enum Genre { Fiction, Science }
+
+struct Shelf { books: Vec<Int> }
+
+impl Shelf {
+    fn count(&self) -> Int { return self.books.length(); }
+
+    fn first(&self) -> Int {
+        if self.books.length() > 0 {
+            return self.books.get(0);
+        }
+    }
+}
+
+fn main() {
+    var stock: HashMap<String, Int> = hash_map_new("apple", 1);
+    let apples: Int = stock.get("apple");
+    let label: String = Shelf { books: vec_of(1) };
+    let shelf = Shelf { books: vec_of(1) };
+    let n = shelf.count;
+    let genre = Sciense;
+    let add_one = |x| x + 1;
+    print(add_one(1));
+    let total = 3;
+    total(1);
+}

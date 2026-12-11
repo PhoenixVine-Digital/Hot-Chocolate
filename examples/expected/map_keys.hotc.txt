@@ -1,0 +1,16 @@
+compile: ok
+exit: 0
+--- stdout
+39
+one
+page 39
+false
+one
+36
+2
+2
+seven
+5
+true
+3329
+true

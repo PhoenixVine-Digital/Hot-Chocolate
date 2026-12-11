@@ -1,0 +1,3 @@
+// The struct is declared here, and its method in the next file.
+module toy;
+pub struct Counter { start: Int }

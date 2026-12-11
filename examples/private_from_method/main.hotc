@@ -1,0 +1,4 @@
+fn main() {
+    let c = Counter { start: 2 };
+    print(c.next());
+}

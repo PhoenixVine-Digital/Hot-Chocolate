@@ -596,8 +596,10 @@ impl CodeGen {
                     while i2 < arms.length() {
                         let arm2 = arms.get(i2);
                         if arm2.variant_name == "_" {
-                            self.gen_block(arm2.body);
+                            var next_label_d = Label::new();
+                            self.gen_arm_body(arm2.body, &next_label_d);
                             self.mv.visitJumpInsn(167, &end_label); 
+                            self.mv.visitLabel(&next_label_d);
                         } else {
                             var next_label2 = Label::new();
                             let struct_name = arm2.variant_name;
@@ -622,7 +624,7 @@ impl CodeGen {
                                 self.mv.visitVarInsn(store_opcode(fty2), fslot2);
                                 fj2 = fj2 + 1;
                             }
-                            self.gen_block(arm2.body);
+                            self.gen_arm_body(arm2.body, &next_label2);
                             self.pop_var_scope();
                             self.mv.visitJumpInsn(167, &end_label); 
                             self.mv.visitLabel(&next_label2);

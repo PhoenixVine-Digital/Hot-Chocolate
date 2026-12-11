@@ -1,0 +1,10 @@
+// A web request that does not stop the game: ask, then look each frame until the answer is there.
+use http;
+
+fn main() {
+    let reply = http_get("https://example.com/");
+    // in a game this is `if reply.done() { ... }` once a frame
+    reply.finish();
+    if reply.ok() { print("got {reply.text().length()} characters"); }
+    else { print("no answer: {reply.error()}"); }
+}

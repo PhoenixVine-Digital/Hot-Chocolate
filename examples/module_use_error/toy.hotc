@@ -1,0 +1,6 @@
+module toy;
+struct Hidden { v: Int }
+enum Colour { Red, Green }
+fn secret() -> Int { return 1; }
+static KEPT: Int = 2;
+pub fn open_one() -> Int { return secret() + KEPT; }

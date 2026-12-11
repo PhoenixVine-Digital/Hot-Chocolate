@@ -385,6 +385,7 @@ impl TyChecker {
     }
 
     fn check_match(&mut self, subject: Expr, arms: Vec<MatchArm>) {
+        let match_line = self.cur_line;
         let st = self.check_expr(subject);
         let sn = ty_name(st);
 
@@ -501,6 +502,7 @@ impl TyChecker {
                 i = i + 1;
             }
             self.restore_moved_state(moves_after);
+            self.cur_line = match_line;
             if !has_wildcard && sn != "?" {
                 if is_generic_template_match {
                     var gvi3 = 0;
@@ -558,6 +560,7 @@ impl TyChecker {
     }
 
     fn check_sealed_match(&mut self, iface_name: String, arms: Vec<MatchArm>) {
+        let match_line = self.cur_line;
         let sealed_found = self.sealed_interfaces.get(iface_name);
         var is_sealed = false;
         if let Some { value: s } = sealed_found { is_sealed = true; }
@@ -577,11 +580,15 @@ impl TyChecker {
             while i < arms.length() {
                 let arm = arms.get(i);
                 self.restore_moved_state(copy_moved_state(&moves_start));
-                if arm_has_guard(&arm) { self.error("a guard ('if') is not available in a match over a 'dyn' interface yet"); }
+                let guarded = arm_has_guard(&arm);
 
                 self.push_scope();
                 if arm.variant_name == "_" {
-                    has_wildcard = true;
+                    if arm.field_names.length() == 1 && arm.field_names.get(0) == "$whole" {
+                        self.error("'" + arm.bind_names.get(0) + " if ..' (a name for the whole value) is not available in a match over a 'dyn' interface -- name the struct instead");
+                    }
+                    // an arm with a guard may not match, so it does not make the match complete
+                    if !guarded { has_wildcard = true; }
                 } else {
                     let struct_name = arm.variant_name;
                     let impls_found = self.struct_interfaces.get(struct_name);
@@ -596,7 +603,7 @@ impl TyChecker {
                     if !implements_iface {
                         self.error("'" + struct_name + "' doesn't implement sealed interface '" + iface_name + "'");
                     } else {
-                        covered.push(struct_name);
+                        if !guarded { covered.push(struct_name); }
                     }
                     var fj = 0;
                     while fj < arm.field_names.length() {
@@ -618,6 +625,7 @@ impl TyChecker {
                 i = i + 1;
             }
             self.restore_moved_state(moves_after);
+            self.cur_line = match_line;
             if !has_wildcard {
                 let implementers = self.sealed_implementers(iface_name);
                 var vi = 0;

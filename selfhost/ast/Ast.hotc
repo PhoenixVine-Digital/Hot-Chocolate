@@ -379,6 +379,8 @@ pub struct Program {
     resources: Vec<ComponentDecl>,
 
     private_type_names: Vec<String>,
+    // `priv fn` methods, as "Type#method"
+    private_methods: Vec<String>,
 
     pub_struct_names: Vec<String>,
     pub_enum_names: Vec<String>,

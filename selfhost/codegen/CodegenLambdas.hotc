@@ -414,6 +414,8 @@ impl CodeGen {
     }
 
     fn is_method_ref_candidate_cg(&mut self, type_name: String, field: String) -> Bool {
+        // `Colour::Red` is a variant, not a function
+        if let Some { value: _tag } = self.variant_tags.get(type_name + "#" + field) { return false; }
         let ef_found = self.extern_field_type_names.get(type_name + "#" + field);
         var is_field = false;
         if let Some { value: efv } = ef_found { is_field = true; }

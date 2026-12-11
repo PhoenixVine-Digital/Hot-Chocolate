@@ -253,8 +253,49 @@ pub fn register_ecs_fn_sig(checker: &mut TyChecker, f: &FnDecl) {
     checker.fn_param_is_mut_ref.register(f.name, param_is_mut_ref_of(f.params));
 }
 
+// Whether the program has types in a package other than the main class's (a module that is not the main one). Their methods call
+// functions and read globals that sit on the main class, so those must then be public with or without `pub`. Otherwise they are
+// not: Java looks through every public method when it starts a program, and would want every class their signatures name.
+pub fn has_other_packages_cg(structs: &Vec<StructDecl>, enums: &Vec<EnumDecl>, interfaces: &Vec<InterfaceDecl>, binary_name: &String) -> Bool {
+    var home = "";
+    var c = 0;
+    while c < binary_name.length() {
+        if binary_name.codePointAt(c) == 47 { home = binary_name.substring(0, c); }
+        c = c + 1;
+    }
+    var i = 0;
+    while i < structs.length() {
+        if let Some { value: m } = structs.get(i).module_name { if m.replace(".", "/") != home { return true; } }
+        i = i + 1;
+    }
+    var e = 0;
+    while e < enums.length() {
+        if let Some { value: em } = enums.get(e).module_name { if em.replace(".", "/") != home { return true; } }
+        e = e + 1;
+    }
+    var f = 0;
+    while f < interfaces.length() {
+        if let Some { value: fm } = interfaces.get(f).module_name { if fm.replace(".", "/") != home { return true; } }
+        f = f + 1;
+    }
+    return false;
+}
+
 pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<ImplDecl>, enums: Vec<EnumDecl>, externs: Vec<ExternClassDecl>, statics: Vec<StaticDecl>, interfaces: Vec<InterfaceDecl>, binary_name: String, entry_name: String, entry_args: Vec<Int>, out_path: String, struct_annotation_names: Vec<String>, struct_annotation_data: Vec<Annotation>, fn_annotation_names: Vec<String>, fn_annotation_data: Vec<Annotation>, method_annotation_names: Vec<String>, method_annotation_data: Vec<Annotation>, extend_decls: Vec<ExtendDecl>, must_use_fn_names: Vec<String>, struct_doc_names: Vec<String>, struct_doc_data: Vec<DocComment>, fn_doc_names: Vec<String>, fn_doc_data: Vec<DocComment>, sendable_struct_names: Vec<String>, components: Vec<ComponentDecl>, systems: Vec<SystemDecl>, target: Int, explain_schedule: Bool, classpath: Vec<String>, resources: Vec<ComponentDecl>, quiet_schedule: Bool, pub_struct_names: Vec<String>, pub_enum_names: Vec<String>, pub_interface_names: Vec<String>, pub_fn_names: Vec<String>, pub_static_names: Vec<String>, default_package: String) -> Vec<String> {
     
+    let shared_access = has_other_packages_cg(&structs, &enums, &interfaces, &binary_name);
+    // the same goes for classes: whether a module may name another's type is for `check` to say (see DriverModules), not for the JVM
+    var pub_struct_names = pub_struct_names;
+    var pub_enum_names = pub_enum_names;
+    var pub_interface_names = pub_interface_names;
+    if shared_access {
+        var si = 0;
+        while si < structs.length() { pub_struct_names.push(structs.get(si).name); si = si + 1; }
+        var ei = 0;
+        while ei < enums.length() { pub_enum_names.push(enums.get(ei).name); ei = ei + 1; }
+        var ii = 0;
+        while ii < interfaces.length() { pub_interface_names.push(interfaces.get(ii).name); ii = ii + 1; }
+    }
     // components and resources add to these as they are lowered
     var structs = structs;
     var statics = statics;
@@ -708,7 +749,10 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
             if let Some { value: stp } = im1.static_methods.get(smi1).type_param { s_generic = true; }
             if !im1_is_generic && !s_generic { checker.check_signature_types(im1.static_methods.get(smi1).name, &im1.static_methods.get(smi1).params, im1.static_methods.get(smi1).ret_type, "", "", &known_types); }
             checker.check_returns_something(im1.static_methods.get(smi1).name, im1.static_methods.get(smi1).ret_type, &im1.static_methods.get(smi1).body);
+            checker.cur_impl_type = im1.struct_name;
+            if is_mono_name_cg(im1.struct_name) { checker.cur_impl_type = mono_base(im1.struct_name); }
             checker.check_fn(im1.static_methods.get(smi1));
+            checker.cur_impl_type = "";
             smi1 = smi1 + 1;
         }
         i1 = i1 + 1;
@@ -1096,8 +1140,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
     while sti < statics.length() {
         let sd3 = statics.get(sti);
 
-        var static_access = 8; 
-        if str_vec_contains_cg(&pub_static_names, sd3.name) { static_access = 9; } 
+        var static_access = 8;
+        if shared_access || str_vec_contains_cg(&pub_static_names, sd3.name) { static_access = 9; }
         cg_visit_instance_field(&mut cw, static_access, sd3.name, descriptor_of_type(sd3.type_name, &static_alias_names, &static_alias_binaries, &static_module_names, &static_module_values));
         sti = sti + 1;
     }
@@ -1116,10 +1160,10 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
             let info = build_program_info_cached(target, &fns, &structs, &impls, &enums, &checker.mono_needed, &checker.fn_mono_needed, &checker.method_mono_needed, &statics, &externs, &interfaces, &sendable_struct_names, default_package); 
             let f_ann = find_annotation_cg(&fn_annotation_names, &fn_annotation_data, f.name);
 
-            var f_access = 8; 
-            if str_vec_contains_cg(&pub_fn_names, overload_shown(f.name)) { f_access = 9; } 
-            // `fn main(args: [String])` is what Java starts, so it is public with or without `pub`
+            var f_access = 8;
+            if shared_access || str_vec_contains_cg(&pub_fn_names, overload_shown(f.name)) { f_access = 9; }
             if f.name == "main" && f.params.length() == 1 { f_access = 9; }
+            // `fn main(args: [String])` is what Java starts, so it is public with or without `pub`
             gen_fn(&mut cw, binary_name, f.name, param_names_of(f.params), param_type_names_of(f2.params), opt_string_or(f.ret_type, "Unit"), f.body, info, f_ann, f_access, &classpath);
         }
         k = k + 1;
@@ -1138,8 +1182,8 @@ pub fn compile_program(fns: Vec<FnDecl>, structs: Vec<StructDecl>, impls0: Vec<I
 
         var fmono_base = fmono_name;
         if is_mono_name_cg(fmono_name) { fmono_base = mono_base_cg(fmono_name); }
-        var fmono_access = 8; 
-        if str_vec_contains_cg(&pub_fn_names, fmono_base) { fmono_access = 9; } 
+        var fmono_access = 8;
+        if shared_access || str_vec_contains_cg(&pub_fn_names, fmono_base) { fmono_access = 9; }
         gen_fn(&mut cw, binary_name, fmono_name, param_names_of(mono_params), param_type_names_of(mono_params2), mono_ret, mono_body, info2, none_annotation2(), fmono_access, &classpath);
         fmk = fmk + 1;
     }

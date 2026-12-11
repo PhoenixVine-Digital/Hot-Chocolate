@@ -1,0 +1,13 @@
+compile: ok
+exit: 0
+--- stdout
+red
+stop
+green
+red
+green
+green
+2
+wait
+stop
+4

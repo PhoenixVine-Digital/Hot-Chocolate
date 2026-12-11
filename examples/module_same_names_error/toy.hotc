@@ -1,0 +1,5 @@
+module toy;
+fn size() -> Int { return 1; }
+pub fn a() -> Int {
+    return size(1);
+}

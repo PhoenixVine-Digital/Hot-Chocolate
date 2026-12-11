@@ -1,0 +1,7 @@
+compile: ok
+exit: 0
+--- stdout
+true
+knock 2
+everyone
+a plain function

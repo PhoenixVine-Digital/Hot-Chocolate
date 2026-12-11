@@ -1,8 +1,8 @@
 module video;
 
-static LEVEL: Int = 100;
+pub static LEVEL: Int = 100;
 
-fn describe() -> String {
+pub fn describe() -> String {
     return "video level {LEVEL}";
 }
 

@@ -35,6 +35,14 @@ fn pp_value_block(b: &PbBuilder) {
 fn pp_value_match_arm(b: &PbBuilder) {
     let m = b.mark();
     pp_match_pattern(b);
+    while pp_at_op(b, "|") {
+        b.advanceLexer();
+        pp_match_pattern(b);
+    }
+    if pp_at_kw(b, "if") {
+        b.advanceLexer();
+        pp_header_expression(b);
+    }
     pp_expect(b, Tk::FATARROW, "'=>'");
     pp_value_block(b);
     if pp_at(b, Tk::COMMA) { b.advanceLexer(); }

@@ -74,7 +74,8 @@ impl Parser {
         if self.check(LT) {
             self.advance();
 
-            result = base + self.type_args_rest();
+            if self.is_map_spelling(base) { result = self.map_type(base); }
+            else { result = base + self.type_args_rest(); }
         }
 
         if self.check(QUESTION) {
@@ -82,6 +83,48 @@ impl Parser {
             result = result + "?";
         }
         return result;
+    }
+
+    // The map is `HashMap<K, V>` with entries `Entry<K, V>`. These are its older spellings: `HashMap<V>` and `Entry<V>` have
+    // String keys, `IntHashMap<V>` Int keys, and `HashMap2` / `Entry2` are the same types under another name.
+    fn is_map_spelling(&self, base: String) -> Bool {
+        if base != "HashMap" && base != "IntHashMap" && base != "HashMap2" && base != "Entry" && base != "Entry2" { return false; }
+        return !self.declares_own(base);
+    }
+
+    fn map_type(&mut self, base: String) -> String {
+        // a program with its own `HashMap` or `Entry` has the library's renamed out of its way
+        var map = "HashMap";
+        var entry = "Entry";
+        if base.startsWith("Entry") {
+            if self.declares_own("Entry") { entry = "hcstd_Entry"; }
+        } else if self.declares_own("HashMap") { map = "hcstd_HashMap"; }
+        let first = self.type_arg_one();
+        if !self.match_kind(COMMA) {
+            self.expect(GT);
+            if base == "HashMap" { return map + "$String$" + first; }
+            if base == "IntHashMap" { return map + "$Int$" + first; }
+            if base == "Entry" { return entry + "$String$" + first; }
+            return base + "$" + first;
+        }
+        let rest = "$" + first + self.type_args_rest();
+        if base == "HashMap" || base == "HashMap2" { return map + rest; }
+        if base == "Entry" || base == "Entry2" { return entry + rest; }
+        return base + rest;
+    }
+
+    // whether the program declares a type of this name itself
+    fn declares_own(&self, name: String) -> Bool {
+        if str_vec_contains(&self.own_types, name) { return true; }
+        var i = 1;
+        while i < self.tokens.length() {
+            if self.tokens.get(i).text == name {
+                let before = self.tokens.get(i - 1).kind;
+                if before == STRUCT || before == ENUM || before == INTERFACE || before == CLASS { return true; }
+            }
+            i = i + 1;
+        }
+        return false;
     }
 
     fn one_param(&mut self) -> Param {
@@ -460,6 +503,14 @@ impl Parser {
             if self.check(AT) && self.tokens.get(self.pos + 1).kind == STRING {
                 pending_method_ann = some_annotation(self.annotation());
                 has_pending_method_ann = true;
+            }
+            if self.match_kind(PRIV) {
+                if let Some { value: _for_iface } = interface_name {
+                    throw ParseError::new("Parse error at line " + JString3::valueOf(self.peek().line) + ": a method that implements an interface cannot be 'priv'");
+                }
+                var named = self.pos + 1;
+                if self.check(STATIC) { named = self.pos + 2; }
+                if named < self.tokens.length() { self.private_methods.push(struct_name + "#" + self.tokens.get(named).text); }
             }
             if self.check(STATIC) {
                 let static_from = self.pos;

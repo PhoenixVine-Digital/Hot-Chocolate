@@ -1,0 +1,22 @@
+// Java objects already have `wait`, `notify` and `notifyAll`. A method of yours may use such a name only when it is
+// clearly a different method: with other parameters, with a result, or `static`. See java_names_error.hotc.
+struct Door { opened: Int }
+
+impl Door {
+    // gives something back, so it is not Java's `wait()`
+    fn wait(&self) -> Bool { return self.opened == 0; }
+    // takes a number, so it is not Java's `notify()`
+    fn notify(&self, times: Int) { print("knock {times}"); }
+    static fn notifyAll() { print("everyone"); }
+}
+
+// a plain function is not a method of an object
+fn wait() { print("a plain function"); }
+
+fn main() {
+    let door = Door { opened: 0 };
+    print(door.wait());
+    door.notify(2);
+    Door::notifyAll();
+    wait();
+}

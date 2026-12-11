@@ -1,0 +1,93 @@
+module hc.selfhost.parser;
+
+// What a syntax error says: what was expected where, on the line the mistake is on, with the right spelling for habits brought
+// from other languages.
+
+pub fn punctuation_name(kind: &TokType) -> String {
+    if kind == SEMI { return "';'"; }
+    if kind == LPAREN { return "'('"; }
+    if kind == RPAREN { return "')'"; }
+    if kind == LBRACE { return "'\{'"; }
+    if kind == RBRACE { return "'}'"; }
+    if kind == LBRACKET { return "'['"; }
+    if kind == RBRACKET { return "']'"; }
+    if kind == COMMA { return "','"; }
+    if kind == COLON { return "':'"; }
+    if kind == ARROW { return "'->'"; }
+    if kind == FATARROW { return "'=>'"; }
+    if kind == EQ { return "'='"; }
+    if kind == PIPE { return "'|'"; }
+    if kind == LT { return "'<'"; }
+    if kind == GT { return "'>'"; }
+    if kind == IDENT { return "a name"; }
+    if kind == FN { return "'fn'"; }
+    return "something else";
+}
+
+impl Parser {
+
+    fn text_at(&self, index: Int) -> String {
+        if index < 0 || index >= self.tokens.length() { return ""; }
+        return self.tokens.get(index).text;
+    }
+
+    fn kind_at(&self, index: Int) -> TokType {
+        if index < 0 || index >= self.tokens.length() { return EOF; }
+        return self.tokens.get(index).kind;
+    }
+
+    // `wanted` is the token the parser needed next, or EOF where it needed a value.
+    fn syntax_error(&self, wanted: &TokType) -> String {
+        let t = self.peek();
+        var before = self.text_at(self.pos - 1);
+        var line = t.line;
+        var before_line = t.line;
+        if self.pos > 0 { before_line = self.tokens.get(self.pos - 1).line; }
+        let wants_value = wanted == EOF;
+        var what = punctuation_name(wanted);
+        if wants_value { what = "a value"; }
+
+        var message = "";
+        if t.text == "func" || t.text == "def" || t.text == "function" || t.text == "fun" {
+            message = "a function starts with 'fn', not '" + t.text + "'";
+        } else if t.kind == PUB && wanted == FN {
+            message = "a method takes no 'pub': it can be called wherever its type can be used (write 'priv fn' to keep it to the type's own methods)";
+        } else if t.kind == MUT && self.kind_at(self.pos - 1) == LET {
+            message = "there is no 'let mut': write 'var' for a variable you can change";
+        } else if t.kind == COLON && self.kind_at(self.pos + 1) == EQ {
+            message = "there is no ':=': write 'var " + before + " = ..' to make a variable, or '" + before + " = ..' to change one";
+        } else if t.kind == FATARROW && wanted == LBRACE {
+            message = "a return type is written with '->', not '=>'";
+        } else if t.kind == COLONCOLON && self.kind_at(self.pos - 2) == USE {
+            message = "'use' takes the name of a module on its own, as in 'use collections;'";
+        } else if t.kind == BANG && wanted == SEMI && (before == "println" || before == "print" || before == "format") {
+            message = "there is no '" + before + "!': write 'print(..)', with values inside the string as in \"score: \{score}\"";
+        } else if wanted == SEMI && (before == "elif" || before == "elsif" || self.text_at(self.pos - 2) == "elif") {
+            message = "write 'else if', not 'elif'";
+        } else if wanted == PIPE && t.kind == COLON {
+            message = "a closure's parameters take no types: write '|x|', not '|x: Int|'";
+        } else if wanted == SEMI && self.kind_at(self.pos - 1) == IDENT && t.kind == IDENT && self.kind_at(self.pos + 1) == EQ && t.line == before_line {
+            message = "the name comes first: write 'let " + t.text + ": Int = ..' (or 'var'), not '" + before + " " + t.text + " = ..'";
+        } else if wanted == RBRACE && t.kind == IDENT && self.kind_at(self.pos + 1) == COLON {
+            message = "missing ',' before '" + t.text + "'";
+        } else if wanted == COLON && (t.kind == COMMA || t.kind == RPAREN) {
+            message = "'" + before + "' needs its type, as in '" + before + ": Int'";
+        } else if wants_value && t.text == "" && t.kind != EOF {
+            message = "'\{}' in a string has nothing in it: put the value inside, as in \"\{name}\", or write '\\\{' for a plain brace";
+        } else if t.kind == EOF {
+            // (a value wanted just after a statement or a brace means the parser was still looking for the next statement)
+            if wanted == RBRACE || (wants_value && (before == ";" || before == "}" || before == "\{")) {
+                message = "the file ends inside a block: a '}' is missing";
+            } else {
+                message = "the file ends too soon: expected " + what;
+            }
+            if self.pos > 0 { line = before_line; }
+        } else if wanted == SEMI && t.line > before_line {
+            message = "missing ';' after '" + before + "'";
+            line = before_line;
+        } else {
+            message = "expected " + what + ", found '" + t.text + "'";
+        }
+        return "Parse error at line " + JString3::valueOf(line) + ": " + message;
+    }
+}

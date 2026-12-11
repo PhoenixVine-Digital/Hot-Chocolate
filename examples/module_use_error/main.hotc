@@ -1,0 +1,9 @@
+// Another module may not use what has no `pub`.
+module app;
+fn main() {
+    let h = Hidden { v: 1 };
+    let k = Red;
+    print(secret() + KEPT);
+    print("n {secret()}");
+    print(open_one() + h.v);
+}

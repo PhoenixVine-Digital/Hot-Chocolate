@@ -1,0 +1,3 @@
+module toy;
+struct Hidden { v: Int }
+pub fn make() -> Int { let h = Hidden { v: 5 }; return h.v; }

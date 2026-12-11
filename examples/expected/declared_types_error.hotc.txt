@@ -1,0 +1,14 @@
+compile: failed (1)
+--- compiler
+examples/declared_types_error.hotc:9: cannot assign Vec<Int> to 'a' of declared type Vec<String>
+    9 | var a: Vec<String> = vec_of(1);
+            ^
+examples/declared_types_error.hotc:10: cannot assign Int to 'b' of declared type Vec<Vec<Int>>
+    10 | var b: Vec<Vec<Int>> = 5;
+             ^
+examples/declared_types_error.hotc:11: field 'names' of 'Holder' expects Vec<String>, got Vec<Int>
+    11 | let h = Holder { names: vec_of(2) };
+                          ^^^^^
+examples/declared_types_error.hotc:13: cannot assign Vec<Int> to 'c' of type Vec<String>
+    13 | c = vec_of(3);
+         ^

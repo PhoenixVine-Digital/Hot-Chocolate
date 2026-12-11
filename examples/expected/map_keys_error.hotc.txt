@@ -1,0 +1,18 @@
+compile: failed (1)
+--- compiler
+examples/map_keys_error.hotc:5: argument 1 to 'insert' expects Int, got String
+    5 | pages.insert("one", "x");
+              ^^^^^^
+examples/map_keys_error.hotc:6: cannot assign HashMap<Int, Int> to 'wrong' of declared type HashMap<String, Int>
+    6 | var wrong: HashMap<String, Int> = hash_map2_empty(0, 0);
+            ^^^^^
+examples/map_keys_error.hotc:7: cannot assign HashMap<String, Int> to 'also' of declared type HashMap<Int, Int>
+    7 | var also: HashMap<Int, Int> = hash_map_empty(0);
+            ^^^^
+examples/map_keys_error.hotc:8: 'Double' for type param 'K' doesn't implement Hashable
+    8 | var f = hash_map2_new(1.5, 1);
+examples/map_keys_error.hotc:8: 'Double' for type param 'K' doesn't implement Eq
+    8 | var f = hash_map2_new(1.5, 1);
+examples/map_keys_error.hotc:9: argument 1 to 'equals' expects String, got Int
+    9 | print("a".equals(3));
+                  ^^^^^^

@@ -22,580 +22,6 @@ pub fn collections_str_cmp(a: String, b: String) -> Int {
     return a.length() - b.length();
 }
 
-pub struct Entry<V> {
-    key: String,
-    value: V,
-}
-
-pub struct HashMap<V> {
-    buckets: Vec<Option<Vec<Entry<V>>>>,
-    bucket_count: Int,
-    size: Int,
-}
-
-pub fn make_empty_bucket_hc<V>(hint: V) -> Option<Vec<Entry<V>>> {
-    return None;
-}
-
-pub fn hash_map_new<V>(first_key: String, first_value: V) -> HashMap<V> {
-    var m = HashMap<V> {
-        buckets: vec_of(make_empty_bucket_hc(first_value)),
-        bucket_count: 1,
-        size: 0,
-    };
-    while m.buckets.length() < 16 {
-        m.buckets.push(m.make_empty_bucket());
-    }
-    m.bucket_count = 16;
-    m.register(first_key, first_value);
-    return m;
-}
-
-pub fn hash_map_empty<V>(hint: V) -> HashMap<V> {
-    var m = HashMap<V> {
-        buckets: vec_of(make_empty_bucket_hc(hint)),
-        bucket_count: 1,
-        size: 0,
-    };
-    while m.buckets.length() < 16 {
-        m.buckets.push(m.make_empty_bucket());
-    }
-    m.bucket_count = 16;
-    return m;
-}
-
-impl HashMap<V> {
-    fn make_empty_bucket(&self) -> Option<Vec<Entry<V>>> {
-        return None;
-    }
-
-    fn make_full_bucket(&self, entry: Entry<V>) -> Option<Vec<Entry<V>>> {
-        return Some { value: vec_of(entry) };
-    }
-
-    fn make_found(&self, value: V) -> Option<V> {
-        return Some { value: value };
-    }
-
-    fn make_missing(&self) -> Option<V> {
-        return None;
-    }
-
-    fn bucket_index_for(&self, key: String) -> Int {
-        let h = hash_string_hc(key);
-        return h & (self.bucket_count - 1);
-    }
-
-    // the same as `register`, under the name most people look for
-    fn insert(&mut self, key: String, value: V) {
-        self.register(key, value);
-    }
-
-    fn register(&mut self, key: String, value: V) {
-        let idx = self.bucket_index_for(key);
-        match self.buckets.get(idx) {
-            Some { value: bucket } => {
-                var bucket = bucket;
-                var found_idx = -1;
-                var i = 0;
-                while i < bucket.length() {
-                    if bucket.get(i).key == key {
-                        found_idx = i;
-                    }
-                    i = i + 1;
-                }
-                if found_idx >= 0 {
-                    bucket.set(found_idx, Entry<V> { key: key, value: value });
-                } else {
-                    bucket.push(Entry<V> { key: key, value: value });
-                    self.size = self.size + 1;
-                }
-            }
-            None => {
-                let e = Entry<V> { key: key, value: value };
-                let full = self.make_full_bucket(e);
-                self.buckets.set(idx, full);
-                self.size = self.size + 1;
-            }
-        }
-        self.maybe_resize();
-    }
-
-    fn get(&self, key: String) -> Option<V> {
-        let idx = self.bucket_index_for(key);
-        match self.buckets.get(idx) {
-            Some { value: bucket } => {
-                var i = 0;
-                while i < bucket.length() {
-                    let e = bucket.get(i);
-                    if e.key == key {
-                        return self.make_found(e.value);
-                    }
-                    i = i + 1;
-                }
-                return self.make_missing();
-            }
-            None => {
-                return self.make_missing();
-            }
-        }
-    }
-
-    fn contains_key(&self, key: String) -> Bool {
-        match self.get(key) {
-            Some { value } => { return true; }
-            None => { return false; }
-        }
-    }
-
-    fn remove(&mut self, key: String) {
-        let idx = self.bucket_index_for(key);
-        match self.buckets.get(idx) {
-            Some { value: bucket } => {
-                var bucket = bucket;
-                var found_idx = -1;
-                var i = 0;
-                while i < bucket.length() {
-                    if bucket.get(i).key == key {
-                        found_idx = i;
-                    }
-                    i = i + 1;
-                }
-                if found_idx >= 0 {
-                    let last_idx = bucket.length() - 1;
-                    if found_idx != last_idx {
-                        bucket.set(found_idx, bucket.get(last_idx));
-                    }
-                    bucket.pop();
-                    self.size = self.size - 1;
-                }
-            }
-            None => {}
-        }
-    }
-
-    fn get_or(&self, key: String, default_val: V) -> V {
-        match self.get(key) {
-            Some { value } => { return value; }
-            None => { return default_val; }
-        }
-    }
-
-    fn clear(&mut self) {
-        var fresh = vec_of(self.make_empty_bucket());
-        while fresh.length() < 16 {
-            fresh.push(self.make_empty_bucket());
-        }
-        self.buckets = fresh;
-        self.bucket_count = 16;
-        self.size = 0;
-    }
-
-    fn is_empty(&self) -> Bool {
-        return self.size == 0;
-    }
-
-    fn length(&self) -> Int {
-        return self.size;
-    }
-
-    fn sort_entries(&self, v: Vec<Entry<V>>) -> Vec<Entry<V>> {
-        if v.length() <= 1 { return v; }
-        let mid = v.length() / 2;
-        var left = Vec<Entry<V>> { data: [], len: 0 };
-        var right = Vec<Entry<V>> { data: [], len: 0 };
-        var i = 0;
-        while i < v.length() {
-            if i < mid { left.push(v.get(i)); } else { right.push(v.get(i)); }
-            i = i + 1;
-        }
-        let l = self.sort_entries(left);
-        let r = self.sort_entries(right);
-        var out = Vec<Entry<V>> { data: [], len: 0 };
-        var a = 0;
-        var b = 0;
-        while a < l.length() && b < r.length() {
-            if collections_str_cmp(l.get(a).key, r.get(b).key) <= 0 {
-                out.push(l.get(a));
-                a = a + 1;
-            } else {
-                out.push(r.get(b));
-                b = b + 1;
-            }
-        }
-        while a < l.length() { out.push(l.get(a)); a = a + 1; }
-        while b < r.length() { out.push(r.get(b)); b = b + 1; }
-        return out;
-    }
-
-    fn keys(&self) -> Vec<String> {
-        let sorted = self.entries();
-        var result = Vec<String> { data: [], len: 0 };
-        var i = 0;
-        while i < sorted.length() {
-            result.push(sorted.get(i).key);
-            i = i + 1;
-        }
-        return result;
-    }
-
-    fn values(&self) -> Vec<V> {
-        let sorted = self.entries();
-        var result = Vec<V> { data: [], len: 0 };
-        var i = 0;
-        while i < sorted.length() {
-            result.push(sorted.get(i).value);
-            i = i + 1;
-        }
-        return result;
-    }
-
-    fn entries(&self) -> Vec<Entry<V>> {
-        return self.sort_entries(self.raw_entries());
-    }
-
-    fn raw_entries(&self) -> Vec<Entry<V>> {
-        var result = Vec<Entry<V>> { data: [], len: 0 };
-        var i = 0;
-        while i < self.buckets.length() {
-            match self.buckets.get(i) {
-                Some { value: bucket } => {
-                    var j = 0;
-                    while j < bucket.length() {
-                        result.push(bucket.get(j));
-                        j = j + 1;
-                    }
-                }
-                None => {}
-            }
-            i = i + 1;
-        }
-        return result;
-    }
-
-    fn maybe_resize(&mut self) {
-        if self.size * 4 < self.bucket_count * 3 {
-            return;
-        }
-        let new_count = self.bucket_count * 2;
-        var new_buckets = vec_of(self.make_empty_bucket());
-        var k = 1;
-        while k < new_count {
-            new_buckets.push(self.make_empty_bucket());
-            k = k + 1;
-        }
-        var i = 0;
-        while i < self.buckets.length() {
-            match self.buckets.get(i) {
-                Some { value: bucket } => {
-                    var j = 0;
-                    while j < bucket.length() {
-                        let e = bucket.get(j);
-                        let new_idx = hash_string_hc(e.key) & (new_count - 1);
-                        match new_buckets.get(new_idx) {
-                            Some { value: nb } => {
-                                var nb = nb;
-                                nb.push(Entry<V> { key: e.key, value: e.value });
-                            }
-                            None => {
-                                let full = self.make_full_bucket(Entry<V> { key: e.key, value: e.value });
-                                new_buckets.set(new_idx, full);
-                            }
-                        }
-                        j = j + 1;
-                    }
-                }
-                None => {}
-            }
-            i = i + 1;
-        }
-        self.buckets = new_buckets;
-        self.bucket_count = new_count;
-    }
-}
-
-pub struct IntHashMap<V> {
-    buckets: Vec<Option<Vec<Entry2<Int, V>>>>,
-    bucket_count: Int,
-    size: Int,
-}
-
-pub fn int_hash_hc(key: Int) -> Int {
-    return key ^ (key >> 16);
-}
-
-pub fn make_empty_int_bucket_hc<V>(hint: V) -> Option<Vec<Entry2<Int, V>>> {
-    return None;
-}
-
-pub fn int_hash_map_new<V>(first_key: Int, first_value: V) -> IntHashMap<V> {
-    var m = int_hash_map_empty(first_value);
-    m.register(first_key, first_value);
-    return m;
-}
-
-pub fn int_hash_map_empty<V>(hint: V) -> IntHashMap<V> {
-    var m = IntHashMap<V> {
-        buckets: vec_of(make_empty_int_bucket_hc(hint)),
-        bucket_count: 1,
-        size: 0,
-    };
-    while m.buckets.length() < 16 {
-        m.buckets.push(m.make_empty_bucket());
-    }
-    m.bucket_count = 16;
-    return m;
-}
-
-impl IntHashMap<V> {
-    fn make_empty_bucket(&self) -> Option<Vec<Entry2<Int, V>>> {
-        return None;
-    }
-
-    fn make_full_bucket(&self, entry: Entry2<Int, V>) -> Option<Vec<Entry2<Int, V>>> {
-        return Some { value: vec_of(entry) };
-    }
-
-    fn make_found(&self, value: V) -> Option<V> {
-        return Some { value: value };
-    }
-
-    fn make_missing(&self) -> Option<V> {
-        return None;
-    }
-
-    fn bucket_index_for(&self, key: Int) -> Int {
-        let h = int_hash_hc(key);
-        return h & (self.bucket_count - 1);
-    }
-
-    fn insert(&mut self, key: Int, value: V) {
-        self.register(key, value);
-    }
-
-    fn register(&mut self, key: Int, value: V) {
-        let idx = self.bucket_index_for(key);
-        match self.buckets.get(idx) {
-            Some { value: bucket } => {
-                var bucket = bucket;
-                var found_idx = -1;
-                var i = 0;
-                while i < bucket.length() {
-                    if bucket.get(i).key == key {
-                        found_idx = i;
-                    }
-                    i = i + 1;
-                }
-                if found_idx >= 0 {
-                    bucket.set(found_idx, Entry2<Int, V> { key: key, value: value });
-                } else {
-                    bucket.push(Entry2<Int, V> { key: key, value: value });
-                    self.size = self.size + 1;
-                }
-            }
-            None => {
-                let e = Entry2<Int, V> { key: key, value: value };
-                let full = self.make_full_bucket(e);
-                self.buckets.set(idx, full);
-                self.size = self.size + 1;
-            }
-        }
-        self.maybe_resize();
-    }
-
-    fn get(&self, key: Int) -> Option<V> {
-        let idx = self.bucket_index_for(key);
-        match self.buckets.get(idx) {
-            Some { value: bucket } => {
-                var i = 0;
-                while i < bucket.length() {
-                    let e = bucket.get(i);
-                    if e.key == key {
-                        return self.make_found(e.value);
-                    }
-                    i = i + 1;
-                }
-                return self.make_missing();
-            }
-            None => {
-                return self.make_missing();
-            }
-        }
-    }
-
-    fn contains_key(&self, key: Int) -> Bool {
-        match self.get(key) {
-            Some { value } => { return true; }
-            None => { return false; }
-        }
-    }
-
-    fn remove(&mut self, key: Int) {
-        let idx = self.bucket_index_for(key);
-        match self.buckets.get(idx) {
-            Some { value: bucket } => {
-                var bucket = bucket;
-                var found_idx = -1;
-                var i = 0;
-                while i < bucket.length() {
-                    if bucket.get(i).key == key {
-                        found_idx = i;
-                    }
-                    i = i + 1;
-                }
-                if found_idx >= 0 {
-                    let last_idx = bucket.length() - 1;
-                    if found_idx != last_idx {
-                        bucket.set(found_idx, bucket.get(last_idx));
-                    }
-                    bucket.pop();
-                    self.size = self.size - 1;
-                }
-            }
-            None => {}
-        }
-    }
-
-    fn get_or(&self, key: Int, default_val: V) -> V {
-        match self.get(key) {
-            Some { value } => { return value; }
-            None => { return default_val; }
-        }
-    }
-
-    fn clear(&mut self) {
-        var fresh = vec_of(self.make_empty_bucket());
-        while fresh.length() < 16 {
-            fresh.push(self.make_empty_bucket());
-        }
-        self.buckets = fresh;
-        self.bucket_count = 16;
-        self.size = 0;
-    }
-
-    fn is_empty(&self) -> Bool {
-        return self.size == 0;
-    }
-
-    fn length(&self) -> Int {
-        return self.size;
-    }
-
-    fn sort_entries(&self, v: Vec<Entry2<Int, V>>) -> Vec<Entry2<Int, V>> {
-        if v.length() <= 1 { return v; }
-        let mid = v.length() / 2;
-        var left = Vec<Entry2<Int, V>> { data: [], len: 0 };
-        var right = Vec<Entry2<Int, V>> { data: [], len: 0 };
-        var i = 0;
-        while i < v.length() {
-            if i < mid { left.push(v.get(i)); } else { right.push(v.get(i)); }
-            i = i + 1;
-        }
-        let l = self.sort_entries(left);
-        let r = self.sort_entries(right);
-        var out = Vec<Entry2<Int, V>> { data: [], len: 0 };
-        var a = 0;
-        var b = 0;
-        while a < l.length() && b < r.length() {
-            if l.get(a).key <= r.get(b).key {
-                out.push(l.get(a));
-                a = a + 1;
-            } else {
-                out.push(r.get(b));
-                b = b + 1;
-            }
-        }
-        while a < l.length() { out.push(l.get(a)); a = a + 1; }
-        while b < r.length() { out.push(r.get(b)); b = b + 1; }
-        return out;
-    }
-
-    fn keys(&self) -> Vec<Int> {
-        let sorted = self.entries();
-        var result = Vec<Int> { data: [], len: 0 };
-        var i = 0;
-        while i < sorted.length() {
-            result.push(sorted.get(i).key);
-            i = i + 1;
-        }
-        return result;
-    }
-
-    fn values(&self) -> Vec<V> {
-        let sorted = self.entries();
-        var result = Vec<V> { data: [], len: 0 };
-        var i = 0;
-        while i < sorted.length() {
-            result.push(sorted.get(i).value);
-            i = i + 1;
-        }
-        return result;
-    }
-
-    fn entries(&self) -> Vec<Entry2<Int, V>> {
-        return self.sort_entries(self.raw_entries());
-    }
-
-    fn raw_entries(&self) -> Vec<Entry2<Int, V>> {
-        var result = Vec<Entry2<Int, V>> { data: [], len: 0 };
-        var i = 0;
-        while i < self.buckets.length() {
-            match self.buckets.get(i) {
-                Some { value: bucket } => {
-                    var j = 0;
-                    while j < bucket.length() {
-                        result.push(bucket.get(j));
-                        j = j + 1;
-                    }
-                }
-                None => {}
-            }
-            i = i + 1;
-        }
-        return result;
-    }
-
-    fn maybe_resize(&mut self) {
-        if self.size * 4 < self.bucket_count * 3 {
-            return;
-        }
-        let new_count = self.bucket_count * 2;
-        var new_buckets = vec_of(self.make_empty_bucket());
-        var k = 1;
-        while k < new_count {
-            new_buckets.push(self.make_empty_bucket());
-            k = k + 1;
-        }
-        var i = 0;
-        while i < self.buckets.length() {
-            match self.buckets.get(i) {
-                Some { value: bucket } => {
-                    var j = 0;
-                    while j < bucket.length() {
-                        let e = bucket.get(j);
-                        let new_idx = int_hash_hc(e.key) & (new_count - 1);
-                        match new_buckets.get(new_idx) {
-                            Some { value: nb } => {
-                                var nb = nb;
-                                nb.push(Entry2<Int, V> { key: e.key, value: e.value });
-                            }
-                            None => {
-                                let full = self.make_full_bucket(Entry2<Int, V> { key: e.key, value: e.value });
-                                new_buckets.set(new_idx, full);
-                            }
-                        }
-                        j = j + 1;
-                    }
-                }
-                None => {}
-            }
-            i = i + 1;
-        }
-        self.buckets = new_buckets;
-        self.bucket_count = new_count;
-    }
-}
-
 pub interface Hashable {
     fn hash_key(&self) -> Int;
 }
@@ -604,24 +30,28 @@ pub interface Eq {
     fn equals(&self, other: &Self) -> Bool;
 }
 
-pub struct Entry2<K, V> {
+// One key and its value.
+pub struct Entry<K, V> {
     key: K,
     value: V,
 }
 
-pub struct HashMap2<K, V> {
-    buckets: Vec<Option<Vec<Entry2<K, V>>>>,
+// The one map. `HashMap<K, V>` takes any key that is `Hashable + Eq` (String and Int already are).
+// `HashMap<V>`, `IntHashMap<V>` and `HashMap<K, V>` are older spellings of the same type.
+// `keys`, `values` and `entries` are in ascending order for String and Int keys, and in no particular order for others.
+pub struct HashMap<K, V> {
+    buckets: Vec<Option<Vec<Entry<K, V>>>>,
     bucket_count: Int,
     size: Int,
 }
 
-pub fn make_empty_bucket2_hc<K, V>(hint_k: K, hint_v: V) -> Option<Vec<Entry2<K, V>>> {
+pub fn make_empty_map_bucket_hc<K, V>(hint_k: K, hint_v: V) -> Option<Vec<Entry<K, V>>> {
     return None;
 }
 
-pub fn hash_map2_new<K: Hashable + Eq, V>(first_key: K, first_value: V) -> HashMap2<K, V> {
-    var m = HashMap2<K, V> {
-        buckets: vec_of(make_empty_bucket2_hc(first_key, first_value)),
+pub fn hash_map2_new<K: Hashable + Eq, V>(first_key: K, first_value: V) -> HashMap<K, V> {
+    var m = HashMap<K, V> {
+        buckets: vec_of(make_empty_map_bucket_hc(first_key, first_value)),
         bucket_count: 1,
         size: 0,
     };
@@ -633,9 +63,9 @@ pub fn hash_map2_new<K: Hashable + Eq, V>(first_key: K, first_value: V) -> HashM
     return m;
 }
 
-pub fn hash_map2_empty<K: Hashable + Eq, V>(hint_k: K, hint_v: V) -> HashMap2<K, V> {
-    var m = HashMap2<K, V> {
-        buckets: vec_of(make_empty_bucket2_hc(hint_k, hint_v)),
+pub fn hash_map2_empty<K: Hashable + Eq, V>(hint_k: K, hint_v: V) -> HashMap<K, V> {
+    var m = HashMap<K, V> {
+        buckets: vec_of(make_empty_map_bucket_hc(hint_k, hint_v)),
         bucket_count: 1,
         size: 0,
     };
@@ -646,12 +76,12 @@ pub fn hash_map2_empty<K: Hashable + Eq, V>(hint_k: K, hint_v: V) -> HashMap2<K,
     return m;
 }
 
-impl HashMap2<K, V> {
-    fn make_empty_bucket(&self) -> Option<Vec<Entry2<K, V>>> {
+impl HashMap<K, V> {
+    fn make_empty_bucket(&self) -> Option<Vec<Entry<K, V>>> {
         return None;
     }
 
-    fn make_full_bucket(&self, entry: Entry2<K, V>) -> Option<Vec<Entry2<K, V>>> {
+    fn make_full_bucket(&self, entry: Entry<K, V>) -> Option<Vec<Entry<K, V>>> {
         return Some { value: vec_of(entry) };
     }
 
@@ -665,7 +95,11 @@ impl HashMap2<K, V> {
 
     fn bucket_index_for(&self, key: K) -> Int {
         let h = key.hash_key();
-        return h & (self.bucket_count - 1);
+        return (h ^ (h >> 16)) & (self.bucket_count - 1);
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        self.register(key, value);
     }
 
     fn register(&mut self, key: K, value: V) {
@@ -682,14 +116,14 @@ impl HashMap2<K, V> {
                     i = i + 1;
                 }
                 if found_idx >= 0 {
-                    bucket.set(found_idx, Entry2<K, V> { key: key, value: value });
+                    bucket.set(found_idx, Entry<K, V> { key: key, value: value });
                 } else {
-                    bucket.push(Entry2<K, V> { key: key, value: value });
+                    bucket.push(Entry<K, V> { key: key, value: value });
                     self.size = self.size + 1;
                 }
             }
             None => {
-                let e = Entry2<K, V> { key: key, value: value };
+                let e = Entry<K, V> { key: key, value: value };
                 let full = self.make_full_bucket(e);
                 self.buckets.set(idx, full);
                 self.size = self.size + 1;
@@ -777,45 +211,63 @@ impl HashMap2<K, V> {
     }
 
     fn keys(&self) -> Vec<K> {
+        let sorted = self.entries();
         var result = Vec<K> { data: [], len: 0 };
         var i = 0;
-        while i < self.buckets.length() {
-            match self.buckets.get(i) {
-                Some { value: bucket } => {
-                    var j = 0;
-                    while j < bucket.length() {
-                        result.push(bucket.get(j).key);
-                        j = j + 1;
-                    }
-                }
-                None => {}
-            }
+        while i < sorted.length() {
+            result.push(sorted.get(i).key);
             i = i + 1;
         }
         return result;
     }
 
     fn values(&self) -> Vec<V> {
+        let sorted = self.entries();
         var result = Vec<V> { data: [], len: 0 };
         var i = 0;
-        while i < self.buckets.length() {
-            match self.buckets.get(i) {
-                Some { value: bucket } => {
-                    var j = 0;
-                    while j < bucket.length() {
-                        result.push(bucket.get(j).value);
-                        j = j + 1;
-                    }
-                }
-                None => {}
-            }
+        while i < sorted.length() {
+            result.push(sorted.get(i).value);
             i = i + 1;
         }
         return result;
     }
 
-    fn entries(&self) -> Vec<Entry2<K, V>> {
-        var result = Vec<Entry2<K, V>> { data: [], len: 0 };
+    fn entries(&self) -> Vec<Entry<K, V>> {
+        return self.sort_entries(self.raw_entries());
+    }
+
+    // a stable merge sort: `hc_key_order` is 0 for keys with no order, which leaves those as they are
+    fn sort_entries(&self, v: Vec<Entry<K, V>>) -> Vec<Entry<K, V>> {
+        if v.length() <= 1 { return v; }
+        let mid = v.length() / 2;
+        var left = Vec<Entry<K, V>> { data: [], len: 0 };
+        var right = Vec<Entry<K, V>> { data: [], len: 0 };
+        var i = 0;
+        while i < v.length() {
+            if i < mid { left.push(v.get(i)); } else { right.push(v.get(i)); }
+            i = i + 1;
+        }
+        let l = self.sort_entries(left);
+        let r = self.sort_entries(right);
+        var out = Vec<Entry<K, V>> { data: [], len: 0 };
+        var a = 0;
+        var b = 0;
+        while a < l.length() && b < r.length() {
+            if l.get(a).key.hc_key_order(r.get(b).key) <= 0 {
+                out.push(l.get(a));
+                a = a + 1;
+            } else {
+                out.push(r.get(b));
+                b = b + 1;
+            }
+        }
+        while a < l.length() { out.push(l.get(a)); a = a + 1; }
+        while b < r.length() { out.push(r.get(b)); b = b + 1; }
+        return out;
+    }
+
+    fn raw_entries(&self) -> Vec<Entry<K, V>> {
+        var result = Vec<Entry<K, V>> { data: [], len: 0 };
         var i = 0;
         while i < self.buckets.length() {
             match self.buckets.get(i) {
@@ -851,14 +303,15 @@ impl HashMap2<K, V> {
                     var j = 0;
                     while j < bucket.length() {
                         let e = bucket.get(j);
-                        let new_idx = e.key.hash_key() & (new_count - 1);
+                        let h = e.key.hash_key();
+                        let new_idx = (h ^ (h >> 16)) & (new_count - 1);
                         match new_buckets.get(new_idx) {
                             Some { value: nb } => {
                                 var nb = nb;
-                                nb.push(Entry2<K, V> { key: e.key, value: e.value });
+                                nb.push(Entry<K, V> { key: e.key, value: e.value });
                             }
                             None => {
-                                let full = self.make_full_bucket(Entry2<K, V> { key: e.key, value: e.value });
+                                let full = self.make_full_bucket(Entry<K, V> { key: e.key, value: e.value });
                                 new_buckets.set(new_idx, full);
                             }
                         }
@@ -874,8 +327,32 @@ impl HashMap2<K, V> {
     }
 }
 
+pub fn int_order_hc(a: Int, b: Int) -> Int {
+    if a < b { return -1; }
+    if a > b { return 1; }
+    return 0;
+}
+
+// ---- the same map for String keys and for Int keys, under their own names ----
+
+pub fn hash_map_new<V>(first_key: String, first_value: V) -> HashMap<String, V> {
+    return hash_map2_new(first_key, first_value);
+}
+
+pub fn hash_map_empty<V>(hint: V) -> HashMap<String, V> {
+    return hash_map2_empty("", hint);
+}
+
+pub fn int_hash_map_new<V>(first_key: Int, first_value: V) -> HashMap<Int, V> {
+    return hash_map2_new(first_key, first_value);
+}
+
+pub fn int_hash_map_empty<V>(hint: V) -> HashMap<Int, V> {
+    return hash_map2_empty(0, hint);
+}
+
 pub struct HashSet {
-    map: HashMap<Bool>,
+    map: HashMap<String, Bool>,
 }
 
 pub fn hash_set_new(first_key: String) -> HashSet {
@@ -989,7 +466,7 @@ impl HashSet {
 }
 
 pub struct IntHashSet {
-    map: IntHashMap<Bool>,
+    map: HashMap<Int, Bool>,
 }
 
 pub fn int_hash_set_new(first_key: Int) -> IntHashSet {
@@ -1122,42 +599,18 @@ pub fn int_hash_set_from_vec(items: Vec<Int>) -> IntHashSet {
     return s;
 }
 
-pub fn no_bucket_str<V>(pairs: &Vec<Tuple2<String, V>>) -> Option<Vec<Entry<V>>> { return None; }
-pub fn no_bucket_int<V>(pairs: &Vec<Tuple2<Int, V>>) -> Option<Vec<Entry2<Int, V>>> { return None; }
-pub fn no_bucket_any<K, V>(pairs: &Vec<Tuple2<K, V>>) -> Option<Vec<Entry2<K, V>>> { return None; }
-
-pub fn hash_map_from_pairs<V>(pairs: Vec<Tuple2<String, V>>) -> HashMap<V> {
-    var m = HashMap<V> { buckets: vec_of(no_bucket_str(&pairs)), bucket_count: 1, size: 0 };
-    while m.buckets.length() < 16 {
-        m.buckets.push(m.make_empty_bucket());
-    }
-    m.bucket_count = 16;
-    var i = 0;
-    while i < pairs.length() {
-        let p = pairs.get(i);
-        m.register(p.item0, p.item1);
-        i = i + 1;
-    }
-    return m;
+pub fn hash_map_from_pairs<V>(pairs: Vec<Tuple2<String, V>>) -> HashMap<String, V> {
+    return hash_map2_from_pairs(pairs);
 }
 
-pub fn int_hash_map_from_pairs<V>(pairs: Vec<Tuple2<Int, V>>) -> IntHashMap<V> {
-    var m = IntHashMap<V> { buckets: vec_of(no_bucket_int(&pairs)), bucket_count: 1, size: 0 };
-    while m.buckets.length() < 16 {
-        m.buckets.push(m.make_empty_bucket());
-    }
-    m.bucket_count = 16;
-    var i = 0;
-    while i < pairs.length() {
-        let p = pairs.get(i);
-        m.register(p.item0, p.item1);
-        i = i + 1;
-    }
-    return m;
+pub fn int_hash_map_from_pairs<V>(pairs: Vec<Tuple2<Int, V>>) -> HashMap<Int, V> {
+    return hash_map2_from_pairs(pairs);
 }
 
-pub fn hash_map2_from_pairs<K: Hashable + Eq, V>(pairs: Vec<Tuple2<K, V>>) -> HashMap2<K, V> {
-    var m = HashMap2<K, V> { buckets: vec_of(no_bucket_any(&pairs)), bucket_count: 1, size: 0 };
+pub fn no_bucket_any<K, V>(pairs: &Vec<Tuple2<K, V>>) -> Option<Vec<Entry<K, V>>> { return None; }
+
+pub fn hash_map2_from_pairs<K: Hashable + Eq, V>(pairs: Vec<Tuple2<K, V>>) -> HashMap<K, V> {
+    var m = HashMap<K, V> { buckets: vec_of(no_bucket_any(&pairs)), bucket_count: 1, size: 0 };
     while m.buckets.length() < 16 {
         m.buckets.push(m.make_empty_bucket());
     }

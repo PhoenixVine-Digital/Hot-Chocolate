@@ -363,10 +363,17 @@ fn fx_move_fix(text: &String, name: String, hint: String) -> FxEdit? {
     return null;
 }
 
+// 'Box<Int>' in a message is declared in the file as 'Box'
+fn fx_bare(name: String) -> String {
+    let at = name.indexOf("<");
+    if at < 0 { return name; }
+    return name.substring(0, at);
+}
+
 fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint: String) -> FxEdit? {
     if fx_is1(message, "use of moved value '") { return fx_move_fix(text, fx_quoted(message, 0), hint); }
     if fx_is2(message, "match on '", "' is not exhaustive, missing variant '") {
-        let en = fx_quoted(message, 0);
+        let en = fx_bare(fx_quoted(message, 0));
         let variant = fx_quoted(message, 1);
         return fx_insert_in_block(text, 0, fx_match_body_open(text, start, range), en + "::" + variant + " => \{\}", "Add missing match arm '" + variant + "'");
     }
@@ -376,7 +383,7 @@ fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint
         return fx_insert_in_block(text, 0, fx_match_body_open(text, start, range), st + " => \{\}", "Add missing match arm '" + st + "'");
     }
     if fx_is2(message, "struct '", "' has no field '") {
-        let st = fx_quoted(message, 0);
+        let st = fx_bare(fx_quoted(message, 0));
         let field = fx_quoted(message, 1);
         let open = fx_block_open(text, "struct", st, false);
         if open < 0 { return null; }
@@ -384,7 +391,7 @@ fn fx_edit_for(text: &String, start: Int, range: &String, message: &String, hint
     }
     if fx_is2(message, "no method '", "' on '") {
         let method = fx_quoted(message, 0);
-        let st = fx_quoted(message, 1);
+        let st = fx_bare(fx_quoted(message, 1));
         let stub = "fn " + method + "(" + fx_stub_params(range, "&self") + ") \{\}";
         let label = "Add method '" + method + "' to '" + st + "'";
         let open = fx_block_open(text, "impl", st, true);

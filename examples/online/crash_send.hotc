@@ -1,0 +1,22 @@
+// A game that stops with an error writes crash.log, then asks the player whether to send it to you.
+// `REPORTS` is a Discord webhook address (a channel's settings, Integrations), or a server of your own.
+use crash;
+
+const REPORTS: String = "https://discord.com/api/webhooks/your/webhook";
+
+fn game_main() {
+    let levels = [1, 2, 3];
+    var picked = 7;
+    print(levels[picked]);
+}
+
+fn main() {
+    let info = build_info();
+    try {
+        game_main();
+    } catch (e: CrashError) {
+        let report = crash_report("My Game", &info, e, "crash.log");
+        crash_offer("My Game", report, REPORTS);
+        crash_exit(1);
+    }
+}

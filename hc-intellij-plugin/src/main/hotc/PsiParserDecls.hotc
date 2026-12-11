@@ -590,6 +590,7 @@ fn pp_impl_decl(b: &PbBuilder) {
         let before = b.getCurrentOffset();
         pp_leading_annotations(b);
         if pp_at_kw(b, "override") { b.advanceLexer(); }
+        if pp_at_kw(b, "priv") { b.advanceLexer(); }
         if pp_at_kw(b, "static") { b.advanceLexer(); }
         if pp_at_kw(b, "fn") { pp_fn_decl(b); }
         pp_stuck(b, before, "expected a method");

@@ -1,0 +1,6 @@
+compile: ok
+exit: 0
+--- stdout
+packed: ''
+unpacked: ''
+red

@@ -1,6 +1,18 @@
 // An empty Vec (`Vec<T>::new()`, or `Vec::new()` where a type is declared), `insert` on a map, and `sort` on a Vec.
 use vec;
 use collections;
+use vecops;
+
+struct Entry {
+    name: String,
+    rank: Int,
+}
+
+struct ByRank {}
+
+impl Comparator<Entry> for ByRank {
+    fn compare(&self, a: Entry, b: Entry) -> Int { return a.rank - b.rank; }
+}
 
 struct Tally {
     names: Vec<String>,
@@ -15,6 +27,20 @@ fn main() {
     }
     numbers.sort();
     for n in numbers { print(n); }
+
+    // sort is stable, and works on strings; your own structs go through vec_sort_by with a comparator
+    var names = vec_of("pear");
+    names.push("apple");
+    names.push("fig");
+    names.sort();
+    for s in names { print(s); }
+
+    var entries = vec_of(Entry { name: "c", rank: 2 });
+    entries.push(Entry { name: "d", rank: 2 });
+    entries.push(Entry { name: "b", rank: 1 });
+    entries.push(Entry { name: "a", rank: 1 });
+    let by_rank = ByRank {};
+    for e in vec_sort_by(entries, &by_rank) { print("{e.name}{e.rank}"); }
 
     var words: Vec<String> = Vec::new();
     words.push("pear");
